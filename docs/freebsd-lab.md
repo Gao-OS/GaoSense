@@ -1,10 +1,42 @@
 # FreeBSD gateway lab
 
-GaoSense currently previews PF rules and simulates rollback. This procedure checks
-the preview with the target FreeBSD parser. It leaves the live rules, routes,
-interfaces and services untouched. No VM results have been recorded.
+GaoSense has two separate checks. The manual procedure below only parses a
+candidate. The [CI lab](../test/freebsd/vnet.sh) loads generated rules inside an
+isolated gateway VNET in a disposable FreeBSD guest. It never attaches the
+guest management interface to the lab. Do not run the CI harness on a host
+that serves real traffic.
 
-## Isolated topology
+## Automated packet checks
+
+The [workflow](../.github/workflows/ci.yml) builds two candidates on Linux
+and passes them to FreeBSD 15.1. Each VM creates three jails with separate
+network stacks. Two epair links join a LAN peer to the gateway and the gateway
+to an upstream peer. Only the gateway jail enables forwarding and PF.
+
+- The LAN peer owns two addresses, `.2` and `.3`. Both must initially reach
+  the management test listener, as must the upstream peer.
+- Under the first policy, `.2` must connect to TCP 443. Connections from
+  `.3` and WAN must fail.
+- The upstream peer has no route back to the LAN. A TCP handshake from `.3`
+  to the upstream listener therefore exercises IPv4 forwarding and NAT.
+- Switching to the second policy must move management access to `.3`.
+  Explicitly restoring the first must give access back to `.2`.
+
+These are fresh connection checks. They do not establish connection revocation,
+automatic rollback of a live ruleset or protection during boot. The listeners
+exercise TCP only. No Phoenix service or TLS negotiation is involved.
+
+### First verified run
+
+[Run 51798461583](https://github.com/Gao-OS/GaoSense/actions/runs/51798461583/job/160135850156)
+passed on FreeBSD 15.1-RELEASE-p8 at revision
+[`4e0d4a9`](https://github.com/Gao-OS/GaoSense/commit/4e0d4a961a31ab0ee970918930eebf31d9d39f35).
+The LAN and WAN controls, restricted management, outbound TCP handshake and
+explicit switch and restore all passed. The gateway used `gsl0` and `gsw0`.
+The baseline PF candidate had SHA-256
+`d055621bd6a230d4baba13df16ac9b8e66f4ce5f106ebd8c0c0226e01c97f1b1`.
+
+## Manual lab topology
 
 Use a disposable FreeBSD VM with a snapshot and console access independent of
 both NICs. Connect each NIC to a separate private virtual switch. Keep both
@@ -19,9 +51,11 @@ The management target is `192.168.50.1` on TCP port 443. Only the LAN client
 configured as `management_ip` (`192.168.50.2`) should reach it. Confirm the NIC
 names and addresses on the VM console before proceeding.
 
-## Current check — syntax only
+## Manual syntax check
 
-Run in `/bin/sh` from the project root inside the VM with dependencies already available.
+Run in `/bin/sh` from the project root inside a VM with Elixir, OTP and the PF
+kernel module already available. PF can stay disabled for parsing. On FreeBSD
+15 a missing PF module may prevent the parser from opening netlink.
 Compile first to keep compiler output out of the rules file. Use a fresh
 temporary file for each run.
 
@@ -60,7 +94,7 @@ established PF states cannot hide a rule change. Observe traffic on both peers.
 | Lost management | In the isolated lab, interrupt the management path during a pending change. Withhold confirmation. At the deadline, the gateway restores the previous revision and a fresh connection from `.2` succeeds. |
 | Restart and crash | Exercise a clean restart and an abrupt process loss, both while pending and after confirmation. Recovery preserves the original deadline or rolls back immediately. Confirmed changes survive, and no unconfirmed revision becomes permanent. Repeat with a VM reboot while pending. |
 
-## Manual evidence
+## Manual evidence for the separate two-NIC lab
 
 Record one entry per case. Mark deferred cases as untested.
 

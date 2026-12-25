@@ -22,7 +22,7 @@ mix gaosense.preview
 mix gaosense.rehearse
 ```
 
-The [FreeBSD lab guide](docs/freebsd-lab.md) describes a static two-NIC IPv4
+The [FreeBSD lab guide](docs/freebsd-lab.md) covers an isolated VNET test and a static two-NIC IPv4
 gateway. Use `mix gaosense.preview --wan vtnet0 --lan vtnet1` to change the
 interface names. The example reserves gateway TCP 443 for LAN client
 `192.168.50.2` and generates outbound NAT for `192.168.50.0/24`. It has
@@ -38,7 +38,8 @@ for the persistence and privilege boundaries.
 | Stage | Deliverable |
 | --- | --- |
 | Implemented | Validated PF preview, serialized trials, deadline enforcement and recovery from a confirmed checkpoint |
-| FreeBSD lab | Prove packet forwarding, management isolation, cold boot and rollback under network loss |
+| FreeBSD 15.1 CI | Test PF syntax, management isolation, outbound NAT and explicit policy restoration in three VNET jails |
+| Next reliability milestone | Prove cold boot and automatic rollback when the management path fails |
 | System integration | Add an independent watchdog, a privileged executor, console rescue and FreeBSD packages |
 | Management | Add Phoenix with Duskmoon UI, IPv6, VLANs, WAN events and YellowDog integration |
 
