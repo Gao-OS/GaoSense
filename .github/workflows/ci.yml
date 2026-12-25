@@ -26,9 +26,10 @@ jobs:
       - run: mix compile --warnings-as-errors
       - run: mix test --warnings-as-errors
       - run: mix gaosense.preview
+      - run: mix gaosense.rehearse
 
   freebsd:
-    name: FreeBSD PF parser
+    name: FreeBSD PF and VNET
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -42,9 +43,10 @@ jobs:
       - name: Generate the candidate
         run: |
           mix compile --warnings-as-errors
-          mix gaosense.preview --wan tap100 --lan tap101 > lab.pf
+          mix gaosense.preview --wan gsw0 --lan gsl0 > lab.pf
+          mix gaosense.preview --wan gsw0 --lan gsl0 --management-ip 192.168.50.3 > changed.pf
           test -s lab.pf
-      - name: Parse inside an ephemeral FreeBSD guest without loading rules
+      - name: Test packet flow inside isolated FreeBSD guest VNETs
         uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1
         with:
           release: "15.1"
@@ -54,11 +56,4 @@ jobs:
             freebsd-version -ku
             test -s lab.pf
             sha256 lab.pf
-            # Only inside this disposable guest. Keep PF disabled and use
-            # private test NICs, never the guest's management interface.
-            kldload -n pf
-            ifconfig tap100 create
-            ifconfig tap101 create
-            ifconfig tap100 inet 192.0.2.1/24
-            ifconfig tap101 inet 192.168.50.1/24
-            /sbin/pfctl -vnf lab.pf
+            sh test/freebsd/vnet.sh --ephemeral-ci

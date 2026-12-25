@@ -1,37 +1,46 @@
 # GaoSense
 
-A FreeBSD router and firewall project built around an Elixir/OTP control plane.
-The first engineering goal is to keep the gateway recoverable when a management
-change disconnects its operator or the control process restarts.
+[![Gateway checks](https://github.com/Gao-OS/GaoSense/actions/workflows/ci.yml/badge.svg)](https://github.com/Gao-OS/GaoSense/actions/workflows/ci.yml)
 
-**Status — lab prototype.** The first slice generates a FreeBSD PF candidate.
-It never configures interfaces, loads firewall rules, starts a listener or
-enables forwarding. Do not deploy the generated policy on a live gateway.
+GaoSense is a FreeBSD router and firewall project with an Elixir/OTP control
+plane. Our first goal is a gateway that keeps its last confirmed policy when
+a management change breaks connectivity or the control process crashes.
 
-## Preview
+**Lab prototype.** Generate a PF candidate and rehearse configuration recovery
+without root access. The Mix tasks leave interfaces, forwarding and running
+firewall rules untouched. The project has no installer or active management
+listener. Do not deploy the example on a live gateway.
 
-Use Elixir 1.18.4 and OTP 27 or newer. The core has no Hex dependencies.
+## Try it
+
+Use Elixir 1.18.4 and Erlang/OTP 27 or newer. The control core has no Hex dependencies.
 
 ```sh
 mix compile --warnings-as-errors
 mix test --warnings-as-errors
 mix gaosense.preview
-mix gaosense.preview --wan vtnet0 --lan vtnet1
+mix gaosense.rehearse
 ```
 
 The [FreeBSD lab guide](docs/freebsd-lab.md) describes a static two-NIC IPv4
-lab and the syntax-only check. The example reserves LAN access to TCP 443
-on the gateway for `192.168.50.2`, with outbound NAT for the LAN subnet.
-Host-originated connections, IPv6, loopback, DHCP and DNS have no exceptions
-in this deliberately narrow example. PF state and reachability need independent
-validation with real traffic.
+gateway. Use `mix gaosense.preview --wan vtnet0 --lan vtnet1` to change the
+interface names. The example reserves gateway TCP 443 for LAN client
+`192.168.50.2` and generates outbound NAT for `192.168.50.0/24`. It has
+no exceptions for host-initiated connections, IPv6, loopback, DHCP or DNS.
 
-## Roadmap
+The rehearsal stages a management port change, lets it expire, confirms a
+second change and restarts the worker during a third. It verifies the restored
+revision using a temporary checkpoint. See the [reliability model](docs/architecture.md)
+for the persistence and privilege boundaries.
 
-1. Prove candidate validation, timed confirmation and last-confirmed recovery
-   without requiring a privileged process.
-2. Test an independent recovery watchdog and a small privileged executor in
-   an isolated FreeBSD VM. Verify cold boot and WAN address changes there.
-3. Add an unprivileged Phoenix management service and Duskmoon UI. Require a
-   fresh management connection to confirm a live change.
-4. Add package builds, console recovery, IPv6, VLANs and service integration.
+## Scope
+
+| Stage | Deliverable |
+| --- | --- |
+| Implemented | Validated PF preview, serialized trials, deadline enforcement and recovery from a confirmed checkpoint |
+| FreeBSD lab | Prove packet forwarding, management isolation, cold boot and rollback under network loss |
+| System integration | Add an independent watchdog, a privileged executor, console rescue and FreeBSD packages |
+| Management | Add Phoenix with Duskmoon UI, IPv6, VLANs, WAN events and YellowDog integration |
+
+The project targets native FreeBSD facilities. Existing OPNsense plugins and
+configuration files are outside the current compatibility scope.

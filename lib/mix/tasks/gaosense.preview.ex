@@ -11,7 +11,7 @@ defmodule Mix.Tasks.Gaosense.Preview do
   @requirements ["compile"]
   @impl true
   def run(argv) do
-    case OptionParser.parse(argv, strict: [wan: :string, lan: :string]) do
+    case OptionParser.parse(argv, strict: [wan: :string, lan: :string, management_ip: :string]) do
       {opts, [], []} ->
         config = Map.merge(GaoSense.Lab.config(), Map.new(opts))
 
@@ -21,7 +21,9 @@ defmodule Mix.Tasks.Gaosense.Preview do
         end
 
       _ ->
-        Mix.raise("Usage: mix gaosense.preview [--wan em0] [--lan em1]")
+        Mix.raise(
+          "Usage: mix gaosense.preview [--wan em0] [--lan em1] [--management-ip 192.168.50.2]"
+        )
     end
   end
 end
