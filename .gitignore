@@ -1,0 +1,14 @@
+/_build/
+/deps/
+/cover/
+/doc/
+/.elixir_ls/
+/.lexical/
+/.direnv/
+/.devenv/
+/result
+*.ez
+*.beam
+erl_crash.dump
+*.pf
+*.checkpoint
