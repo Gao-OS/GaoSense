@@ -12,6 +12,6 @@ defmodule GaoSense.MixProject do
   end
 
   def application do
-    [extra_applications: [:crypto]]
+    [extra_applications: [:crypto, :inets, :ssl, :public_key]]
   end
 end

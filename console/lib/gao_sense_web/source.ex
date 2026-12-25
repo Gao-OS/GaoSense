@@ -1,0 +1,37 @@
+defmodule GaoSenseWeb.Source do
+  @moduledoc "Select a server-side source. Never fall back to demo data on an appliance failure."
+
+  def mode, do: Application.fetch_env!(:gao_sense_web, :mode)
+
+  def restart_enabled?,
+    do: mode() == :gateway and Application.fetch_env!(:gao_sense_web, :allow_restart)
+
+  def fetch, do: fetch(mode())
+
+  def fetch(source) do
+    case source do
+      :gateway ->
+        GaoSense.OPNsense.snapshot(
+          base_url: System.fetch_env!("OPNSENSE_URL"),
+          key: System.fetch_env!("OPNSENSE_KEY"),
+          secret: System.fetch_env!("OPNSENSE_SECRET"),
+          cacertfile: System.get_env("OPNSENSE_CA_FILE")
+        )
+
+      :demo ->
+        rows = [
+          {"configd", "System configuration daemon", :running},
+          {"dhcrelay", "DHCP relay", :stopped},
+          {"dpinger", "Gateway monitoring", :running},
+          {"ntpd", "Network time", :running},
+          {"openssh", "Secure shell", :stopped},
+          {"openvpn/client1", "VPN client", :unknown},
+          {"syslog-ng", "System logging", :running},
+          {"unbound", "DNS resolver", :running}
+        ]
+
+        services = for {n, d, s} <- rows, do: %{name: n, description: d, status: s}
+        {:ok, %{version: "26.7 · sample", services: services}}
+    end
+  end
+end

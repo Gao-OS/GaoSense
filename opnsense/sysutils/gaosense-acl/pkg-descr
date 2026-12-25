@@ -1,0 +1,3 @@
+Adds three independently assignable OPNsense API privileges for the GaoSense
+dashboard. The administrator assigns them to a dedicated user or group.
+No account, credential, daemon or web listener is provisioned.

@@ -1,66 +1,73 @@
-# Reliability model
+# GaoSense on OPNsense
 
-GaoSense targets a FreeBSD gateway that continues forwarding according to the
-last confirmed policy when its management service fails. This is a design goal.
-The current implementation rehearses configuration changes in memory and on
-disk, with no connection to the running firewall.
+The deployment target is OPNsense 26.7. Keep the appliance bootable, usable
+and recoverable when the management host and the BEAM are offline. The original
+OPNsense UI and console remain independent recovery paths.
 
-## Implemented boundary
+## Ownership
 
-| Component | Responsibility |
+| Area | Owner |
 | --- | --- |
-| `GaoSense.Policy` | Pure validation and deterministic PF rendering for a static IPv4 lab |
-| `GaoSense.Trial` | Serialize edits, check the base revision and own one pending trial |
-| `GaoSense.Checkpoint` | Store one validated confirmed revision in a private directory |
+| FreeBSD, interface configuration, routing, PF and NAT | OPNsense |
+| Configuration validation, config.xml, service actions and configd | OPNsense |
+| Updates, backups, installed plugins and console recovery | OPNsense |
+| Poll scheduling, service model, recent observations and command admission | GaoSense on the BEAM |
+| Browser session, filters, notifications and confirmation | Phoenix LiveView with Duskmoon Phoenix |
 
 ```mermaid
-stateDiagram-v2
-    [*] --> Confirmed: read checkpoint
-    Confirmed --> Pending: valid edit at current revision
-    Pending --> Confirmed: cancel or expire
-    Pending --> Confirmed: restart from disk
-    Pending --> Confirmed: write failed
-    Pending --> Confirmed: confirm and advance revision
+flowchart TD
+    Browser["Local browser"] --> Web["Phoenix LiveView"]
+    Web --> Monitor["OTP poller"]
+    Web --> Action["NTP command gate"]
+    Monitor --> Read["HTTPS monitoring client"]
+    Action --> Read
+    Action --> Write["HTTPS action client"]
+    Read --> API["OPNsense API and ACL"]
+    Write --> API
+    API --> Core["OPNsense core and configd"]
+    Core --> Base["FreeBSD, PF and services"]
 ```
 
-The operator stages changes against the revision they read. An opaque BEAM
-reference identifies the current trial. It cannot authenticate an operator.
-Another edit is rejected while the trial is open. A stale reference cannot
-close a later trial. Both the timer and incoming requests check a monotonic
-deadline. Confirmation is admitted only before that deadline. A disk write
-which has already started can complete later.
+Only the server selects an appliance, API path and service. Browser input
+cannot supply an origin, executable, service identifier or raw rule. The
+GaoSense console has no privileged shell, direct PF access or config.xml writer.
+The existing PHP API and configd remain part of OPNsense.
 
-The file holds a SHA-256 checksum and a versioned JSON array. Startup checks the
-checksum, schema and policy. A missing or damaged file stops startup. Initial
-creation never replaces an existing file. Confirmation syncs a temporary file
-and publishes it by rename in the same directory. A crash after rename and
-before the reply can leave a successful commit with an unknown outcome for the
-caller. Read the current revision before retrying.
+## OTP supervision
 
-This prototype assumes a single writer and a trusted local directory.
-The checksum detects accidental changes. There is no authentication of disk
-contents, interprocess lock, directory sync guarantee or power-loss test.
-The temporary rehearsal directory is removed on normal completion.
+A single console instance manages one appliance. Phoenix.PubSub, the task
+supervisor, poller, NTP command coordinator and endpoint start under a
+`rest_for_one` supervisor. The poller starts a monitored task immediately.
+Manual refreshes join any current read. A successful result replaces the
+snapshot only when both queries succeed. A timeout or failure preserves the
+previous timestamp, records a sanitized result and broadcasts stale state.
+After each attempt the next poll is scheduled 30 seconds later. The worker
+has an eight-second deadline. History is bounded to 12 observations in RAM.
 
-## Before live configuration
+An enabled NTP restart requires typing `ntpd` within 30 seconds. The coordinator
+serializes requests across all views, performs a fresh read and requires exactly
+one unlocked, running ntpd. It submits one fixed POST over a separate verified
+TLS connection without following redirects or automatically replaying a write.
+A response can confirm dispatch only. An ambiguous result must be checked at
+the appliance. Polling resumes independently. The 30-second cooldown is local
+to this process and resets on restart. There is no distributed deduplication
+or durable audit log. Run a single instance for this prototype.
 
-1. **Boot independently.** Load a restrictive baseline before bringing up
-   external interfaces. Keep a console recovery path usable if the BEAM,
-   storage, management address or Phoenix fails.
-2. **Separate privileges.** Run Phoenix and the policy compiler unprivileged.
-   A small local executor must validate typed operations, peer identity,
-   revision and target interfaces. Exclude arbitrary commands and paths.
-3. **Arm recovery first.** Persist the previous policy and arm a watchdog
-   outside the lifetime of the management VM. Validate the candidate using the
-   target FreeBSD parser. Reapply the previous policy on watchdog expiry or
-   reboot during a trial. Track PF states, routes and interface side effects.
-4. **Confirm over a fresh path.** Require a new authenticated connection
-   through the intended management interface before accepting the revision.
-   Check both allowed and denied traffic, including stale connections.
-5. **Package for recovery.** Test upgrades, downgrade compatibility and
-   reinstall from trusted media. A successful process restart alone cannot
-   establish recovery after a power failure.
+## Deployment and next checks
 
-Phoenix, Duskmoon UI, a service adapter for YellowDog and package management
-belong above this boundary. There is no PHP or configd runtime dependency and
-no promise of OPNsense plugin or configuration compatibility.
+Start with an external unprivileged management host. The optional appliance
+package supplies only XML privileges. A future on-box deployment would require
+a release built for the matching FreeBSD ABI, with ERTS and native dependencies,
+an unprivileged service account and a boot path that does not block OPNsense.
+No such on-box package is shipped today.
+
+Before enabling more writes, test the API and privilege boundaries on a
+disposable OPNsense VM. Verify that forwarding, the stock GUI and console
+continue working through BEAM restarts, disconnection and appliance reboot.
+Future network changes need an appliance-side recovery mechanism that survives
+loss of the management link. The [local trial](policy-lab.md) is an experiment
+and has no authority over the appliance.
+
+See the [OPNsense API guide](https://docs.opnsense.org/development/how-tos/api.html),
+[core API](https://docs.opnsense.org/development/api/core/core.html) and
+[OPNsense architecture](https://docs.opnsense.org/development/architecture.html).

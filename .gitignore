@@ -13,3 +13,9 @@ erl_crash.dump
 *.pf
 *.checkpoint
 /tmp/
+/console/_build/
+/console/deps/
+/console/cover/
+/console/tmp/
+/console/.env
+.env

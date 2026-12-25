@@ -2,46 +2,53 @@
 
 [![Gateway checks](https://github.com/Gao-OS/GaoSense/actions/workflows/ci.yml/badge.svg)](https://github.com/Gao-OS/GaoSense/actions/workflows/ci.yml)
 
-GaoSense is a FreeBSD router and firewall project with an Elixir/OTP control
-plane. Our first goal is a gateway that keeps its last confirmed policy when
-a management change breaks connectivity or the control process crashes.
+**An Elixir/OTP management plane for OPNsense.** OPNsense owns the gateway,
+including FreeBSD, PF, network configuration, service lifecycle, updates and
+recovery. GaoSense runs on a management host, talks to the OPNsense HTTPS API
+and serves a Phoenix LiveView console built with Duskmoon Phoenix.
 
-**Lab prototype.** Generate a PF candidate and rehearse configuration recovery
-without root access. The Mix tasks leave interfaces, forwarding and running
-firewall rules untouched. The project has no installer or active management
-listener. Do not deploy the example on a live gateway.
+The initial target is OPNsense 26.7. Gateway monitoring is read-only by default.
+A separate opt-in action can request one NTP service restart. The integration
+has been exercised with local HTTPS fixtures. Testing on a real OPNsense
+appliance is still pending.
 
-## Try it
+## Run a demo
 
-Use Elixir 1.18.4 and Erlang/OTP 27 or newer. The control core has no Hex dependencies.
+With Erlang/OTP 27 and Elixir 1.18.4, run these commands from the repository root.
 
 ```sh
-mix compile --warnings-as-errors
-mix test --warnings-as-errors
-mix gaosense.preview
-mix gaosense.rehearse
+cd console
+mix deps.get
+GAOSENSE_DEMO=1 mix phx.server
 ```
 
-The [FreeBSD lab guide](docs/freebsd-lab.md) covers an isolated VNET test and a static two-NIC IPv4
-gateway. Use `mix gaosense.preview --wan vtnet0 --lan vtnet1` to change the
-interface names. The example reserves gateway TCP 443 for LAN client
-`192.168.50.2` and generates outbound NAT for `192.168.50.0/24`. It has
-no exceptions for host-initiated connections, IPv6, loopback, DHCP or DNS.
+Open [127.0.0.1:4080](http://127.0.0.1:4080/). The demo uses sample data and
+never contacts a gateway. No database, CDN or JavaScript build step is needed.
 
-The rehearsal stages a management port change, lets it expire, confirms a
-second change and restarts the worker during a third. It verifies the restored
-revision using a temporary checkpoint. See the [reliability model](docs/architecture.md)
-for the persistence and privilege boundaries.
+![GaoSense services console with sample data](docs/images/console.png)
 
-## Scope
+[Mobile view](docs/images/console-mobile.png) · [Connect an appliance](docs/console.md) · [Architecture](docs/architecture.md)
 
-| Stage | Deliverable |
-| --- | --- |
-| Implemented | Validated PF preview, serialized trials, deadline enforcement and recovery from a confirmed checkpoint |
-| FreeBSD 15.1 CI | Test PF syntax, management isolation, outbound NAT and explicit policy restoration in three VNET jails |
-| Next reliability milestone | Prove cold boot and automatic rollback when the management path fails |
-| System integration | Add an independent watchdog, a privileged executor, console rescue and FreeBSD packages |
-| Management | Add Phoenix with Duskmoon UI, IPv6, VLANs, WAN events and YellowDog integration |
+## What works
 
-The project targets native FreeBSD facilities. Existing OPNsense plugins and
-configuration files are outside the current compatibility scope.
+- BEAM polls firmware and service state once per gateway, shared by all viewers.
+- The console supports refresh, service search, status filters and the last 12 poll results.
+- Failed checks keep the last complete snapshot visible with a stale warning.
+- NTP control requires explicit setup, separate credentials, confirmation and a fresh service check.
+- The optional [os-gaosense-acl plugin](opnsense/sysutils/gaosense-acl) defines three separately assignable API privileges.
+
+## Development
+
+Run core tests at the repository root and web tests in the console project.
+
+```sh
+mix test --warnings-as-errors
+cd console
+mix deps.get --check-locked
+mix test --warnings-as-errors
+MIX_ENV=prod mix release
+```
+
+The [PF and checkpoint exercises](docs/policy-lab.md) and [FreeBSD VNET tests](docs/freebsd-lab.md)
+are isolated experiments. The console never sends their PF rules or checkpoint
+data to OPNsense. Do not load the lab rules on a gateway.

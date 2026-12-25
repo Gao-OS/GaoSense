@@ -1,0 +1,20 @@
+<acl>
+    <gaosense-firmware-status>
+        <name>GaoSense: Firmware status</name>
+        <patterns>
+            <pattern>api/core/firmware/status</pattern>
+        </patterns>
+    </gaosense-firmware-status>
+    <gaosense-service-search>
+        <name>GaoSense: Service search</name>
+        <patterns>
+            <pattern>api/core/service/search</pattern>
+        </patterns>
+    </gaosense-service-search>
+    <gaosense-ntpd-restart>
+        <name>GaoSense: Restart ntpd</name>
+        <patterns>
+            <pattern>api/core/service/restart/ntpd</pattern>
+        </patterns>
+    </gaosense-ntpd-restart>
+</acl>
