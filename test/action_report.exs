@@ -46,6 +46,7 @@ summary = """
 - **Native** returns a normalized GaoSense result. Legacy wire and output formats may differ.
 - **Partial** supports a subset of the arguments, output or effects. Template reload stages a preview.
 - **Local CLI** requires a local root operator and matching definitions. Includes PF reads, gateway trials and service operations.
+  The four network configuration actions cover individual static IPv4, VLAN and route changes only.
 - **Catalog only** can be inspected. GaoSense will refuse execution.
 
 Each name appears once. Separate GaoSense operations such as system overview, service discovery,

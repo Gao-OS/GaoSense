@@ -4,7 +4,7 @@
 
 | Topic | Native | Partial | Local CLI | Catalog only | Total |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **Total** | 19 | 17 | 33 | 297 | 366 |
+| **Total** | 19 | 17 | 37 | 293 | 366 |
 | auth | 0 | 0 | 0 | 6 | 6 |
 | captiveportal | 0 | 0 | 0 | 10 | 10 |
 | configd | 1 | 1 | 0 | 1 | 3 |
@@ -17,7 +17,7 @@
 | health | 0 | 0 | 0 | 3 | 3 |
 | hostwatch | 0 | 0 | 3 | 3 | 6 |
 | ids | 1 | 0 | 3 | 10 | 14 |
-| interface | 8 | 12 | 1 | 49 | 70 |
+| interface | 8 | 12 | 5 | 45 | 70 |
 | ipfw | 0 | 0 | 0 | 2 | 2 |
 | ipsec | 0 | 0 | 0 | 16 | 16 |
 | kea | 0 | 0 | 3 | 6 | 9 |
@@ -40,6 +40,7 @@
 - **Native** returns a normalized GaoSense result. Legacy wire and output formats may differ.
 - **Partial** supports a subset of the arguments, output or effects. Template reload stages a preview.
 - **Local CLI** requires a local root operator and matching definitions. Includes PF reads, gateway trials and service operations.
+  The four network configuration actions cover individual static IPv4, VLAN and route changes only.
 - **Catalog only** can be inspected. GaoSense will refuse execution.
 
 Each name appears once. Separate GaoSense operations such as system overview, service discovery,
@@ -67,17 +68,17 @@ CI verifies this report against the pinned checkout.
 - **system** `system.cpu.stream`, `system.sysctl.values`
 - **template** `template.list`, `template.reload`
 
-## Local CLI (33)
+## Local CLI (37)
 
 - **filter** `filter.add.table`, `filter.delete.table`, `filter.diag.info`, `filter.diag.state_size`, `filter.diag.table_size`, `filter.diag.top`, `filter.find_table_references`, `filter.list.pfsync`, `filter.list.rule_ids`, `filter.list.states`, `filter.list.table`, `filter.list.tables`, `filter.rule.stats`
 - **hostwatch** `hostwatch.restart`, `hostwatch.start`, `hostwatch.stop`
 - **ids** `ids.restart`, `ids.start`, `ids.stop`
-- **interface** `interface.show.bpf`
+- **interface** `interface.reconfigure`, `interface.route.del`, `interface.routes.configure`, `interface.show.bpf`, `interface.vlan.configure`
 - **kea** `kea.restart`, `kea.start`, `kea.stop`
 - **monit** `monit.reload`, `monit.restart`, `monit.start`, `monit.stop`
 - **netflow** `netflow.collect.restart`, `netflow.collect.start`, `netflow.collect.stop`, `netflow.restart`, `netflow.start`, `netflow.stop`
 
-## Catalog only (297)
+## Catalog only (293)
 
 - **auth** `auth.add.user`, `auth.ldap.cleanup`, `auth.list.groups`, `auth.sync.group`, `auth.sync.user`, `auth.user.changed`
 - **captiveportal** `captiveportal.allow`, `captiveportal.disconnect`, `captiveportal.fetch_template`, `captiveportal.list_clients`, `captiveportal.restart`, `captiveportal.set.session_restrictions`, `captiveportal.start`, `captiveportal.status`, `captiveportal.stop`, `captiveportal.strip_template`
@@ -91,7 +92,7 @@ CI verifies this report against the pinned checkout.
 - **health** `health.fetch`, `health.flush`, `health.list`
 - **hostwatch** `hostwatch.dump`, `hostwatch.dump_full`, `hostwatch.status`
 - **ids** `ids.drop.alertlog`, `ids.install.rules`, `ids.list.alertlogs`, `ids.list.installablerulesets`, `ids.list.rulemetadata`, `ids.list.rules`, `ids.query.alerts`, `ids.query.rules`, `ids.reload`, `ids.update`
-- **interface** `interface.apply`, `interface.bridge.configure`, `interface.capture.archive`, `interface.capture.list`, `interface.capture.macinfo`, `interface.capture.remove`, `interface.capture.start`, `interface.capture.stop`, `interface.capture.view`, `interface.carp`, `interface.carp_set_status`, `interface.flush.arp`, `interface.gateways.list`, `interface.gateways.status`, `interface.gif.configure`, `interface.gre.configure`, `interface.invoke.registration`, `interface.lagg.configure`, `interface.legacy.apply`, `interface.linkup.start`, `interface.linkup.stop`, `interface.list.macdb`, `interface.loopback.configure`, `interface.monitor.configure`, `interface.neighbor.configure`, `interface.newip`, `interface.newipv6`, `interface.pfsync.configure`, `interface.ping.list`, `interface.ping.remove`, `interface.ping.start`, `interface.ping.stop`, `interface.ping.view`, `interface.portprobe`, `interface.ppp.configure`, `interface.reconfigure`, `interface.remove.arp`, `interface.route.del`, `interface.routes.alarm`, `interface.routes.configure`, `interface.settings.configure`, `interface.show.top`, `interface.tap.configure`, `interface.traceroute`, `interface.update.carp.service_status`, `interface.vip.configure`, `interface.vlan.configure`, `interface.vxlan.configure`, `interface.wlan.configure`
+- **interface** `interface.apply`, `interface.bridge.configure`, `interface.capture.archive`, `interface.capture.list`, `interface.capture.macinfo`, `interface.capture.remove`, `interface.capture.start`, `interface.capture.stop`, `interface.capture.view`, `interface.carp`, `interface.carp_set_status`, `interface.flush.arp`, `interface.gateways.list`, `interface.gateways.status`, `interface.gif.configure`, `interface.gre.configure`, `interface.invoke.registration`, `interface.lagg.configure`, `interface.legacy.apply`, `interface.linkup.start`, `interface.linkup.stop`, `interface.list.macdb`, `interface.loopback.configure`, `interface.monitor.configure`, `interface.neighbor.configure`, `interface.newip`, `interface.newipv6`, `interface.pfsync.configure`, `interface.ping.list`, `interface.ping.remove`, `interface.ping.start`, `interface.ping.stop`, `interface.ping.view`, `interface.portprobe`, `interface.ppp.configure`, `interface.remove.arp`, `interface.routes.alarm`, `interface.settings.configure`, `interface.show.top`, `interface.tap.configure`, `interface.traceroute`, `interface.update.carp.service_status`, `interface.vip.configure`, `interface.vxlan.configure`, `interface.wlan.configure`
 - **ipfw** `ipfw.flush`, `ipfw.reload`
 - **ipsec** `ipsec.connect`, `ipsec.disconnect`, `ipsec.get.swanctl`, `ipsec.list.leases`, `ipsec.list.legacy_vti`, `ipsec.list.pools`, `ipsec.list.sad`, `ipsec.list.spd`, `ipsec.list.status`, `ipsec.reload`, `ipsec.restart`, `ipsec.saddelete`, `ipsec.spddelete`, `ipsec.start`, `ipsec.status`, `ipsec.stop`
 - **kea** `kea.delete.lease`, `kea.list.dhcp_options`, `kea.list.dhcp_options6`, `kea.list.leases4`, `kea.list.leases6`, `kea.status`

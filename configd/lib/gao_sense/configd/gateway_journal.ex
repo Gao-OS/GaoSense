@@ -5,7 +5,7 @@ defmodule GaoSense.Configd.GatewayJournal do
   filesystem directory is private to the independent watchdog.
   """
   import Bitwise, only: [band: 2]
-  alias GaoSense.Configd.GatewayAdapter
+  alias GaoSense.Configd.{GatewayAdapter, NetworkAdapter}
 
   @max 9_223_372_036_854_775_807
   @limit 16
@@ -26,8 +26,21 @@ defmodule GaoSense.Configd.GatewayJournal do
 
   def commit(%{revision: revision, pending: op, history: history})
       when revision < @max and is_map(op) do
+    op = if Map.has_key?(op, "network"), do: Map.put(op, "publishing", false), else: op
     %{revision: revision + 1, history: [op | Enum.take(history, @limit - 1)], pending: nil}
   end
+
+  def validate(
+        %{"network" => op, "before" => old, "after" => new, "publishing" => phase} = record
+      )
+      when map_size(record) == 4 and is_boolean(phase) and is_binary(old) and is_binary(new) and
+             old != new do
+    if Regex.match?(~r/\A[a-f0-9]{64}\z/, old) and Regex.match?(~r/\A[a-f0-9]{64}\z/, new),
+      do: NetworkAdapter.validate(op),
+      else: {:error, :invalid_parameters}
+  end
+
+  def validate(op), do: GatewayAdapter.validate(op)
 
   defp owner(path) do
     {:ok, %{type: :directory, uid: uid, mode: mode}} = File.lstat(Path.dirname(path))
@@ -49,8 +62,13 @@ defmodule GaoSense.Configd.GatewayJournal do
         [revision, history, pending] = JSON.decode!(body)
         true = is_integer(revision) and revision in 0..@max
         true = length(history) == min(revision, @limit)
-        Enum.each(history, fn op -> :ok = GatewayAdapter.validate(op) end)
-        if pending != nil, do: :ok = GatewayAdapter.validate(pending)
+
+        Enum.each(history, fn op ->
+          :ok = validate(op)
+          false = Map.get(op, "publishing", false)
+        end)
+
+        if pending != nil, do: :ok = validate(pending)
         %{revision: revision, history: history, pending: pending}
 
       _ ->

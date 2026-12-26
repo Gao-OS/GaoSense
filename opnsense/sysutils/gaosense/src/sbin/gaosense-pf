@@ -1,0 +1,21 @@
+#!/bin/sh
+# Fixed source and preview only. No rule loading or user-supplied operands.
+set -eu
+[ "$(/usr/bin/id -u)" = 0 ] || exit 64
+if [ "$#" -ne 1 ] || [ "$1" != preview ]; then
+    echo 'Usage: gaosense-pf preview' >&2
+    exit 64
+fi
+cd /
+umask 077
+ulimit -c 0
+temp=$(/usr/bin/mktemp -d /var/run/gaosense-pf.XXXXXXXX)
+trap '/bin/rm -rf "$temp"' EXIT
+cookie=$(/usr/bin/hexdump -v -n 32 -e '1/1 "%02x"' /dev/urandom)
+[ "${#cookie}" -eq 64 ] || exit 1
+/usr/bin/env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin HOME=/nonexistent \
+    LANG=C.UTF-8 LC_ALL=C.UTF-8 ERL_FLAGS='+S 2:2 +fnu' \
+    ERL_CRASH_DUMP_SECONDS=0 ERL_CRASH_DUMP=/dev/null RELEASE_DISTRIBUTION=none \
+    RELEASE_TMP="$temp" RELEASE_COOKIE="$cookie" \
+    /usr/bin/lockf -k -T -t 0 /var/run/gaosense-pf.lock \
+    /usr/local/libexec/gaosense-configd/bin/gao_sense_configd eval 'GaoSense.Configd.PFPreviewCLI.run()'

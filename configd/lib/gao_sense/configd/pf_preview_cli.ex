@@ -1,0 +1,110 @@
+defmodule GaoSense.Configd.PFPreviewCLI do
+  @moduledoc "Root-only offline preview. The installed checker never loads rules."
+  alias GaoSense.Configd.{Config, Limited, PFPreview}
+  import Bitwise, only: [band: 2]
+
+  @source "/conf/config.xml"
+  @directory "/var/db/gaosense-pf"
+
+  def run do
+    Process.flag(:sensitive, true)
+
+    result =
+      try do
+        with {:ok, xml} <- read_source(),
+             :ok <- ensure_directory() do
+          publish(xml, @directory, &syntax_check/1)
+        end
+      catch
+        _, _ -> {:error, :unavailable}
+      end
+
+    case result do
+      {:ok, counts} ->
+        IO.puts(JSON.encode!(counts))
+
+      {:error, reason} ->
+        IO.puts(:stderr, "PF preview failed (#{reason})")
+        System.halt(1)
+    end
+  end
+
+  defp read_source do
+    with {:ok, %{type: :regular, uid: 0, mode: mode, size: size}} <- File.lstat(@source),
+         true <-
+           band(mode, 0o7777) in [0o400, 0o440, 0o600, 0o640] and size in 1..Config.max_bytes(),
+         {:ok, data} when is_binary(data) and byte_size(data) == size <-
+           File.open(@source, [:read, :binary], &IO.binread(&1, size + 1)) do
+      {:ok, data}
+    else
+      _ -> {:error, :invalid_config}
+    end
+  end
+
+  defp ensure_directory do
+    with result when result in [:ok, {:error, :eexist}] <- File.mkdir(@directory),
+         {:ok, %{type: :directory, uid: 0, mode: mode}} <- File.lstat(@directory),
+         true <- band(mode, 0o7777) == 0o700 do
+      :ok
+    else
+      _ -> {:error, :storage}
+    end
+  end
+
+  # Trusted private directory, serialized by the operator lock. Keep the
+  # previous valid preview unchanged on parser, storage or checker failure.
+  @doc false
+  def publish(xml, directory, checker) do
+    with {:ok, preview} <- PFPreview.compile(xml) do
+      destination = Path.join(directory, "filter.preview")
+      path = destination <> "." <> Base.url_encode64(:crypto.strong_rand_bytes(12))
+
+      case File.open(path, [:raw, :binary, :write, :exclusive]) do
+        {:ok, fd} ->
+          try do
+            written =
+              with :ok <- File.chmod(path, 0o600),
+                   :ok <- :file.write(fd, preview.content),
+                   do: :file.sync(fd)
+
+            closed = File.close(fd)
+
+            with :ok <- written,
+                 :ok <- closed,
+                 :ok <- verify(path, checker),
+                 :ok <- File.rename(path, destination) do
+              {:ok, %{rules: preview.rules, disabled: preview.disabled, syntax: "ok"}}
+            else
+              {:error, :syntax} -> {:error, :syntax}
+              _ -> {:error, :storage}
+            end
+          after
+            File.rm(path)
+          end
+
+        _ ->
+          {:error, :storage}
+      end
+    end
+  end
+
+  defp verify(path, checker) do
+    if checker.(path) == :ok, do: :ok, else: {:error, :syntax}
+  catch
+    _, _ -> {:error, :syntax}
+  end
+
+  defp syntax_check(path) do
+    env = for {key, _} <- System.get_env(), do: {key, nil}
+
+    case System.cmd("/bin/timeout", ["-k", "1", "5", "/sbin/pfctl", "-nf", path],
+           cd: "/",
+           env: env,
+           stderr_to_stdout: true,
+           into: %Limited{limit: 65_536}
+         ) do
+      {_, 0} -> :ok
+      _ -> :error
+    end
+  end
+end

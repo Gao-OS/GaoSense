@@ -208,7 +208,8 @@ defmodule GaoSense.Configd.GatewayAdapter do
     {:ok, present, hash}
   end
 
-  defp run(path, args) do
+  @doc false
+  def run(path, args) do
     if :os.type() == {:unix, :freebsd} do
       env = for {key, _} <- System.get_env(), do: {key, nil}
 

@@ -22,7 +22,11 @@ lan="gs_peer_$$"
 created=""
 link=""
 renamed=no
+changed=no
 cleanup() {
+    if [ "$changed" = yes ]; then
+        install -m 0600 opnsense-fixtures/src/etc/config.xml.sample /conf/config.xml
+    fi
     if [ "$renamed" = yes ]; then
         jexec "$gw" ifconfig gsl0 destroy 2>/dev/null || true
     fi
@@ -195,3 +199,102 @@ test ! -e "$root.pid"
 test ! -e "$child"
 cmp /conf/config.xml opnsense-fixtures/src/etc/config.xml.sample
 echo "Verified graceful watchdog shutdown reverted a pending trial"
+
+# The same watchdog and journal now manage a lab-only, static LAN. Its
+# management listener and the peer are independent of both configd VMs.
+kldload -n if_vlan
+jexec "$gw" ifconfig gsl0 inet 192.168.50.4 -alias
+jexec "$lan" ifconfig peer0 inet 198.51.100.10/32 alias
+jexec "$lan" nc -4 -d -k -l 8443 >/dev/null &
+changed=yes
+xml=/conf/config.xml
+test ! -e /conf/.gaosense
+cat > "$xml" <<'XML'
+<opnsense>
+  <system><hostname>lab-only</hostname></system>
+  <interfaces><lan><enable>1</enable><if>gsl0</if><ipaddr>192.168.50.1</ipaddr><subnet>24</subnet></lan></interfaces>
+  <OPNsense><Gateways version="1.0.0"><gateway_item uuid="26450000-0000-4000-8000-000000000000"><name>GW_TEST</name><interface>lan</interface><ipprotocol>inet</ipprotocol><gateway>192.168.50.2</gateway><disabled>0</disabled></gateway_item></Gateways></OPNsense>
+</opnsense>
+XML
+chmod 0640 "$xml"
+before=$(sha256 -q "$xml")
+jexec "$gw" "$rc" onestart
+ready
+management
+
+persist() {
+    echo "Gateway lab: testing persistence of $2 at revision $1"
+    jexec "$gw" /sbin/ifconfig -f inet:cidr -a
+    jexec "$gw" /usr/bin/netstat -rWn -f inet --libxo json
+    sum=$(sha256 -q "$xml")
+    result=$(guard persist "$@") || { jexec "$gw" /sbin/ifconfig -f inet:cidr -a; guard status; exit 1; }
+    ticket=$(printf '%s\n' "$result" | sed -n 's/.*"id":"\([a-f0-9]*\)".*/\1/p')
+    test "${#ticket}" -eq 48
+    test "$sum" = "$(sha256 -q "$xml")"
+}
+
+routed() {
+    jexec "$gw" nc -4 -n -z -w 2 198.51.100.10 8443
+}
+
+persist 4 address-set gsl0 192.168.50.9/24
+management 9
+guard cancel "$ticket"
+management
+test "$before" = "$(sha256 -q "$xml")"
+
+persist 4 address-set gsl0 192.168.50.9/24
+management 9
+printf '\n' >> "$xml"
+external=$(sha256 -q "$xml")
+if guard confirm "$ticket"; then exit 1; fi
+test "$external" = "$(sha256 -q "$xml")"
+management
+
+# A competing PHP-style flock must prevent publication.
+persist 4 address-set gsl0 192.168.50.9/24
+if lockf -kn -t 0 "$xml" jexec "$gw" "$operator" confirm "$ticket"; then exit 1; fi
+management
+test "$external" = "$(sha256 -q "$xml")"
+test ! -e /conf/.gaosense
+persist 4 address-set gsl0 192.168.50.9/24
+management 9
+guard confirm "$ticket"
+grep -qF '<ipaddr>192.168.50.9</ipaddr>' "$xml"
+test "$(stat -f '%u:%g:%Lp' "$xml")" = 0:0:640
+test "$(stat -f '%u:%Lp' /conf/.gaosense)" = 0:700
+test "$(stat -f '%u:%Lp' /conf/.gaosense/config-*.xml)" = 0:600
+test "$(sha256 -q /conf/.gaosense/config-*.xml)" = "$external"
+echo "Verified address, competing XML writers and private backup"
+
+persist 5 vlan-add gsl0 37
+jexec "$gw" ifconfig vlan0.37 | grep -q 'vlan: 37 .*parent interface: gsl0'
+guard confirm "$ticket"
+grep -qF '<vlanif>vlan0.37</vlanif>' "$xml"
+persist 6 vlan-delete gsl0 37
+guard cancel "$ticket"
+jexec "$gw" ifconfig vlan0.37
+persist 6 vlan-delete gsl0 37
+guard confirm "$ticket"
+if jexec "$gw" ifconfig vlan0.37 || grep -qF 'vlan0.37' "$xml"; then exit 1; fi
+echo "Verified VLAN creation, restoration and removal"
+
+if routed; then exit 1; fi
+persist 7 route-add 198.51.100.0/24 192.168.50.2
+routed
+guard confirm "$ticket"
+grep -qF '<gateway>GW_TEST</gateway>' "$xml"
+persist 8 route-delete 198.51.100.0/24 192.168.50.2
+if routed; then exit 1; fi
+guard cancel "$ticket"
+routed
+persist 8 route-delete 198.51.100.0/24 192.168.50.2
+guard confirm "$ticket"
+if routed || grep -qF '198.51.100.0/24' "$xml"; then exit 1; fi
+management 9
+guard status | grep -qF '"revision":9'
+test "$(find /conf/.gaosense -name 'config-*.xml' | wc -l | tr -d ' ')" = 5
+if grep -qF 'lab-only' "$root/journal"; then exit 1; fi
+grep -qF '<hostname>lab-only</hostname>' "$xml"
+jexec "$gw" "$rc" onestop
+echo "Verified static route changes using peer TCP and all five confirmed XML transactions"

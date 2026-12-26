@@ -11,7 +11,7 @@ alias GaoSense.Configd.{ActionRegistry, Client}
 137 = Enum.count(actions, & &1.parameterized)
 
 counts = Enum.frequencies_by(actions, &ActionRegistry.support/1)
-%{native: 19, partial: 17, local: 33, catalog: 297} = counts
+%{native: 19, partial: 17, local: 37, catalog: 293} = counts
 IO.inspect(counts, label: "Pinned 366-action baseline")
 
 for a <- actions do

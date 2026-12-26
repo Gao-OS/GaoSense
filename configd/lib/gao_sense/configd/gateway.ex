@@ -2,11 +2,27 @@ defmodule GaoSense.Configd.Gateway do
   @moduledoc """
   One writer for live changes. The old state is recoverable on disk before
   any kernel write. A confirmed operation survives a watchdog restart, but
-  is never replayed. Loss of the volatile ticket always requests rollback.
+  is never replayed. A network confirmation publishes config.xml atomically.
   """
   use GenServer
   require Logger
-  alias GaoSense.Configd.{Actions, GatewayAdapter, GatewayJournal, Import}
+
+  alias GaoSense.Configd.{
+    Actions,
+    GatewayAdapter,
+    GatewayJournal,
+    Import,
+    NetworkAdapter,
+    NetworkConfig
+  }
+
+  @network %{
+    "address-set" => "interface.reconfigure",
+    "vlan-add" => "interface.vlan.configure",
+    "vlan-delete" => "interface.vlan.configure",
+    "route-add" => "interface.routes.configure",
+    "route-delete" => "interface.route.del"
+  }
 
   @tables %{"filter.add.table" => "table-add", "filter.delete.table" => "table-delete"}
   @actions "/usr/local/opnsense/service/conf"
@@ -21,6 +37,7 @@ defmodule GaoSense.Configd.Gateway do
 
   @impl true
   def init(opts) do
+    Process.flag(:sensitive, true)
     path = Keyword.fetch!(opts, :path)
 
     with {:ok, record} <- GatewayJournal.load(path) do
@@ -28,6 +45,8 @@ defmodule GaoSense.Configd.Gateway do
         path: path,
         record: record,
         adapter: Keyword.get(opts, :adapter, GatewayAdapter),
+        network: Keyword.get(opts, :network, NetworkAdapter),
+        source: Keyword.get_lazy(opts, :source, &NetworkConfig.source/0),
         directory: Keyword.get(opts, :directory, @actions),
         timeout: Keyword.get(opts, :timeout_ms, 60_000),
         retry: Keyword.get(opts, :retry_ms, 5_000),
@@ -100,7 +119,7 @@ defmodule GaoSense.Configd.Gateway do
     end
   end
 
-  defp dispatch(["stage", rev, action, target, address], s) do
+  defp dispatch([mode, rev, action, target, address], s) when mode in ["stage", "persist"] do
     cond do
       s.draining ->
         {:reply, {:error, :draining}, s}
@@ -115,9 +134,8 @@ defmodule GaoSense.Configd.Gateway do
         {:reply, {:error, :storage}, s}
 
       true ->
-        with {:ok, verb} <- authorize(action, s.directory),
-             {:ok, op} <- s.adapter.prepare([verb, target, address]),
-             :ok <- GatewayAdapter.validate(op),
+        with {:ok, op} <- prepare(s, mode, action, target, address),
+             :ok <- GatewayJournal.validate(op),
              next = %{s.record | pending: op},
              :ok <- GatewayJournal.write(s.path, s.record, next) do
           stage(%{s | record: next})
@@ -142,6 +160,28 @@ defmodule GaoSense.Configd.Gateway do
 
   defp dispatch(_, s), do: {:reply, {:error, :invalid_request}, s}
 
+  defp prepare(s, "stage", action, target, address) do
+    with {:ok, verb} <- authorize(action, s.directory),
+         do: s.adapter.prepare([verb, target, address])
+  end
+
+  defp prepare(s, "persist", action, target, value) do
+    with :ok <- network_allowed(s, action),
+         {:ok, op} <- s.network.prepare([action, target, value]) do
+      NetworkConfig.prepare(s.source, op)
+    end
+  end
+
+  defp network_allowed(s, action) do
+    with {:ok, name} <- Map.fetch(@network, action),
+         {:ok, defs} <- Import.inventory(s.directory),
+         :local <- Actions.mode(name, defs[name]) do
+      :ok
+    else
+      _ -> {:error, :denied}
+    end
+  end
+
   defp authorize(action, _) when action in ["alias-add", "alias-remove"], do: {:ok, action}
 
   defp authorize(name, directory) when is_map_key(@tables, name) do
@@ -156,16 +196,22 @@ defmodule GaoSense.Configd.Gateway do
   defp authorize(_, _), do: {:error, :denied}
 
   defp public(nil), do: nil
+  defp public(%{"network" => op}), do: Map.put(public(op), "persistent", true)
   defp public(op), do: Map.delete(op, "baseline")
   defp expired?(s), do: s.deadline != nil and now() >= s.deadline
+
+  defp device(%{record: %{pending: %{"network" => op}}} = s), do: {s.network, op}
+  defp device(s), do: {s.adapter, s.record.pending}
 
   defp stage(s) do
     deadline = now() + s.timeout
     timer = :erlang.start_timer(s.timeout, self(), :expired)
     s = %{s | deadline: deadline, timer: timer}
 
-    with :ok <- s.adapter.apply(s.record.pending),
-         :after <- s.adapter.state(s.record.pending),
+    {adapter, op} = device(s)
+
+    with :ok <- adapter.apply(op),
+         :after <- adapter.state(op),
          true <- not expired?(s) do
       ticket = Base.encode16(:crypto.strong_rand_bytes(24), case: :lower)
       result = %{id: ticket, revision: s.record.revision, remaining_ms: max(deadline - now(), 0)}
@@ -173,6 +219,37 @@ defmodule GaoSense.Configd.Gateway do
       {:reply, {:ok, result}, %{s | digest: :crypto.hash(:sha256, ticket)}}
     else
       _ -> reply_after_revert(s, :apply_failed, {:error, :unconfirmed})
+    end
+  end
+
+  defp confirm(%{record: %{pending: %{"network" => op} = trial}} = s) do
+    intent = %{s.record | pending: Map.put(trial, "publishing", true)}
+    valid = fn -> not expired?(s) end
+
+    prepare_commit = fn ->
+      with :after <- s.network.state(op),
+           :ok <- network_allowed(s, op["action"]),
+           do: GatewayJournal.write(s.path, s.record, intent, valid)
+    end
+
+    case NetworkConfig.publish(s.source, trial, prepare_commit, valid) do
+      :published ->
+        next = finish(reset(s, intent))
+
+        if next.record.pending do
+          {:reply, {:error, :recovery_required}, next}
+        else
+          {:reply, {:ok, %{revision: next.record.revision}}, next}
+        end
+
+      :uncertain ->
+        {:reply, {:error, :recovery_required}, retry(reset(s, intent), :sync)}
+
+      :unpublished ->
+        reply_after_revert(%{s | record: intent}, :publish_failed, {:error, :unconfirmed})
+
+      {:error, _} ->
+        reply_after_revert(s, :confirm_failed, {:error, :unconfirmed})
     end
   end
 
@@ -200,17 +277,50 @@ defmodule GaoSense.Configd.Gateway do
 
   defp revert(s, reason) do
     s = reset(s, s.record)
+
+    case s.record.pending do
+      %{"publishing" => true} = intent ->
+        case NetworkConfig.outcome(s.source, intent) do
+          :published -> finish(s)
+          :unpublished -> rollback(s, reason)
+          _ -> retry(s, reason)
+        end
+
+      _ ->
+        rollback(s, reason)
+    end
+  end
+
+  # Never undo a published configuration when only the bookkeeping failed.
+  defp finish(s) do
+    record = GatewayJournal.commit(s.record)
+
+    case GatewayJournal.write(s.path, s.record, record) do
+      :ok ->
+        Logger.info("Gateway configuration published at revision #{record.revision}")
+        %{s | record: record}
+
+      _ ->
+        retry(s, :retry)
+    end
+  end
+
+  defp rollback(s, reason) do
+    {adapter, op} = device(s)
     record = %{s.record | pending: nil}
 
-    with :ok <- s.adapter.rollback(s.record.pending),
-         :before <- s.adapter.state(s.record.pending),
+    with :ok <- adapter.rollback(op),
+         :before <- adapter.state(op),
          :ok <- GatewayJournal.write(s.path, s.record, record) do
       Logger.info("Gateway trial reverted (#{reason})")
       %{s | record: record}
     else
-      _ ->
-        if reason != :retry, do: Logger.error("Gateway rollback unverified, blocking new trials")
-        %{s | timer: :erlang.start_timer(s.retry, self(), :retry)}
+      _ -> retry(s, reason)
     end
+  end
+
+  defp retry(s, reason) do
+    if reason != :retry, do: Logger.error("Gateway recovery unverified, blocking new trials")
+    %{s | timer: :erlang.start_timer(s.retry, self(), :retry)}
   end
 end

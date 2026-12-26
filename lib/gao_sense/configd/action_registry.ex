@@ -100,6 +100,30 @@ defmodule GaoSense.Configd.ActionRegistry do
                }}
             end)
 
+  @network [
+    {"interface.reconfigure", :local, :gateway,
+     %{
+       "type" => "script",
+       "command" => "/usr/local/etc/rc.configure_interface",
+       "parameters" => "%s"
+     }},
+    {"interface.vlan.configure", :local, :gateway,
+     %{
+       "type" => "script",
+       "command" => "/usr/local/opnsense/scripts/interfaces/reconfigure_vlans.php",
+       "parameters" => ""
+     }},
+    {"interface.routes.configure", :local, :gateway,
+     %{"type" => "script", "command" => "/usr/local/etc/rc.routing_configure", "parameters" => ""}},
+    {"interface.route.del", :local, :gateway,
+     %{
+       "type" => "script",
+       "command" => "/usr/local/opnsense/scripts/routes/del_route.py",
+       "parameters" => "--family %s --destination %s --gateway %s",
+       "allowed_groups" => "wheel,wwwonly"
+     }}
+  ]
+
   @changes (for {name, program, params} <- [
                   {"filter.add.table", "/sbin/pfctl", "-t %s -T add %s"},
                   {"filter.delete.table", "/usr/local/opnsense/scripts/filter/delete_table.py",
@@ -115,7 +139,7 @@ defmodule GaoSense.Configd.ActionRegistry do
             end)
 
   @additional GaoSense.Configd.InterfaceRegistry.definitions() ++
-                GaoSense.Configd.FilterRegistry.definitions() ++ @changes
+                GaoSense.Configd.FilterRegistry.definitions() ++ @changes ++ @network
   @definitions Enum.reduce(@additional, @standard, fn {name, mode, handler, options}, acc ->
                  [topic, _] = String.split(name, ".", parts: 2)
                  if Map.has_key?(acc, name), do: raise("Duplicate action #{name}")

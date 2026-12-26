@@ -7,6 +7,7 @@ set -eu
   [ ! -e /usr/local/opnsense ] && [ ! -e /usr/local/etc/gaosense.password ] &&
   [ ! -e /usr/local/libexec/gaosense ] && [ ! -e /usr/local/libexec/gaosense-configd ] &&
   [ ! -e /etc/rc.conf.d/gaosense ] && [ ! -e /var/db/gaosense-configd ] &&
+  [ ! -e /usr/local/sbin/gaosense-pf ] && [ ! -e /var/db/gaosense-pf ] &&
   [ ! -e /usr/local/sbin/gaosense-filter ] && [ ! -e /usr/local/sbin/gaosense-gateway ] &&
   [ ! -e /usr/local/etc/rc.d/gaosense_gateway ] && [ ! -e /var/run/gaosense-gateway ] &&
   [ ! -e /var/db/gaosense-candidates ] && [ ! -e /usr/local/sbin/gaosense-config ] &&
@@ -56,6 +57,7 @@ grep '/sbin/gaosense-import$' /tmp/gaosense-files
 grep '/sbin/gaosense-service$' /tmp/gaosense-files
 grep '/sbin/gaosense-config$' /tmp/gaosense-files
 grep '/sbin/gaosense-filter$' /tmp/gaosense-files
+grep '/sbin/gaosense-pf$' /tmp/gaosense-files
 grep '/sbin/gaosense-gateway$' /tmp/gaosense-files
 grep '/etc/rc.d/gaosense_gateway$' /tmp/gaosense-files
 grep '/gaosense-configd/lib/xmerl-.*ebin/xmerl_sax_parser.beam$' /tmp/gaosense-files
@@ -175,6 +177,7 @@ configd_eval _gsconfigd '
 '
 if "$importer" /tmp/untrusted; then exit 1; fi
 "$importer"
+sh test/freebsd/pf_preview.sh --ephemeral-ci
 test "$(stat -f '%u:%g:%Lp' "$snapshot")" = "$cfg_uid:$gid:600"
 cmp "$fixture/etc/config.xml.sample" /conf/config.xml
 candidate=/usr/local/sbin/gaosense-config
@@ -354,6 +357,7 @@ test "$failed" -eq 0
 pkg delete -y os-gaosense
 test ! -e /usr/local/sbin/gaosense-gateway
 test ! -e /usr/local/etc/rc.d/gaosense_gateway
+test ! -e /usr/local/sbin/gaosense-pf
 test ! -e /usr/local/sbin/gaosense-filter
 test ! -f "$rc"
 test ! -f "$cfg_rc"

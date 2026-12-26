@@ -1,0 +1,247 @@
+defmodule GaoSense.Configd.NetworkTransactionTest do
+  use ExUnit.Case, async: false
+
+  alias GaoSense.Configd.{Gateway, GatewayJournal, NetworkConfig, NetworkXML, Protocol}
+  @moduletag :tmp_dir
+  @args ~w(persist 0 address-set gsl0 192.168.50.9/24)
+  @xml """
+  <opnsense>
+    <system><secret>PRIVATE_VALUE</secret></system>
+    <interfaces><lan><enable>1</enable><if>gsl0</if><ipaddr>192.168.50.1</ipaddr><subnet>24</subnet></lan></interfaces>
+  </opnsense>
+  """
+  @expected String.replace(@xml, "192.168.50.1", "192.168.50.9")
+  @definition """
+  [reconfigure]
+  command:/usr/local/etc/rc.configure_interface
+  parameters:%s
+  type:script
+  """
+
+  defmodule Device do
+    def prepare([action, target, address]) do
+      {:ok,
+       %{
+         "action" => action,
+         "target" => target,
+         "address" => address,
+         "previous" => "192.168.50.1/24",
+         "baseline" => String.duplicate("1", 64)
+       }}
+    end
+
+    def state(_), do: Agent.get(__MODULE__, & &1.phase)
+
+    def apply(op) do
+      %{path: path} = Agent.get(__MODULE__, & &1)
+      {:ok, %{pending: %{"network" => ^op, "publishing" => false}}} = GatewayJournal.load(path)
+      Agent.update(__MODULE__, &%{&1 | phase: :after, writes: &1.writes + 1})
+    end
+
+    def rollback(_) do
+      Agent.update(__MODULE__, fn state ->
+        send(state.owner, :rollback)
+        %{state | phase: :before}
+      end)
+    end
+  end
+
+  setup %{tmp_dir: dir} do
+    File.chmod!(dir, 0o700)
+    path = Path.join(dir, "journal")
+    definition = Path.join(dir, "actions_interface.conf")
+    File.write!(definition, @definition)
+    xml = Path.join(dir, "config.xml")
+    File.write!(xml, @xml)
+    File.chmod!(xml, 0o640)
+    source = %{path: xml, uid: File.stat!(xml).uid, lock: fn _, fun -> fun.(fn -> true end) end}
+    state = %{path: path, phase: :before, writes: 0, owner: self()}
+
+    start_supervised!(%{
+      id: Device,
+      start: {Agent, :start_link, [fn -> state end, [name: Device]]}
+    })
+
+    opts = [path: path, network: Device, directory: dir, source: source, settle: fn -> :ok end]
+
+    %{
+      opts: opts,
+      path: path,
+      xml: xml,
+      definition: definition,
+      source: source,
+      backup: Path.join(dir, ".gaosense")
+    }
+  end
+
+  defp start(ctx, opts \\ []), do: start_supervised!({Gateway, Keyword.merge(ctx.opts, opts)})
+
+  defp stage(pid) do
+    assert {:ok, %{id: ticket}} = Gateway.request(pid, @args)
+    assert :after == Device.state(nil)
+    ticket
+  end
+
+  test "confirmation publishes only the intended edit with a private preimage", ctx do
+    pid = start(ctx)
+    old = File.stat!(ctx.xml)
+    id = stage(pid)
+    assert File.read!(ctx.xml) == @xml
+    refute File.exists?(ctx.backup)
+    assert {:ok, %{pending: %{"persistent" => true} = pending}} = Gateway.request(pid, ["status"])
+    for key <- ~w(before after baseline publishing), do: refute(Map.has_key?(pending, key))
+    assert {:error, :busy} = Gateway.request(pid, ~w(stage 0 alias-add gsl0 192.168.50.4/32))
+    assert {:ok, %{revision: 1}} = Gateway.request(pid, ["confirm", id])
+    assert File.read!(ctx.xml) == @expected
+
+    assert %{mode: old.mode, uid: old.uid, gid: old.gid} ==
+             Map.take(File.stat!(ctx.xml), [:mode, :uid, :gid])
+
+    assert Bitwise.band(File.stat!(ctx.backup).mode, 0o777) == 0o700
+    [name] = File.ls!(ctx.backup)
+    copy = Path.join(ctx.backup, name)
+    assert Bitwise.band(File.stat!(copy).mode, 0o777) == 0o600
+    assert File.read!(copy) == @xml
+    refute File.read!(ctx.path) =~ "PRIVATE_VALUE"
+    refute File.read!(ctx.path) =~ id
+    stop_supervised!(Gateway)
+    restarted = start(ctx)
+
+    assert {:ok, [%{"revision" => 1, "persistent" => true}]} =
+             Gateway.request(restarted, ["history"])
+
+    assert {:error, :stale_revision} = Gateway.request(restarted, @args)
+    assert 1 == Agent.get(Device, & &1.writes)
+    refute_received :rollback
+  end
+
+  test "external changes during trial survive, including an independent identical edit", ctx do
+    pid = start(ctx)
+
+    for changed <- [@xml <> "\n", @expected] do
+      File.write!(ctx.xml, @xml)
+      id = stage(pid)
+      File.write!(ctx.xml, changed)
+      assert {:error, :unconfirmed} = Gateway.request(pid, ["confirm", id])
+      assert_received :rollback
+      assert File.read!(ctx.xml) == changed
+      refute File.exists?(ctx.backup)
+    end
+  end
+
+  test "a missing or overridden definition denies the trial or rolls back confirmation", ctx do
+    pid = start(ctx)
+    id = stage(pid)
+    File.write!(ctx.definition, @definition <> "allowed_groups:wheel\n")
+    assert {:error, :unconfirmed} = Gateway.request(pid, ["confirm", id])
+    assert_received :rollback
+    assert {:error, :denied} = Gateway.request(pid, @args)
+    assert {:error, :denied} = Gateway.request(pid, ~w(stage 0 address-set gsl0 192.168.50.9/24))
+    assert {:error, :denied} = Gateway.request(pid, ~w(persist 0 alias-add gsl0 192.168.50.3/32))
+
+    assert [1, "error", "invalid_request"] =
+             JSON.decode!(Protocol.handle(JSON.encode!([1 | @args])))
+
+    assert File.read!(ctx.xml) == @xml
+  end
+
+  test "cancellation, timeout and loss of the operator ticket leave no XML or backup writes",
+       ctx do
+    pid = start(ctx)
+    assert {:ok, :cancelled} = Gateway.request(pid, ["cancel", stage(pid)])
+    assert_received :rollback
+    stage(pid)
+    stop_supervised!(Gateway)
+    next = start(ctx, timeout_ms: 100)
+    assert_received :rollback
+    stage(next)
+    assert_receive :rollback, 3000
+    assert {:ok, %{revision: 0, pending: nil}} = Gateway.request(next, ["status"])
+    assert File.read!(ctx.xml) == @xml
+    refute File.exists?(ctx.backup)
+  end
+
+  test "metadata, symlinks and unsafe backup directories fail closed", ctx do
+    pid = start(ctx)
+    File.chmod!(ctx.xml, 0o644)
+    assert {:error, :unsafe_config} = Gateway.request(pid, @args)
+    File.chmod!(ctx.xml, 0o600)
+    File.rename!(ctx.xml, ctx.xml <> ".old")
+    File.ln_s!(ctx.xml <> ".old", ctx.xml)
+    assert {:error, :unsafe_config} = Gateway.request(pid, @args)
+    File.rename!(ctx.xml <> ".old", ctx.xml)
+    File.ln!(ctx.xml, ctx.xml <> ".link")
+    assert {:error, :unsafe_config} = Gateway.request(pid, @args)
+    File.rm!(ctx.xml <> ".link")
+    File.ln_s!(ctx.tmp_dir, ctx.backup)
+    id = stage(pid)
+    assert {:error, :unconfirmed} = Gateway.request(pid, ["confirm", id])
+    assert_received :rollback
+    assert File.read!(ctx.xml) == @xml
+  end
+
+  test "native lock contention cannot publish or leave an applied change", ctx do
+    source = %{ctx.source | lock: fn _, _ -> {:error, :config_busy} end}
+    pid = start(ctx, source: source)
+    assert {:error, :unconfirmed} = Gateway.request(pid, ["confirm", stage(pid)])
+    assert_received :rollback
+    assert File.read!(ctx.xml) == @xml
+    refute File.exists?(ctx.backup)
+  end
+
+  defp interrupted(ctx) do
+    pid = start(ctx)
+    stage(pid)
+    stop_supervised!(Gateway)
+    {:ok, record} = GatewayJournal.load(ctx.path)
+    intent = put_in(record.pending["publishing"], true)
+    :ok = GatewayJournal.write(ctx.path, record, intent)
+  end
+
+  test "crash after logging intent but before rename reverts the kernel", ctx do
+    interrupted(ctx)
+    pid = start(ctx)
+    assert_received :rollback
+    assert {:ok, %{revision: 0, pending: nil}} = Gateway.request(pid, ["status"])
+    assert File.read!(ctx.xml) == @xml
+  end
+
+  test "crash after rename finishes bookkeeping once, never rolls back a published change", ctx do
+    interrupted(ctx)
+    File.write!(ctx.xml, @expected)
+    pid = start(ctx)
+    assert {:ok, %{revision: 1, pending: nil}} = Gateway.request(pid, ["status"])
+    assert :after == Device.state(nil)
+    assert 1 == Agent.get(Device, & &1.writes)
+    refute_received :rollback
+  end
+
+  @tag capture_log: true
+  test "ambiguous publication blocks new edits until a known preimage is restored", ctx do
+    interrupted(ctx)
+    File.write!(ctx.xml, @xml <> "\n")
+    pid = start(ctx, retry_ms: 50)
+    assert {:ok, %{recovery_required: true}} = Gateway.request(pid, ["status"])
+    assert {:error, :busy} = Gateway.request(pid, @args)
+    refute_received :rollback
+    File.write!(ctx.xml, @xml)
+    assert_receive :rollback, 3000
+    assert {:ok, %{recovery_required: false}} = Gateway.request(pid, ["status"])
+  end
+
+  test "a lost deadline after intent leaves the original file in place", ctx do
+    {:ok, op} = Device.prepare(Enum.drop(@args, 2))
+    {:ok, trial} = NetworkConfig.prepare(ctx.source, op)
+    {:ok, @expected} = NetworkXML.edit(@xml, op)
+
+    arm = fn ->
+      Process.put(:expired, true)
+      :ok
+    end
+
+    assert :unpublished ==
+             NetworkConfig.publish(ctx.source, trial, arm, fn -> !Process.get(:expired) end)
+
+    assert File.read!(ctx.xml) == @xml
+  end
+end
