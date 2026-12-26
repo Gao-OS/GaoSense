@@ -85,3 +85,16 @@ Before replacing or removing the package, disable boot startup and run
 `service gaosense onestop`. The pre-deinstall hook also stops a running
 instance. The account, password and operator-managed settings survive
 removal. Retire the credentials separately when decommissioning.
+
+## CI lab build
+
+The [Gateway checks workflow](https://github.com/Gao-OS/GaoSense/actions/workflows/ci.yml)
+retains the native amd64 test package and SHA256 file for seven days after
+the FreeBSD lifecycle test passes on a main push. Choose the run for the
+desired commit and download `os-gaosense-freebsd-15.1-amd64`. Compare the
+package hash with the checksum in the successful job log before a lab test.
+
+These are unsigned, short-lived CI builds. The test OS is FreeBSD 15.1 with
+a fixture core version file and real interfaces. Production deployment,
+OPNsense boot integration and updates still require appliance validation.
+Bundled component notices are under `/usr/local/libexec/gaosense/licenses`.

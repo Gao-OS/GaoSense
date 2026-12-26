@@ -36,6 +36,8 @@ test -s "$1"
 pkg info -l -F "$1" > /tmp/gaosense-files
 grep '/libexec/gaosense/erts-.*bin/beam.smp' /tmp/gaosense-files
 grep '/etc/rc.d/gaosense$' /tmp/gaosense-files
+grep '/licenses/duskmoon_icons/LICENSE$' /tmp/gaosense-files
+grep '/licenses/Apache-2.0.txt$' /tmp/gaosense-files
 if grep -E '(/releases/COOKIE|/gaosense.password|/\.env)$' /tmp/gaosense-files; then exit 1; fi
 
 # Test the direct FreeBSD process adapter before enabling stricter visibility.
@@ -74,10 +76,11 @@ test ! -f "$secret"
 if "$rc" onestatus || "$rc" onestart; then exit 1; fi
 trap 'tail -n 45 /var/log/messages || true' EXIT
 umask 077
-openssl rand -hex 32 > "$secret"
+echo 'invalid-mode-fixture' > "$secret"
 chmod 644 "$secret"
 if "$rc" onestart; then exit 1; fi
 chmod 600 "$secret"
+openssl rand -hex 32 > "$secret"
 if "$rc" enabled; then exit 1; fi
 printf 'user = "operator:%s"\n' "$(cat "$secret")" > /tmp/gs-curl
 url=http://127.0.0.1:4080/
@@ -104,13 +107,19 @@ check_console() {
 "$rc" onestart
 check_console
 "$rc" onestop
-if "$rc" onestatus || curl -fs --config /tmp/gs-curl "$url" >/dev/null; then exit 1; fi
+if "$rc" onestatus || curl -s --max-time 3 -o /dev/null "$url"; then exit 1; fi
 "$rc" onestart
 check_console
 pkg delete -y os-gaosense
 test ! -f "$rc"
 test ! -e /var/run/gaosense.pid
 test -f "$secret"
-if curl -fs --config /tmp/gs-curl "$url" >/dev/null; then exit 1; fi
+if curl -s --max-time 3 -o /dev/null "$url"; then exit 1; fi
 trap - EXIT
 echo "FreeBSD package lifecycle passed"
+
+# Only export the exact package that passed, never runtime state or credentials.
+umask 022
+mkdir "$root/dist"
+cp "$1" "$root/dist/"
+(cd "$root/dist" && sha256 -r *.pkg > SHA256 && cat SHA256)
