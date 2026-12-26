@@ -5,13 +5,14 @@
 **A Phoenix LiveView and Duskmoon console for OPNsense.** GaoSense uses
 Elixir/OTP to monitor a gateway. The native plugin can run its sampler and
 settings service in a separate BEAM process, [GaoSense.Configd](configd).
-OPNsense keeps control of boot, network configuration, PF, NAT, updates
-and recovery.
+OPNsense manages boot, full network configuration, PF, NAT, updates
+and recovery. A separate local watchdog supports timed network changes.
 
 | Mode | Where it runs | What it does |
 | --- | --- | --- |
 | [Native plugin](opnsense/sysutils/gaosense) | On the gateway, as a dedicated user | Reads firmware version, interfaces, addresses and observable daemon processes without PHP, stock configd or API keys |
 | [Native plugin with Configd](opnsense/sysutils/gaosense#separate-daemon) | Two separate service accounts on the gateway | Adds system and network diagnostics, service discovery, action execution and reversible monitor settings |
+| [Gateway watchdog](opnsense/sysutils/gaosense#gateway-trials) | Separate optional root process on the lab gateway | Trials and confirms a single network change, with explicit XML persistence for selected operations |
 | [Remote console](docs/console.md) | On a management host | Uses the HTTPS API for firmware and service status, with optional NTP restart |
 | Demo | On a development machine | Exercises the UI using sample data only |
 
@@ -55,8 +56,8 @@ All screenshots use sample data.
 
 ## OPNsense compatibility
 
-Version 0.5.0 expands [interface diagnostics](configd#migration-boundary) and adds
-[local PF reads and guarded gateway changes](opnsense/sysutils/gaosense#gateway-trials).
+Version 0.6.0 adds [guarded XML commits](opnsense/sysutils/gaosense#gateway-trials)
+for static IPv4 addresses, VLANs and static routes, plus [offline PF rule generation](opnsense/sysutils/gaosense#pf-preview).
 Search and filter the imported actions, then read supported results in the console.
 Rerun the import after upgrading to classify existing definitions.
 
@@ -64,17 +65,17 @@ Rerun the import after upgrading to classify existing definitions.
 | --- | ---: | --- |
 | Native | 19 | Normalized diagnostics, service status and lookup |
 | Partial | 17 | Restricted arguments, single samples, catalog projection and EEx previews |
-| Local CLI | 33 | 19 service operations, 12 PF/BPF reads and 2 PF table trials |
-| Catalog only | 297 | Browse definitions without execution |
+| Local CLI | 37 | 19 service operations, 12 PF/BPF reads, 2 PF table trials and 4 restricted network actions |
+| Catalog only | 293 | Browse definitions without execution |
 
 CI checks all 366 definitions and the [migration report](docs/action-migration.md).
 The [local operator tools](opnsense/sysutils/gaosense#local-operator-commands)
 can manage selected services or prepare offline hostname and domain changes.
-The optional gateway watchdog can trial one secondary IPv4 address or
-one host entry in a dedicated PF table. An unconfirmed edit is rolled back
-after 60 seconds, independently of the console. Confirmed edits are runtime-only.
-Live `config.xml`, template installation and the stock control socket stay
-under OPNsense ownership. See [execution limits](configd#migration-boundary).
+The gateway watchdog rolls unconfirmed changes back after 60 seconds,
+independently of the console. Secondary address and PF table trials affect
+only the running kernel. A `persist` trial writes `config.xml` only on
+confirmation. The PF preview validates a user rule fragment without loading
+it. See [execution limits](configd#migration-boundary).
 
 ![Imported OPNsense sample and native actions](docs/images/native.png)
 

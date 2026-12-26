@@ -246,7 +246,10 @@ defmodule GaoSense.Configd.Gateway do
         {:reply, {:error, :recovery_required}, retry(reset(s, intent), :sync)}
 
       :unpublished ->
-        reply_after_revert(%{s | record: intent}, :publish_failed, {:error, :unconfirmed})
+        # The publisher knows rename did not happen. An independent writer
+        # may have produced the same bytes, so do not infer a commit here.
+        next = rollback(reset(s, intent), :publish_failed)
+        reply_after_recovery(next, {:error, :unconfirmed})
 
       {:error, _} ->
         reply_after_revert(s, :confirm_failed, {:error, :unconfirmed})
@@ -266,7 +269,10 @@ defmodule GaoSense.Configd.Gateway do
   end
 
   defp reply_after_revert(s, reason, reply) do
-    next = revert(s, reason)
+    reply_after_recovery(revert(s, reason), reply)
+  end
+
+  defp reply_after_recovery(next, reply) do
     {:reply, if(next.record.pending, do: {:error, :recovery_required}, else: reply), next}
   end
 

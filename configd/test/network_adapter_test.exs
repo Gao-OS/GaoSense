@@ -89,10 +89,10 @@ defmodule GaoSense.Configd.NetworkAdapterTest do
   test "install and verify same-prefix alias before removing a specific address in either direction" do
     {runner, finish} =
       device(@primary, [], [
-        {@ifconfig, ~w(gsl0 inet 192.168.50.2/24 alias), @primary <> @new, [], {:ok, ""}},
-        {@ifconfig, ~w(gsl0 inet 192.168.50.1 -alias), @nic <> @new, [], {:ok, ""}},
-        {@ifconfig, ~w(gsl0 inet 192.168.50.1/24 alias), @nic <> @new <> @old, [], {:ok, ""}},
-        {@ifconfig, ~w(gsl0 inet 192.168.50.2 -alias), @primary, [], {:ok, ""}}
+        {@ifconfig, ~w(-n gsl0 inet 192.168.50.2/24 alias), @primary <> @new, [], {:ok, ""}},
+        {@ifconfig, ~w(-n gsl0 inet 192.168.50.1 -alias), @nic <> @new, [], {:ok, ""}},
+        {@ifconfig, ~w(-n gsl0 inet 192.168.50.1/24 alias), @nic <> @new <> @old, [], {:ok, ""}},
+        {@ifconfig, ~w(-n gsl0 inet 192.168.50.2 -alias), @primary, [], {:ok, ""}}
       ])
 
     assert {:ok, %{"previous" => "192.168.50.1/24"} = op} = Adapter.prepare(@address, runner)
@@ -105,8 +105,8 @@ defmodule GaoSense.Configd.NetworkAdapterTest do
 
   test "VLAN and route mutations verify before and after, support idempotent rollback and refuse replay" do
     for {add, delete, name, path, create, destroy, data, initial, final} <- [
-          {@vlan_add, @vlan_delete, "vlan0.37", @ifconfig, ~w(gsl0.37 create name vlan0.37),
-           ~w(vlan0.37 destroy), @primary <> @vlan, [], []},
+          {@vlan_add, @vlan_delete, "vlan0.37", @ifconfig, ~w(-n gsl0.37 create name vlan0.37),
+           ~w(-n vlan0.37 destroy), @primary <> @vlan, [], []},
           {@route_add, @route_delete, "gsl0", @route, ~w(-n add -net 203.0.113.0/24 192.168.50.2),
            ~w(-n delete -net 203.0.113.0/24 192.168.50.2), @primary, [@local], [@local, @static]}
         ],
@@ -136,9 +136,10 @@ defmodule GaoSense.Configd.NetworkAdapterTest do
 
   test "lost acknowledgements during alias installation or VLAN rename only permit compensation" do
     for {args, cmd, interim, undo} <- [
-          {@address, ~w(gsl0 inet 192.168.50.2/24 alias), @primary <> @new,
-           ~w(gsl0 inet 192.168.50.2 -alias)},
-          {@vlan_add, ~w(gsl0.37 create name vlan0.37), @primary <> @tmp, ~w(gsl0.37 destroy)}
+          {@address, ~w(-n gsl0 inet 192.168.50.2/24 alias), @primary <> @new,
+           ~w(-n gsl0 inet 192.168.50.2 -alias)},
+          {@vlan_add, ~w(-n gsl0.37 create name vlan0.37), @primary <> @tmp,
+           ~w(-n gsl0.37 destroy)}
         ] do
       {runner, finish} =
         device(@primary, [], [
@@ -158,7 +159,7 @@ defmodule GaoSense.Configd.NetworkAdapterTest do
 
     {runner, finish} =
       device(@primary <> @tmp, [], [
-        {@ifconfig, ~w(gsl0.37 name vlan0.37), @primary <> @vlan, [], {:ok, ""}}
+        {@ifconfig, ~w(-n gsl0.37 name vlan0.37), @primary <> @vlan, [], {:ok, ""}}
       ])
 
     assert :ok = Adapter.change(op, :before, runner)

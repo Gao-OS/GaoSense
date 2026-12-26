@@ -141,6 +141,7 @@ defmodule GaoSenseWeb.NativePanel do
 
   defp local_operation(action) do
     case ActionRegistry.lookup(action.name) do
+      %{handler: :gateway, source: "actions_interface.conf"} -> "XML on confirm · 60s"
       %{handler: :gateway} -> "Gateway trial · 60s"
       %{handler: :service} -> "Service change"
       %{handler: kind} when kind in [:filter, :interface_extra] -> "Read only"

@@ -8,9 +8,10 @@ OPNsense UI and console remain independent recovery paths.
 
 | Area | Owner |
 | --- | --- |
-| FreeBSD, persistent interface configuration, routing, PF rulesets and NAT | OPNsense |
+| FreeBSD, boot configuration, network reconciliation, PF rulesets and NAT | OPNsense |
+| Confirmed static IPv4, VLAN and route XML edits in the lab | [Gateway transactions](#network-transactions) |
 | Timed runtime changes to secondary IPv4 addresses and dedicated PF host tables | [Optional gateway watchdog](../opnsense/sysutils/gaosense#gateway-trials) |
-| Live config.xml, installed service scripts and stock configd | OPNsense |
+| General config.xml management, installed service scripts and stock configd | OPNsense |
 | Updates, backups, installed plugins and console recovery | OPNsense |
 | Native data collection, network counters and sampling policy in delegated mode | [GaoSense.Configd](../configd) |
 | Selected rc.d operations and offline XML candidates | [Local root operator](../opnsense/sysutils/gaosense#local-operator-commands) |
@@ -95,7 +96,7 @@ before calling a fixed rc.d script and verifying its status. A separate
 root tool edits only offline XML candidates. Neither tool accepts requests
 from the web process. The service scripts themselves can affect live traffic.
 
-### Runtime network changes
+### Network transactions
 
 The root-only gateway service runs a third BEAM process with distribution
 disabled. Its private socket is separate from the Configd listener. It
@@ -104,17 +105,34 @@ and ordinary service accounts cannot submit a trial or confirm one.
 
 The [writer](../configd/lib/gao_sense/configd/gateway.ex) saves an
 [undo record](../configd/lib/gao_sense/configd/gateway_journal.ex) before
-the [adapter](../configd/lib/gao_sense/configd/gateway_adapter.ex) calls
-ifconfig or pfctl. It verifies the observed change before handing out the
-ticket. Confirmation checks the deadline, the live state and the on-disk
-record. Recovery is idempotent if the target already has its original state.
+any kernel change. The [runtime adapter](../configd/lib/gao_sense/configd/gateway_adapter.ex)
+handles secondary IPs and dedicated PF tables. The
+[network adapter](../configd/lib/gao_sense/configd/network_adapter.ex)
+also recognizes interrupted address swaps and VLAN renames. Both verify
+the live state before returning the one-time ticket. Recovery tolerates a
+target already restored to its original state.
 
-The watchdog and its supervisor are independent of the control plane.
-A replacement writer handles a pending journal before admitting requests.
-If a third party changes the same interface or table, the rollback may
-require operator intervention. This is a boot-local recovery mechanism.
-It neither persists edits in OPNsense nor guarantees recovery from a lost
-journal, host failure or a competing configuration writer.
+For a `persist` trial, the journal contains the operation and two SHA-256
+digests of the source and intended XML. Both XML documents stay out of the
+journal, history API and console. On confirmation, the watchdog takes the
+native file lock, regenerates the edit, syncs a private backup and a
+same-directory temporary file, verifies the kernel and definition again,
+then journals publication intent. Rename is the commit point. After
+syncing the directory it finalizes the boot-local revision.
+
+| Pending state when the watchdog restarts | Recovery |
+| --- | --- |
+| Ordinary trial, no publication intent | Undo the kernel change even if another writer has edited XML |
+| Publication intent, original XML | Undo the kernel change |
+| Publication intent, intended XML | Finish the revision without replaying the mutation |
+| Publication intent, unknown or unreadable XML | Block new trials and retry observation, leaving the files untouched |
+
+Separate service supervision protects the trial from web and Configd
+restarts. The journal in `/var/run` is boot-local. It cannot guarantee
+recovery from host failure or a lost journal. OPNsense can keep open
+descriptors to an older inode across atomic rename. Exclude concurrent
+writers, reload configuration consumers and verify the result in a
+disposable appliance before using this path elsewhere.
 
 ## OTP supervision
 
@@ -156,7 +174,9 @@ disposable OPNsense VM. Verify that forwarding, the stock GUI and console
 continue working through BEAM restarts, disconnection and appliance reboot.
 The [VNET management test](../test/freebsd/gateway_checks.sh) uses
 a separate peer and a real TCP listener to check management reachability
-before and after loss of the confirmation channel. The [local trial](policy-lab.md) is an experiment
+before and after loss of the confirmation channel. It also verifies VLAN
+and routed traffic changes. A [second VNET test](../test/freebsd/pf_preview.sh)
+checks user filter rules against on-subnet and off-subnet traffic. The [local trial](policy-lab.md) is an experiment
 and has no authority over the appliance.
 
 See the [OPNsense API guide](https://docs.opnsense.org/development/how-tos/api.html),

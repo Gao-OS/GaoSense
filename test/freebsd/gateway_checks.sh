@@ -137,22 +137,25 @@ management
 if guard confirm "$ticket"; then exit 1; fi
 echo "Verified unattended recovery of management TCP after the 60 second deadline"
 
+restart_during_trial() {
+    victim=$(cat "$child")
+    case "$victim" in ''|*[!0-9]*) exit 1 ;; esac
+    test "$victim" -gt 1
+    test "$(jexec "$gw" /bin/ps -p "$victim" -o ucomm= | tr -d ' ')" = beam.smp
+    echo "Gateway lab: simulating watchdog VM failure during a trial"
+    jexec "$gw" /bin/kill -KILL "$victim"
+    tries=0
+    until management; do
+        tries=$((tries + 1))
+        [ "$tries" -lt 10 ] || exit 1
+        sleep 1
+    done
+    ready
+    test "$(cat "$child")" != "$victim"
+    if guard confirm "$ticket"; then exit 1; fi
+}
 add_entry 0
-victim=$(cat "$child")
-case "$victim" in ''|*[!0-9]*) exit 1 ;; esac
-test "$victim" -gt 1
-test "$(jexec "$gw" /bin/ps -p "$victim" -o ucomm= | tr -d ' ')" = beam.smp
-echo "Gateway lab: simulating watchdog VM failure during a trial"
-jexec "$gw" /bin/kill -KILL "$victim"
-tries=0
-until management; do
-    tries=$((tries + 1))
-    [ "$tries" -lt 10 ] || exit 1
-    sleep 1
-done
-ready
-test "$(cat "$child")" != "$victim"
-if guard confirm "$ticket"; then exit 1; fi
+restart_during_trial
 echo "Verified early recovery from the journal after watchdog restart"
 
 add_entry 0
@@ -209,13 +212,12 @@ jexec "$lan" nc -4 -d -k -l 8443 >/dev/null &
 changed=yes
 xml=/conf/config.xml
 test ! -e /conf/.gaosense
-cat > "$xml" <<'XML'
-<opnsense>
-  <system><hostname>lab-only</hostname></system>
-  <interfaces><lan><enable>1</enable><if>gsl0</if><ipaddr>192.168.50.1</ipaddr><subnet>24</subnet></lan></interfaces>
-  <OPNsense><Gateways version="1.0.0"><gateway_item uuid="26450000-0000-4000-8000-000000000000"><name>GW_TEST</name><interface>lan</interface><ipprotocol>inet</ipprotocol><gateway>192.168.50.2</gateway><disabled>0</disabled></gateway_item></Gateways></OPNsense>
-</opnsense>
-XML
+# Adapt the pinned sample to the isolated link and its named gateway.
+sed -e 's|<hostname>OPNsense</hostname>|<hostname>lab-only</hostname>|' \
+    -e 's|<if>mismatch0</if>|<if>gsl0</if>|' \
+    -e 's|192\.168\.1\.|192.168.50.|g' \
+    -e 's|<OPNsense>|<OPNsense><Gateways version="1.0.0"><gateway_item uuid="26450000-0000-4000-8000-000000000000"><name>GW_TEST</name><interface>lan</interface><ipprotocol>inet</ipprotocol><gateway>192.168.50.2</gateway><disabled>0</disabled></gateway_item></Gateways>|' \
+    opnsense-fixtures/src/etc/config.xml.sample > "$xml"
 chmod 0640 "$xml"
 before=$(sha256 -q "$xml")
 jexec "$gw" "$rc" onestart
@@ -224,10 +226,13 @@ management
 
 persist() {
     echo "Gateway lab: testing persistence of $2 at revision $1"
-    jexec "$gw" /sbin/ifconfig -f inet:cidr -a
-    jexec "$gw" /usr/bin/netstat -rWn -f inet --libxo json
     sum=$(sha256 -q "$xml")
-    result=$(guard persist "$@") || { jexec "$gw" /sbin/ifconfig -f inet:cidr -a; guard status; exit 1; }
+    result=$(guard persist "$@") || {
+        jexec "$gw" /sbin/ifconfig -f inet:cidr -a
+        jexec "$gw" /usr/bin/netstat -rWn -f inet --libxo json
+        guard status
+        exit 1
+    }
     ticket=$(printf '%s\n' "$result" | sed -n 's/.*"id":"\([a-f0-9]*\)".*/\1/p')
     test "${#ticket}" -eq 48
     test "$sum" = "$(sha256 -q "$xml")"
@@ -242,6 +247,12 @@ management 9
 guard cancel "$ticket"
 management
 test "$before" = "$(sha256 -q "$xml")"
+
+persist 4 address-set gsl0 192.168.50.9/24
+management 9
+restart_during_trial
+test "$before" = "$(sha256 -q "$xml")"
+echo "Verified watchdog restart restored the primary address without touching XML"
 
 persist 4 address-set gsl0 192.168.50.9/24
 management 9
@@ -296,5 +307,9 @@ guard status | grep -qF '"revision":9'
 test "$(find /conf/.gaosense -name 'config-*.xml' | wc -l | tr -d ' ')" = 5
 if grep -qF 'lab-only' "$root/journal"; then exit 1; fi
 grep -qF '<hostname>lab-only</hostname>' "$xml"
+# Only the address and the two empty, versioned collections may differ.
+normalized=$(sed -e 's|<ipaddr>192\.168\.50\.9</ipaddr>|<ipaddr>192.168.50.1</ipaddr>|' \
+    -e 's|<vlans version="1\.0\.0"></vlans><staticroutes version="1\.0\.1"></staticroutes>||' "$xml" | sha256 -q)
+test "$normalized" = "$external"
 jexec "$gw" "$rc" onestop
 echo "Verified static route changes using peer TCP and all five confirmed XML transactions"

@@ -110,6 +110,31 @@ defmodule GaoSenseWeb.NativePanelTest do
     assert event(socket, "scope", %{"scope" => "bad"}) == socket
   end
 
+  test "network XML operations are labeled and cannot run from the console", %{socket: socket} do
+    actions =
+      for name <-
+            ~w(interface.reconfigure interface.vlan.configure interface.route.del interface.routes.configure) do
+        %{
+          name: name,
+          type: "script",
+          parameterized: name in ~w(interface.reconfigure interface.route.del),
+          native: false,
+          support: "local"
+        }
+      end
+
+    {:ok, socket} =
+      NativePanel.update(%{compat: %{@snapshot | actions: actions}, active: true}, socket)
+
+    html = render(socket)
+    assert length(String.split(html, "XML on confirm · 60s")) == 5
+    refute html =~ "Read interface."
+
+    for action <- actions do
+      assert event(socket, "read", %{"name" => action.name}) == socket
+    end
+  end
+
   test "topic totals distinguish operator diagnostics from trials and reset across imports", %{
     socket: socket
   } do

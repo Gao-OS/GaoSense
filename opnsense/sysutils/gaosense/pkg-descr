@@ -1,4 +1,5 @@
 GaoSense packages the local Phoenix and Duskmoon console and an independent
-GaoSense.Configd service as separate OTP releases. Both services are off
-by default. The console can use direct local observation or opt in to the
-daemon's private Unix socket. No OPNsense API key is required.
+GaoSense.Configd service as separate OTP releases. A local operator can
+preview user PF rules and run an optional watchdog for reversible network
+trials. Selected trials can persist to config.xml on confirmation. All
+services start disabled. No OPNsense API key is required.

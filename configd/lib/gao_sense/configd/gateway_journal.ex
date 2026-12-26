@@ -1,6 +1,6 @@
 defmodule GaoSense.Configd.GatewayJournal do
   @moduledoc """
-  Boot-local write-ahead record for runtime changes. Retains the last
+  Boot-local write-ahead record for kernel trials and XML commits. Retains the last
   16 committed operations and at most one unconfirmed operation. The
   filesystem directory is private to the independent watchdog.
   """

@@ -229,6 +229,34 @@ defmodule GaoSense.Configd.NetworkTransactionTest do
     assert {:ok, %{recovery_required: false}} = Gateway.request(pid, ["status"])
   end
 
+  test "recheck the source after the final kernel probe, even with the lock held", ctx do
+    {:ok, op} = Device.prepare(Enum.drop(@args, 2))
+    {:ok, trial} = NetworkConfig.prepare(ctx.source, op)
+    change = fn -> File.write!(ctx.xml, @xml <> "\n") end
+    assert :unpublished == NetworkConfig.publish(ctx.source, trial, change, fn -> true end)
+    assert File.read!(ctx.xml) == @xml <> "\n"
+  end
+
+  test "retain only the latest 16 preimages and leave unrelated files alone", ctx do
+    File.mkdir!(ctx.backup)
+    File.chmod!(ctx.backup, 0o700)
+    marker = Path.join(ctx.backup, "notes")
+    File.write!(marker, "preserve")
+
+    for n <- 1..18 do
+      {:ok, op} = Device.prepare(Enum.drop(@args, 2))
+      File.write!(ctx.xml, @xml <> String.duplicate("\n", n))
+      {:ok, trial} = NetworkConfig.prepare(ctx.source, op)
+      assert :published == NetworkConfig.publish(ctx.source, trial, fn -> :ok end, fn -> true end)
+    end
+
+    assert File.read!(marker) == "preserve"
+    files = Path.wildcard(Path.join(ctx.backup, "config-*.xml"))
+    assert length(files) == 16
+    assert File.read!(hd(files)) == @xml <> String.duplicate("\n", 3)
+    assert File.read!(List.last(files)) == @xml <> String.duplicate("\n", 18)
+  end
+
   test "a lost deadline after intent leaves the original file in place", ctx do
     {:ok, op} = Device.prepare(Enum.drop(@args, 2))
     {:ok, trial} = NetworkConfig.prepare(ctx.source, op)

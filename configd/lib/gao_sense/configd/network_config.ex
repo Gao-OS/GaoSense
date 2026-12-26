@@ -28,9 +28,9 @@ defmodule GaoSense.Configd.NetworkConfig do
   # comparing the live bytes to the two hashes, without replaying a write.
   def publish(source, trial, prepare_commit, valid) do
     locked(source, fn xml, stat, held ->
-      with true <- digest(xml) == trial["before"],
+      with true <- valid.() and digest(xml) == trial["before"],
            {:ok, next} <- NetworkXML.edit(xml, trial["network"]),
-           true <- digest(next) == trial["after"],
+           true <- valid.() and digest(next) == trial["after"],
            :ok <- backup(source, xml),
            :ok <- sync_dir(Path.dirname(source.path)) do
         temporary(source.path, next, stat.gid, band(stat.mode, 0o777), fn tmp ->
@@ -38,7 +38,8 @@ defmodule GaoSense.Configd.NetworkConfig do
                true <- valid.() and held.(),
                :ok <- prepare_commit.() do
             cond do
-              not valid.() or not held.() -> :unpublished
+              read(source) != {:ok, xml, stat} -> :unpublished
+              not held.() or not valid.() -> :unpublished
               File.rename(tmp, source.path) != :ok -> :unpublished
               sync_dir(Path.dirname(source.path)) == :ok -> :published
               true -> :uncertain

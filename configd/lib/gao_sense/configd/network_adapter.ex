@@ -136,7 +136,7 @@ defmodule GaoSense.Configd.NetworkAdapter do
     dev = op["target"]
 
     with :ok <- install_alias(op, dev, add, status, runner) do
-      verify(op, goal, @ifconfig, [dev, "inet", ip(remove), "-alias"], runner)
+      configure(op, goal, [dev, "inet", ip(remove), "-alias"], runner)
     end
   end
 
@@ -152,7 +152,7 @@ defmodule GaoSense.Configd.NetworkAdapter do
         {_, false} -> [name, "destroy"]
       end
 
-    verify(op, goal, @ifconfig, argv, runner)
+    configure(op, goal, argv, runner)
   end
 
   defp write(op, _, goal, runner) do
@@ -163,7 +163,11 @@ defmodule GaoSense.Configd.NetworkAdapter do
   defp install_alias(_, _, _, :partial, _), do: :ok
 
   defp install_alias(op, dev, add, _, runner),
-    do: verify(op, :partial, @ifconfig, [dev, "inet", add, "alias"], runner)
+    do: configure(op, :partial, [dev, "inet", add, "alias"], runner)
+
+  # Never let ifconfig guess a kernel module to load from a device name.
+  defp configure(op, expected, argv, runner),
+    do: verify(op, expected, @ifconfig, ["-n" | argv], runner)
 
   defp verify(op, expected, path, argv, runner) do
     with {:ok, _} <- runner.(path, argv),
@@ -270,8 +274,9 @@ defmodule GaoSense.Configd.NetworkAdapter do
       end)
 
     case via do
-      [%{flags: "U", gateway: "link#" <> _, netif: dev, destination: dest}] ->
-        dev == nic.name and subnet(dest) == subnet(cidr)
+      [%{flags: "U", gateway: "link#" <> idx, netif: dev, destination: dest, special: false}] ->
+        dev == nic.name and subnet(dest) == subnet(cidr) and
+          Regex.match?(~r/\A[1-9][0-9]*\z/, idx)
 
       _ ->
         false

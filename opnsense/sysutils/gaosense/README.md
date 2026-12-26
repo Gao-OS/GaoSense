@@ -1,13 +1,13 @@
 # os-gaosense
 
-Version 0.5.0 ships two independently supervised Elixir releases for an
+Version 0.6.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. All services are disabled on first install.
 
 | rc.d service | Runs as | Role |
 | --- | --- | --- |
 | `gaosense` | `_gaosense` | Phoenix and Duskmoon on IPv4 loopback, port 4080 |
 | `gaosense_configd` | `_gsconfigd` | Diagnostics, EEx previews and versioned monitor settings |
-| `gaosense_gateway` | root | Optional separate watchdog for reversible runtime trials only |
+| `gaosense_gateway` | root | Optional separate watchdog for network trials and selected XML commits |
 
 The console reads the host directly by default. Opting into
 `GaoSense.Configd` moves observation and interval management into a separate
@@ -209,10 +209,25 @@ The workspace `/var/db/gaosense-candidates` is root-only (0700).
 credentials.** Protect exports like gateway backups and retire them
 separately. They survive package removal. Never upload them to CI.
 
+### PF preview
+
+Run `gaosense-pf preview` as root in the lab. It reads `/conf/config.xml`,
+compiles enabled MVC user rules and checks the fragment with `pfctl -nf`.
+Only a successful check replaces `/var/db/gaosense-pf/filter.preview`
+(mode 0600). The result reports active and disabled rule counts.
+
+The generator accepts ordered inbound quick pass and block rules on
+assigned interfaces, IPv4 or IPv6, literal networks, assigned interface
+networks, any, TCP and UDP with optional single numeric ports. Unsupported
+active rules or ambiguous order fail the whole preview. Automatic rules,
+NAT, aliases, anchors and plugin contributions are outside this fragment.
+**Never load the fragment as a gateway ruleset.** The installed command
+does not apply rules. CI loads a combined test policy only in an isolated VNET.
+
 ### Gateway trials
 
 **These are live runtime changes. Test only in a disposable lab with independent
-console access.** Reserve the secondary address beforehand. Keep it outside
+console access.** Reserve each address beforehand. Keep it outside
 DHCP pools, gateway assignments and other devices' addresses. The adapter
 checks the local host only. Do not run competing network configuration tools.
 The kernel does not provide an atomic compare-and-swap across these commands.
@@ -230,7 +245,10 @@ the lab. Neither Phoenix nor the ordinary Configd listener can issue edits.
 | `stage REV alias-add NIC IP/32` | Add an IPv4 secondary in the existing primary subnet of an active broadcast NIC |
 | `stage REV alias-remove NIC IP/32` | Remove only the last eligible secondary, preserving the primary and order of other aliases |
 | `stage REV filter.add.table TABLE IP` or `stage REV filter.delete.table TABLE IP` | Change one IPv4 host in an existing `gaosense_` table containing only plain IPv4 hosts. Requires the matching installed action. |
-| `confirm ID` or `cancel ID` | Commit the running change or verify restoration of the original state |
+| `persist REV address-set NIC IP/PREFIX` | Replace the only primary static IPv4 address on an enabled Ethernet assignment within the same subnet |
+| `persist REV vlan-add PARENT TAG` or `persist REV vlan-delete PARENT TAG` | Create or remove one managed, down, unassigned `vlan0.TAG` device |
+| `persist REV route-add PREFIX IP` or `persist REV route-delete PREFIX IP` | Add or remove a managed IPv4 network route via an existing enabled on-link gateway |
+| `confirm ID` or `cancel ID` | Confirm the operation or verify restoration of the original kernel state |
 
 Only one operation may be pending. The watchdog journals the precondition
 before changing the kernel. Reconnect through the expected management path
@@ -240,18 +258,47 @@ triggers rollback after 60 seconds, even if the client never reconnects.
 A failed or lost reply requires a status check. Avoid automatic retries.
 
 After a process crash the replacement writer waits for in-flight commands
-and attempts immediate rollback. If verification fails, `recovery_required`
+and resolves any pending change according to the [journal and XML digests](../../../docs/architecture.md#network-transactions). If verification fails, `recovery_required`
 is set, new trials are blocked and recovery retries every five seconds.
 Resolve conflicting changes from the local console. Keep the journal intact.
 `service gaosense_gateway onestop` drains new requests and attempts to
 restore any unconfirmed edit before stopping. Check that it succeeds
 before package removal.
 
-Confirmed changes remain in the running kernel only. A ruleset reload,
-network reconfiguration or reboot can discard them. No configuration XML,
-persistent rules, routes or default gateways are written. This mechanism
-assumes a boot-local `/var/run` cleared at system startup. Verify that
-assumption before testing on an appliance.
+**Runtime trials** use `stage`. Confirmation keeps the current kernel change
+until a ruleset reload, network reconfiguration or reboot discards it.
+Revision numbers and history assume a boot-local `/var/run` cleared at startup.
+
+**Persistent trials** use `persist`. The watchdog requires matching installed
+[network definitions](../../../configd#local-network-operations). Start from a
+private, root-owned `/conf` directory and regular single-link `config.xml`
+with mode 0600 or 0640. Symlinked paths are rejected. Keep a separate
+working backup and close other configuration writers, including GUI
+sessions. An open PHP file handle can refer to the old inode after rename.
+
+- Use kernel interface names. Static IPv4 and route prefixes are limited
+  to /8 through /30. Address swaps add the replacement before removing
+  the original, which requires same-prefix aliases on the host.
+- Use tags 1–4094 on an enabled physical parent. The temporary name
+  `PARENT.TAG` must fit in 15 bytes. Only idle managed VLANs may be removed.
+- Use a canonical destination prefix and an existing numeric IPv4 next
+  hop. The XML stores the corresponding gateway name. Default routes,
+  multipath and arbitrary route deletion are unsupported.
+
+The live XML stays unchanged during the 60-second trial. Confirmation
+rechecks the source bytes under flock, syncs a backup, and atomically
+replaces the file while retaining ownership and mode. The last 16 backup
+copies under `/conf/.gaosense` contain **complete XML including credentials**.
+They are independent of native OPNsense backup history, can include failed
+commit attempts, and survive package removal. Secure them accordingly.
+
+A conflicting source edit before publication cancels the change and triggers
+kernel rollback. Once the rename has occurred, recovery completes the
+revision. An ambiguous state blocks further writes. Always inspect `status`
+after a lost response. No automatic service reload, OPNsense revision hook,
+DHCP adjustment or stock GUI refresh occurs. Reopen configuration consumers,
+verify the stored XML and rerun `gaosense-import`. An existing offline
+hostname workspace will report `base_changed` after a successful commit.
 
 ### Boot and shutdown
 

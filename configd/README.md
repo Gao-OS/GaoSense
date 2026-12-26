@@ -49,6 +49,31 @@ and are refused by the daemon. The socket has no general command runner.
 PF diagnostics and `interface.show.bpf` run only through the [local diagnostic operator](../opnsense/sysutils/gaosense#local-operator-commands).
 The normal listener rejects all `local` definitions, including gateway writes.
 
+### Local network operations
+
+The [watchdog](lib/gao_sense/configd/gateway.ex) checks the exact installed
+definition at admission and again before publishing a persistent change.
+The four matches below are narrow local operations. They do not perform the
+full upstream reconfiguration sequence or accept stock configctl arguments.
+
+| Definition | Operation in `gaosense-gateway persist` |
+| --- | --- |
+| `interface.reconfigure` | `address-set` replaces a single static primary IPv4 address in its current subnet |
+| `interface.vlan.configure` | `vlan-add` and `vlan-delete` manage one unassigned 802.1Q interface |
+| `interface.routes.configure` | `route-add` adds a single IPv4 prefix through an existing named gateway |
+| `interface.route.del` | `route-delete` removes an exact managed route |
+
+The [network adapter](lib/gao_sense/configd/network_adapter.ex) uses fixed
+FreeBSD tools and verifies the kernel before and after each step. The
+[XML editor](lib/gao_sense/configd/network_xml.ex) computes the expected
+ordered tree, splices only the selected bytes and parses the result again.
+The [publisher](lib/gao_sense/configd/network_config.ex) rechecks both
+digests and saves the preimage. See [crash recovery](../docs/architecture.md#network-transactions)
+and the [operator guide](../opnsense/sysutils/gaosense#gateway-trials).
+
+[PFPreview](lib/gao_sense/configd/pf_preview.ex) compiles a supported subset of
+MVC filter rules into a private fragment. PF reload remains catalog-only.
+
 ### Template previews
 
 The [EEx templates](priv/templates) generate rc.conf.d snippets for
@@ -73,7 +98,7 @@ uploads, input paths, XML queries or command strings.
 | [Actions](lib/gao_sense/configd/actions.ex) | Legacy `conf/actions_*.conf` and `conf/actions.d/actions_*.conf`, topic suffixes, dotted sections, `[DEFAULT]`, case-insensitive options, continuations and literal percent signs | 256 files, 1 MiB per file, 8 MiB combined, 2,048 actions. Reject symlinks, conflicting paths and malformed definitions |
 | [Import](lib/gao_sense/configd/import.ex) | Validate both inputs and publish one private file with an atomic rename | 512 interface assignments and 384 KiB of projected JSON. Failure leaves the preceding snapshot in place |
 
-The full tree and command metadata stay in the one-shot reader. The exported
+During import the full tree and command metadata stay in the one-shot reader. The exported
 fields are the import time, hostname, domain, top-level section count, interface
 IDs, devices, enabled flags, three template conditions, action names,
 normalized types, presence of a `%s` parameter and the support level. Absent or ambiguous identity fields
