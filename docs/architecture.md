@@ -9,16 +9,21 @@ OPNsense UI and console remain independent recovery paths.
 | Area | Owner |
 | --- | --- |
 | FreeBSD, interface configuration, routing, PF and NAT | OPNsense |
-| Configuration validation, config.xml, service actions and configd | OPNsense |
+| Gateway configuration, config.xml, service actions and stock configd | OPNsense |
 | Updates, backups, installed plugins and console recovery | OPNsense |
-| Poll scheduling, service model, recent observations and command admission | GaoSense on the BEAM |
+| Native data collection, network counters and sampling policy in delegated mode | [GaoSense.Configd](../configd) |
+| Direct and remote polling, recent observations and command admission | GaoSense web release |
 | Browser session, filters, notifications and confirmation | Phoenix LiveView with Duskmoon Phoenix |
 
 ```mermaid
 flowchart TD
     Browser["Local browser"] --> Web["Phoenix LiveView"]
     Web --> Monitor["OTP poller"]
-    Monitor --> Local["Local BEAM sampler"]
+    Monitor -->|Direct| Local["Local BEAM sampler"]
+    Monitor -->|Unix socket| Daemon["GaoSense.Configd"]
+    Daemon --> Local
+    Daemon --> Policy["Monitor settings"]
+    Daemon --> OS
     Local --> Version["Core version file"]
     Local --> OS["FreeBSD interfaces and processes"]
     Web --> Action["Remote NTP command gate"]
@@ -50,7 +55,7 @@ fail startup. Local mode rejects the NTP write flag.
 | Interfaces | Erlang `:inet.getifaddrs/0` | Kernel names, IPv4 and IPv6 addresses, administrative up flag |
 | Processes | FreeBSD `ps` JSON and two visibility sysctls | Fixed daemon names, limited to what the service account can see |
 
-The two external probes have fixed paths, arguments, deadlines and an empty
+The process visibility probes have fixed paths, arguments, deadlines and an empty
 environment. They collect no command lines. The process list is a narrow
 observation of selected daemons. Its scope differs from the remote API's
 service inventory. A running process can still be unhealthy. If process
@@ -58,6 +63,17 @@ visibility cannot be verified, the absence of a process yields **Unknown**.
 Probe failure still allows the interface list to refresh. Keep the appliance's
 [hardening settings](https://docs.opnsense.org/troubleshooting/hardening.html)
 intact. No local action starts, stops or reloads a gateway service.
+
+### Separate daemon
+
+The optional [Configd provider](../configd) reuses the native sampler and
+adds network counters. The console fetches cached state every two seconds
+and preserves the original sampling timestamp. The daemon takes the next
+sample after the effective interval, even with the web release stopped.
+Repeated reads of the same healthy sample update the countdown without
+adding points to history. When the socket is unavailable, the console
+shows the error and disables interval controls. Returning to direct reads
+requires an explicit change to the [service configuration](../opnsense/sysutils/gaosense#separate-daemon).
 
 ## OTP supervision
 
@@ -68,7 +84,7 @@ Manual refreshes join any current read. A successful result replaces the
 snapshot when both remote queries succeed, or when local version and
 interface reads succeed. A timeout or failure preserves the
 previous timestamp, records a sanitized result and broadcasts stale state.
-After each attempt the next poll is scheduled 30 seconds later. The worker
+In direct and remote modes, the next poll starts 30 seconds later. The web worker
 has an eight-second deadline. History is bounded to 12 observations in RAM.
 
 In remote mode, an enabled NTP restart requires typing `ntpd` within 30 seconds. The coordinator
@@ -82,11 +98,11 @@ or durable audit log. Run a single instance for this prototype.
 
 ## Deployment and next checks
 
-The [FreeBSD test](../test/freebsd/appliance.sh) builds the native release
-on a clean guest and packages it with the OPNsense plugin framework.
+The [FreeBSD test](../test/freebsd/appliance.sh) builds both native releases
+on a clean guest and packages them with the OPNsense plugin framework.
 The test uses fixture product metadata, real FreeBSD interfaces and a
 local process table. It removes the builder's Erlang and Elixir packages
-before starting the service. This checks the bundled runtime on stock
+before starting either service. This checks both bundled runtimes on stock
 FreeBSD. OPNsense library availability, boot and upgrades need separate
 appliance validation.
 

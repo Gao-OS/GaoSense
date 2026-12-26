@@ -3,18 +3,20 @@
 [![Gateway checks](https://github.com/Gao-OS/GaoSense/actions/workflows/ci.yml/badge.svg)](https://github.com/Gao-OS/GaoSense/actions/workflows/ci.yml)
 
 **A Phoenix LiveView and Duskmoon console for OPNsense.** GaoSense uses
-Elixir/OTP to monitor a gateway. The native plugin reads the local system
-directly. OPNsense keeps control of boot, network configuration, PF, NAT,
-updates and recovery.
+Elixir/OTP to monitor a gateway. The native plugin can run its sampler and
+settings service in a separate BEAM process, [GaoSense.Configd](configd).
+OPNsense keeps control of boot, network configuration, PF, NAT, updates
+and recovery.
 
 | Mode | Where it runs | What it does |
 | --- | --- | --- |
-| [Native plugin](opnsense/sysutils/gaosense) | On the gateway, as a dedicated user | Reads firmware version, interfaces, addresses and observable daemon processes without PHP, configd or API keys |
+| [Native plugin](opnsense/sysutils/gaosense) | On the gateway, as a dedicated user | Reads firmware version, interfaces, addresses and observable daemon processes without PHP, stock configd or API keys |
+| [Native plugin with Configd](opnsense/sysutils/gaosense#separate-daemon) | Two separate service accounts on the gateway | Adds interface byte totals, mbuf counts and trial changes to the sampler's interval |
 | [Remote console](docs/console.md) | On a management host | Uses the HTTPS API for firmware and service status, with optional NTP restart |
 | Demo | On a development machine | Exercises the UI using sample data only |
 
 The target is OPNsense 26.7. **Experimental, pending validation on an
-OPNsense appliance.** The native plugin starts disabled. Both live modes
+OPNsense appliance.** Both native services start disabled. Live web consoles
 require authentication and listen on loopback. Keep the stock GUI and
 recovery console available.
 
@@ -46,12 +48,18 @@ never contacts a gateway. No database, CDN or JavaScript build step is needed.
   and a fresh service check. The [ACL plugin](opnsense/sysutils/gaosense-acl)
   defines three separately assignable API privileges for remote use.
 
+With the separate daemon enabled, the [Monitor panel](docs/images/monitor.png)
+shows network counters and lets an operator try a sampling interval for 60
+seconds. [Mobile view](docs/images/monitor-mobile.png). Both previews use
+sample data.
+
 ## Development
 
-Run core tests at the repository root and web tests in the console project.
+From the repository root, test the core, standalone daemon and console.
 
 ```sh
 mix test --warnings-as-errors
+(cd configd && mix test --warnings-as-errors && MIX_ENV=prod mix release)
 cd console
 mix deps.get --check-locked
 mix test --warnings-as-errors

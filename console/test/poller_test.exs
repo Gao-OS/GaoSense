@@ -50,6 +50,26 @@ defmodule GaoSenseWeb.PollerTest do
     refute_received {:fetch, _}
   end
 
+  test "reading the same Configd sample updates settings without inventing observations", %{
+    poller: pid,
+    worker: worker
+  } do
+    at = ~U[2026-01-01 00:00:00.025Z]
+    sample = Map.merge(@snapshot, %{sampled_at: at, settings: %{pending: false}})
+    send(worker, {:reply, {:ok, sample}})
+    assert %{checked_at: ^at, history: [{^at, nil}]} = complete(pid)
+
+    :ok = Poller.refresh(pid)
+    pending = %{sample | settings: %{pending: true}}
+    send(started(), {:reply, {:ok, pending}})
+    assert %{snapshot: ^pending, checked_at: ^at, history: [{^at, nil}]} = complete(pid)
+
+    :ok = Poller.refresh(pid)
+    later = DateTime.add(at, 5, :second)
+    send(started(), {:reply, {:ok, %{pending | sampled_at: later}}})
+    assert %{checked_at: ^later, history: [{^later, nil}, {^at, nil}]} = complete(pid)
+  end
+
   test "failed refresh preserves the last good snapshot and its timestamp", %{
     poller: pid,
     worker: worker

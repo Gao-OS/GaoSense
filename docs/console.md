@@ -27,6 +27,7 @@ credentials out of source, command arguments, browser settings and shell history
 | `GAOSENSE_CONSOLE_PASSWORD` | Separate password of at least 16 bytes for the local `operator` login |
 | `GAOSENSE_PORT` | Optional console port, default 4080 |
 | `GAOSENSE_LOCAL` | Leave unset for API mode. The native plugin sets this to 1 |
+| `GAOSENSE_CONFIGD` | Leave unset. The native plugin can set this to 1 with `GAOSENSE_LOCAL=1` to use the separate daemon |
 | `GAOSENSE_DEMO` | Leave unset. Setting to 1 selects unauthenticated, fixture-only mode |
 
 The appliance must present a certificate trusted by the selected CA, with a

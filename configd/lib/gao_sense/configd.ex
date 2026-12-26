@@ -5,7 +5,7 @@ defmodule GaoSense.Configd do
   """
   use Supervisor
 
-  alias GaoSense.Configd.{Monitor, Protocol, Settings, Socket}
+  alias GaoSense.Configd.{Monitor, Protocol, SamplingSupervisor, Settings, Socket}
 
   def start_link(opts), do: Supervisor.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -24,8 +24,7 @@ defmodule GaoSense.Configd do
        path: path,
        on_change: changed,
        timeout_ms: Keyword.get(opts, :timeout_ms, 60_000)},
-      {Task.Supervisor, name: GaoSense.Configd.Tasks},
-      {Monitor,
+      {SamplingSupervisor,
        name: Monitor,
        settings: Settings,
        read: Keyword.get(opts, :read, &GaoSense.Configd.Diagnostics.sample/0)},

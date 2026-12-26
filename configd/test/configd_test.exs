@@ -81,6 +81,36 @@ defmodule GaoSense.ConfigdTest do
     eventually(fn -> Monitor.current() == {:error, :unavailable} end)
   end
 
+  test "a sampler restart retires its active probe before replacing it and preserves the trial",
+       ctx do
+    parent = self()
+
+    read = fn ->
+      send(parent, {:reading, self()})
+
+      receive do
+        :finish -> {:ok, @sample}
+      end
+    end
+
+    settings = start_supervised!({Settings, name: Settings, path: ctx.path})
+    {:ok, ticket} = Settings.stage(settings, 0, 10)
+    start_supervised!({Configd.SamplingSupervisor, name: Monitor, settings: Settings, read: read})
+    assert_receive {:reading, first}, 1500
+    ref = Process.monitor(first)
+    old_monitor = Process.whereis(Monitor)
+    Process.exit(old_monitor, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^first, _}, 2000
+    assert_receive {:reading, second}, 2000
+    refute Process.alive?(first)
+    refute old_monitor == Process.whereis(Monitor)
+    assert [^second] = Task.Supervisor.children(Configd.Tasks)
+    assert %{interval: 10, pending: true} = Settings.status(settings)
+    send(second, :finish)
+    eventually(fn -> match?({:ok, %{sampled_at: _}}, Monitor.current()) end)
+    assert :ok = Settings.cancel(settings, ticket)
+  end
+
   @tag :unix
   test "operate over the real socket, bound a trial and restore only confirmed settings after restart",
        ctx do

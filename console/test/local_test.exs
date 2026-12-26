@@ -3,7 +3,7 @@ defmodule GaoSenseWeb.LocalTest do
   alias GaoSenseWeb.{Source, DashboardLive}
 
   @runtime Path.expand("../config/runtime.exs", __DIR__)
-  @vars ~w(GAOSENSE_LOCAL GAOSENSE_CONSOLE_PASSWORD GAOSENSE_ENABLE_NTP_RESTART GAOSENSE_DEMO
+  @vars ~w(GAOSENSE_LOCAL GAOSENSE_CONFIGD GAOSENSE_CONSOLE_PASSWORD GAOSENSE_ENABLE_NTP_RESTART GAOSENSE_DEMO
            OPNSENSE_URL OPNSENSE_KEY OPNSENSE_SECRET GAOSENSE_PORT)
   @sample %{
     services: [%{name: "ntpd", description: "Network time", status: :unknown, locked: true}],
@@ -54,6 +54,19 @@ defmodule GaoSenseWeb.LocalTest do
     System.delete_env("GAOSENSE_DEMO")
     System.put_env("GAOSENSE_ENABLE_NTP_RESTART", "1")
     assert_raise RuntimeError, ~r/does not support NTP/, &read_config/0
+  end
+
+  test "the separate daemon requires explicit selection in local mode" do
+    System.put_env("GAOSENSE_CONSOLE_PASSWORD", Base.encode64(:crypto.strong_rand_bytes(24)))
+    refute read_config()[:use_configd]
+    System.put_env("GAOSENSE_CONFIGD", "1")
+    assert read_config()[:use_configd]
+    System.delete_env("GAOSENSE_LOCAL")
+    System.put_env("GAOSENSE_DEMO", "1")
+    assert_raise RuntimeError, ~r/requires local mode/, &read_config/0
+    System.delete_env("GAOSENSE_DEMO")
+    for var <- ~w(OPNSENSE_URL OPNSENSE_KEY OPNSENSE_SECRET), do: System.put_env(var, "fixture")
+    assert_raise RuntimeError, ~r/requires local mode/, &read_config/0
   end
 
   test "local mode cannot fall through to demo, remote reads or NTP actions" do
