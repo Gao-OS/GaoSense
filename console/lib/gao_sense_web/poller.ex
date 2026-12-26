@@ -7,7 +7,7 @@ defmodule GaoSenseWeb.Poller do
   use GenServer
 
   @topic "gateway:updates"
-  @errors ~w(unsupported invalid_config unauthorized forbidden timeout invalid_response unavailable)a
+  @errors ~w(starting unsupported invalid_config unauthorized forbidden timeout invalid_response unavailable)a
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
   def subscribe, do: Phoenix.PubSub.subscribe(GaoSenseWeb.PubSub, @topic)
@@ -84,7 +84,12 @@ defmodule GaoSenseWeb.Poller do
     data =
       case result do
         {:ok, %{version: _, services: _} = snapshot} ->
-          %{state.data | snapshot: snapshot, checked_at: now, error: nil}
+          %{
+            state.data
+            | snapshot: snapshot,
+              checked_at: Map.get(snapshot, :sampled_at, now),
+              error: nil
+          }
 
         {:error, reason} when reason in @errors ->
           %{state.data | error: reason}
@@ -93,7 +98,18 @@ defmodule GaoSenseWeb.Poller do
           %{state.data | error: :unavailable}
       end
 
-    history = Enum.take([{now, data.error} | data.history], 12)
+    history =
+      cond do
+        data.error ->
+          Enum.take([{now, data.error} | data.history], 12)
+
+        data.checked_at == state.data.checked_at and is_nil(state.data.error) and
+            Map.has_key?(data.snapshot, :sampled_at) ->
+          data.history
+
+        true ->
+          Enum.take([{data.checked_at, nil} | data.history], 12)
+      end
 
     notify(%{state | timer: timer, task: nil, expiry: nil}, %{
       data

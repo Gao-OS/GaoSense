@@ -3,6 +3,8 @@ defmodule GaoSenseWeb.Source do
 
   def mode, do: Application.fetch_env!(:gao_sense_web, :mode)
 
+  def configd?, do: mode() == :local and Application.fetch_env!(:gao_sense_web, :use_configd)
+
   def restart_enabled?,
     do: mode() == :gateway and Application.fetch_env!(:gao_sense_web, :allow_restart)
 
@@ -11,7 +13,7 @@ defmodule GaoSenseWeb.Source do
   def fetch(source) do
     case source do
       :local ->
-        GaoSense.Local.snapshot()
+        if configd?(), do: GaoSense.Configd.Client.snapshot(), else: GaoSense.Local.snapshot()
 
       :gateway ->
         GaoSense.OPNsense.snapshot(

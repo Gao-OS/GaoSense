@@ -1,0 +1,31 @@
+#!/bin/sh
+
+# PROVIDE: gaosense_configd
+# REQUIRE: NETWORKING LOGIN
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name=gaosense_configd
+rcvar=gaosense_configd_enable
+command=/usr/sbin/daemon
+pidfile=/var/run/gaosense-configd.pid
+start_cmd=gaosense_configd_start
+stop_cmd=gaosense_configd_stop
+
+gaosense_configd_start()
+{
+    /usr/bin/env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin \
+        /usr/local/libexec/gaosense-launch start-configd
+}
+
+gaosense_configd_stop()
+{
+    [ -n "$rc_pid" ] || return 0
+    /bin/pkill -TERM -L -F "$pidfile" -x daemon || return 1
+    /bin/pwait -t 15 "$rc_pid"
+}
+
+load_rc_config "$name"
+: "${gaosense_configd_enable:=NO}"
+run_rc_command "$1"

@@ -1,21 +1,25 @@
-# The plugins framework calls both targets with the same staging root.
-# Keep the native release out of src/ (where *.in files get rewritten).
-PREFIX=		/usr/local/libexec/gaosense
+# Both targets use the same staging root. Keep Mix releases out of src/
+# (where the OPNsense plugin framework would rewrite *.in files).
+PREFIX=		/usr/local/libexec
 STAGE=		${DESTDIR}${PREFIX}
 
 install:
-	@case "${GAOSENSE_RELEASE}" in /*) ;; *) \
-	    echo 'Set GAOSENSE_RELEASE to an absolute Mix release directory' >&2; exit 1;; esac
-	@test -n "${DESTDIR}" && test ! -e "${STAGE}"
-	@test -x "${GAOSENSE_RELEASE}/bin/gao_sense_web"
-	@test -x "${GAOSENSE_RELEASE}"/erts-*/bin/beam.smp
-	@test -s "${GAOSENSE_RELEASE}/releases/start_erl.data"
-	@test ! -L "${GAOSENSE_RELEASE}/releases"
-	@mkdir -p "${STAGE}"
-	@cp -R "${GAOSENSE_RELEASE}/." "${STAGE}/"
-	@rm -f "${STAGE}/releases/COOKIE"
-	@rm -rf "${STAGE}/tmp"
-	@chmod -R a+rX,go-w "${STAGE}"
+	@test -n "${DESTDIR}"
+.for key program dir in GAOSENSE_RELEASE gao_sense_web gaosense \
+    GAOSENSE_CONFIGD_RELEASE gao_sense_configd gaosense-configd
+	@case "${${key}}" in /*) ;; *) \
+	    echo 'Set ${key} to an absolute Mix release directory' >&2; exit 1;; esac
+	@test ! -e "${STAGE}/${dir}"
+	@test -x "${${key}}/bin/${program}"
+	@test -x "${${key}}"/erts-*/bin/beam.smp
+	@test -s "${${key}}/releases/start_erl.data"
+	@test ! -L "${${key}}/releases"
+	@mkdir -p "${STAGE}/${dir}"
+	@cp -R "${${key}}/." "${STAGE}/${dir}/"
+	@rm -f "${STAGE}/${dir}/releases/COOKIE"
+	@rm -rf "${STAGE}/${dir}/tmp"
+	@chmod -R a+rX,go-w "${STAGE}/${dir}"
+.endfor
 
 plist:
-	@cd "${STAGE}" && find . \( -type f -o -type l \) -print | sed 's,^\.,${PREFIX},'
+	@cd "${STAGE}" && find gaosense gaosense-configd \( -type f -o -type l \) -print | sed 's,^,${PREFIX}/,'

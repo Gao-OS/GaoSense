@@ -6,10 +6,13 @@ defmodule GaoSenseWeb.Application do
   def start(_type, _args) do
     source = Source.mode()
 
+    # This interval only reads the cache. Configd owns the appliance sampling timer.
+    interval = if Source.configd?(), do: 2_000, else: 30_000
+
     children = [
       {Phoenix.PubSub, name: GaoSenseWeb.PubSub},
       {Task.Supervisor, name: GaoSenseWeb.Tasks},
-      {Poller, name: Poller, fetch: fn -> Source.fetch(source) end},
+      {Poller, name: Poller, interval: interval, fetch: fn -> Source.fetch(source) end},
       {GaoSenseWeb.Ntp, name: GaoSenseWeb.Ntp},
       Endpoint
     ]

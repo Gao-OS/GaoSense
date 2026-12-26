@@ -1,7 +1,10 @@
 #!/bin/sh
 set -eu
 
-rc=/usr/local/etc/rc.d/gaosense
-if [ -x "$rc" ] && "$rc" onestatus >/dev/null; then
-    "$rc" onestop
-fi
+result=0
+for rc in /usr/local/etc/rc.d/gaosense /usr/local/etc/rc.d/gaosense_configd; do
+    if [ -x "$rc" ] && "$rc" onestatus >/dev/null; then
+        "$rc" onestop || result=1
+    fi
+done
+exit "$result"

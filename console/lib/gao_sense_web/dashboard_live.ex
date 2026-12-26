@@ -11,12 +11,14 @@ defmodule GaoSenseWeb.DashboardLive do
     if connected?(socket), do: Poller.subscribe()
 
     mode = Source.mode()
+    delegated = Source.configd?()
 
     {:ok,
      socket
      |> assign(
        mode: mode,
-       pages: pages(mode),
+       configd: delegated,
+       pages: if(delegated, do: pages(:configd), else: pages(mode)),
        management: Source.restart_enabled?(),
        prompt: nil,
        result: nil,
@@ -31,6 +33,10 @@ defmodule GaoSenseWeb.DashboardLive do
   def handle_info({:gateway, data}, socket), do: {:noreply, update_view(socket, data)}
 
   @impl true
+  def handle_event("refresh", _, %{assigns: %{configd: true}} = socket) do
+    {:noreply, start_async(socket, :collect, fn -> GaoSense.Configd.Client.refresh() end)}
+  end
+
   def handle_event("refresh", _, socket) do
     Poller.refresh()
     {:noreply, socket}
@@ -87,6 +93,11 @@ defmodule GaoSenseWeb.DashboardLive do
   def handle_event(_, _, socket), do: {:noreply, socket}
 
   @impl true
+  def handle_async(:collect, _, socket) do
+    Poller.refresh()
+    {:noreply, socket}
+  end
+
   def handle_async(:restart, {:ok, result}, socket),
     do: {:noreply, assign(socket, :result, result)}
 
@@ -108,6 +119,14 @@ defmodule GaoSenseWeb.DashboardLive do
   defp action_status(:unconfirmed), do: "Outcome unknown. Check the gateway before trying again."
   defp action_status(_), do: "No command sent. Check the service state and permissions."
 
+  defp pages(:configd),
+    do: [
+      {"interfaces", "Interfaces"},
+      {"services", "Processes"},
+      {"monitor", "Monitor"},
+      {"history", "History"}
+    ]
+
   defp pages(:local),
     do: [{"interfaces", "Interfaces"}, {"services", "Processes"}, {"history", "Poll history"}]
 
@@ -116,6 +135,7 @@ defmodule GaoSenseWeb.DashboardLive do
 
   defp pages(:gateway), do: [{"services", "Services"}, {"history", "Poll history"}]
 
+  defp heading(_, "monitor"), do: "Monitor settings"
   defp heading(_, "history"), do: "Poll history"
   defp heading(_, "interfaces"), do: "Network interfaces"
   defp heading(:local, _), do: "Local processes"
@@ -123,7 +143,7 @@ defmodule GaoSenseWeb.DashboardLive do
 
   defp update_view(socket, data) do
     %{mode: mode, page: page} = socket.assigns
-    interfaces = page == "interfaces" or (page == "history" and mode == :local)
+    interfaces = page == "interfaces" or (page in ["monitor", "history"] and mode == :local)
     key = if interfaces, do: :interfaces, else: :services
     all = Map.get(data.snapshot || %{}, key, [])
 
@@ -163,6 +183,10 @@ defmodule GaoSenseWeb.DashboardLive do
   defp source_label(:demo), do: "Sample gateway"
   defp source_label(_), do: "Gateway"
 
+  defp message(:configd, :starting), do: "Waiting for the first Configd sample."
+  defp message(:configd, :invalid_response), do: "Configd returned invalid data."
+  defp message(:configd, :unsupported), do: "Configd requires FreeBSD for native reads."
+  defp message(:configd, _), do: "Configd unavailable. Check the daemon and socket permissions."
   defp message(:local, :unsupported), do: "Local monitoring requires FreeBSD."
   defp message(:local, :timeout), do: "Local sampling timed out."
   defp message(:local, _), do: "Cannot read the OPNsense version or network interfaces."
@@ -209,6 +233,7 @@ defmodule GaoSenseWeb.DashboardLive do
           <div class="mode">
             {cond do
               @mode == :demo -> "Demo data"
+              @configd -> "Local"
               @management -> "NTP control"
               true -> "Read only"
             end}
@@ -220,7 +245,7 @@ defmodule GaoSenseWeb.DashboardLive do
         <div class="intro">
           <div>
             <div class="eyebrow">
-              OPNsense · {source_label(@mode)}
+              OPNsense · {if @configd, do: "GaoSense.Configd", else: source_label(@mode)}
             </div>
             <h1>{heading(@mode, @page)}</h1>
           </div>
@@ -243,7 +268,7 @@ defmodule GaoSenseWeb.DashboardLive do
         </div>
 
         <div :if={@data.error} role="alert" class="problem">
-          {message(@mode, @data.error)}
+          {message(if(@configd, do: :configd, else: @mode), @data.error)}
           <strong :if={@data.snapshot}>Showing the last successful snapshot. Data is stale.</strong>
         </div>
 
@@ -268,6 +293,15 @@ defmodule GaoSenseWeb.DashboardLive do
             <strong>{time(@data.checked_at)}</strong>
           </section>
         </div>
+
+        <.live_component
+          :if={@configd}
+          id="configd"
+          module={GaoSenseWeb.ConfigdPanel}
+          active={@page == "monitor"}
+          snapshot={@data.snapshot}
+          error={@data.error}
+        />
 
         <section :if={@management and @page == "services"} class="panel ntp">
           <div>
@@ -364,7 +398,8 @@ defmodule GaoSenseWeb.DashboardLive do
           </div>
           <div class="panel-foot">
             <span>{length(@rows)} of {length(@items)} {@plural}</span>
-            <span>Auto-refresh every 30s</span>
+            <span :if={!@configd}>Auto-refresh every 30s</span>
+            <span :if={@configd && @data.snapshot}>Sampling every {@data.snapshot.settings.interval}s</span>
           </div>
         </section>
         <section :if={@page == "history"} class="panel">
@@ -372,7 +407,9 @@ defmodule GaoSenseWeb.DashboardLive do
           <.dm_table :if={@data.history != []} id="history" data={@data.history}>
             <:col :let={{at, _}} label="Time">{time(at)}</:col>
             <:col :let={{_, err}} label="Result">
-              {if err, do: message(@mode, err), else: "Snapshot updated"}
+              {if err,
+                do: message(if(@configd, do: :configd, else: @mode), err),
+                else: "Snapshot updated"}
             </:col>
           </.dm_table>
           <div class="panel-foot">Last 12 polls since the monitor started</div>
@@ -381,6 +418,9 @@ defmodule GaoSenseWeb.DashboardLive do
           {cond do
             @mode == :demo ->
               "Sample data only. No gateway connected."
+
+            @page == "monitor" ->
+              "The sampling policy belongs to GaoSense.Configd. Gateway settings remain unchanged."
 
             @page == "interfaces" ->
               "Local · Up means administratively enabled. Carrier and reachability are not tested."

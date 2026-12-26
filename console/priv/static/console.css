@@ -110,3 +110,22 @@ body {
 .gs .ntp button {padding: 9px 13px; border-radius: 8px; color: var(--accent); background: #e1f5f0; font-size: 14px; font-weight: 620}
 .gs .ntp button[type="submit"] {background: #8a420b; color: white}
 .gs .ntp button:disabled {opacity: .55; cursor: not-allowed}
+
+.gs .cfg[hidden] {display:none}
+.gs .cfg h2 {font-size:18px; font-weight:620; margin:0 0 10px}
+.gs .cfg p {margin:6px 0; font-size:14px; color:var(--subtle)}
+.gs .cfg .panel {padding:20px 25px; margin-bottom:16px}
+.gs .cfg-buttons {display:flex; flex-wrap:wrap; gap:8px; margin-top:16px}
+.gs .cfg-buttons button {background:var(--accent); color:white; border-radius:7px; font-size:14px; padding:8px 14px}
+.gs .cfg-buttons button:disabled {background:#e1e9ee; color:#4d6171; cursor:default}
+.gs .cfg-counters td {font-variant-numeric:tabular-nums}
+.gs .cfg-counters td,.gs .cfg-counters th {padding:10px}
+@media(max-width:700px) {
+  .gs .cfg .panel {padding:16px}
+  .gs nav {gap:14px}
+  .gs nav button {font-size:13px}
+}
+@media(max-width:375px) {
+  .gs nav {gap:8px;justify-content:space-between}
+  .gs nav button {font-size:12px}
+}

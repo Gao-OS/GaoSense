@@ -19,3 +19,8 @@ erl_crash.dump
 /console/tmp/
 /console/.env
 .env
+
+/configd/_build/
+/configd/deps/
+/configd/cover/
+/configd/tmp/

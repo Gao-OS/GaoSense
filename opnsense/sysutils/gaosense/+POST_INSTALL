@@ -1,13 +1,15 @@
 #!/bin/sh
 set -eu
 
-# Leave the locked account in place across upgrades and removal to keep
-# ownership of runtime files stable.
+# Preserve the locked identities across upgrades and removal to keep
+# ownership of persistent data stable.
 if ! /usr/sbin/pw groupshow _gaosense >/dev/null 2>&1; then
     /usr/sbin/pw groupadd _gaosense
 fi
-if ! /usr/sbin/pw usershow _gaosense >/dev/null 2>&1; then
-    /usr/sbin/pw useradd _gaosense -g _gaosense -c 'GaoSense service' \
-        -d /nonexistent -s /usr/sbin/nologin -w no
-fi
+for account in _gaosense _gsconfigd; do
+    if ! /usr/sbin/pw usershow "$account" >/dev/null 2>&1; then
+        /usr/sbin/pw useradd "$account" -g _gaosense -c 'GaoSense service' \
+            -d /nonexistent -s /usr/sbin/nologin -w no
+    fi
+done
 /usr/local/libexec/gaosense-launch check-account

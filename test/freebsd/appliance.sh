@@ -4,7 +4,9 @@ set -eu
 [ "$(uname -s)" = FreeBSD ] && [ "${1:-}" = --ephemeral-ci ] &&
   [ "$(sysctl -n kern.vm_guest)" != none ] && [ "$(id -u)" = 0 ] &&
   [ ! -e /usr/local/opnsense ] && [ ! -e /usr/local/etc/gaosense.password ] &&
-  [ ! -e /usr/local/libexec/gaosense ] || exit 64
+  [ ! -e /usr/local/libexec/gaosense ] && [ ! -e /usr/local/libexec/gaosense-configd ] &&
+  [ ! -e /etc/rc.conf.d/gaosense ] && [ ! -e /var/db/gaosense-configd ] &&
+  [ ! -e /var/run/gaosense-configd ] || exit 64
 
 export LANG=C.UTF-8 LC_ALL=C.UTF-8 MIX_ENV=prod
 export HEX_CACERTS_PATH=/usr/local/share/certs/ca-root-nss.crt
@@ -12,7 +14,9 @@ export ASSUME_ALWAYS_YES=yes
 root=$(pwd)
 plugin="$root/plugin-builder/sysutils/gaosense"
 release="$root/console/_build/prod/rel/gao_sense_web"
+daemon_release="$root/configd/_build/prod/rel/gao_sense_configd"
 test -f "$plugin/Makefile"
+test ! -e "$root/configd/_build"
 test ! -e "$root/console/_build"
 freebsd-version -ku
 pkg install -y erlang elixir ca_root_nss curl
@@ -26,16 +30,24 @@ mix local.rebar --force
   mix release
 )
 (
+  cd configd
+  MIX_ENV="test" mix test --warnings-as-errors
+  mix compile --warnings-as-errors
+  mix release
+)
+(
   cd "$plugin"
   make check
-  make GAOSENSE_RELEASE="$release" package
+  make GAOSENSE_RELEASE="$release" GAOSENSE_CONFIGD_RELEASE="$daemon_release" package
 )
 set -- "$plugin"/work/pkg/os-gaosense-*.pkg
 test "$#" -eq 1
 test -s "$1"
 pkg info -l -F "$1" > /tmp/gaosense-files
 grep '/libexec/gaosense/erts-.*bin/beam.smp' /tmp/gaosense-files
+grep '/libexec/gaosense-configd/erts-.*bin/beam.smp' /tmp/gaosense-files
 grep '/etc/rc.d/gaosense$' /tmp/gaosense-files
+grep '/etc/rc.d/gaosense_configd$' /tmp/gaosense-files
 grep '/licenses/duskmoon_icons/LICENSE$' /tmp/gaosense-files
 grep '/licenses/Apache-2.0.txt$' /tmp/gaosense-files
 if grep -E '(/releases/COOKIE|/gaosense.password|/\.env)$' /tmp/gaosense-files; then exit 1; fi
@@ -62,20 +74,82 @@ if /bin/sh -c 'command -v erl || command -v mix'; then exit 1; fi
 test ! -x /usr/local/bin/erl
 test ! -x /usr/local/bin/mix
 pkg add "$1"
-runtime=/usr/local/libexec/gaosense
-for binary in "$runtime"/erts-*/bin/beam.smp "$runtime"/lib/crypto-*/priv/lib/crypto.so; do
-  ldd "$binary" > /tmp/gs-libraries
-  cat /tmp/gs-libraries
-  if grep -q 'not found' /tmp/gs-libraries; then exit 1; fi
+for runtime in /usr/local/libexec/gaosense /usr/local/libexec/gaosense-configd; do
+  for binary in "$runtime"/erts-*/bin/beam.smp "$runtime"/lib/crypto-*/priv/lib/crypto.so; do
+    ldd "$binary" > /tmp/gs-libraries
+    cat /tmp/gs-libraries
+    if grep -q 'not found' /tmp/gs-libraries; then exit 1; fi
+  done
 done
 sysctl security.bsd.see_other_uids=0 security.bsd.see_other_gids=0
 rc=/usr/local/etc/rc.d/gaosense
+cfg_rc=/usr/local/etc/rc.d/gaosense_configd
 secret=/usr/local/etc/gaosense.password
+socket=/var/run/gaosense-configd/control.sock
+state=/var/db/gaosense-configd
+web_uid=$(id -u _gaosense)
+cfg_uid=$(id -u _gsconfigd)
+gid=$(id -g _gaosense)
+test "$web_uid" -gt 0 && test "$cfg_uid" -gt 0 || exit 1
+test "$web_uid" != "$cfg_uid"
+test "$(id -g _gsconfigd)" = "$gid"
 test -x "$rc"
+test -x "$cfg_rc"
+if "$cfg_rc" enabled || "$cfg_rc" onestatus; then exit 1; fi
 test ! -f "$secret"
 if "$rc" onestatus || "$rc" onestart; then exit 1; fi
 trap 'tail -n 45 /var/log/messages || true' EXIT
 umask 077
+
+# Execute fixed CI expressions in a separate, non-distributed client VM.
+# Use the installed release after removal of the system Erlang toolchain.
+configd_eval() (
+  cd /
+  # Expand the expression once, inside the unprivileged shell.
+  # shellcheck disable=SC2016
+  env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin HOME=/nonexistent \
+    ERL_FLAGS='+S 2:2 +fnu' RELEASE_DISTRIBUTION=none \
+    RELEASE_COOKIE="$(openssl rand -hex 32)" GAOSENSE_TEST_EXPR="$2" \
+    /bin/timeout -k 2 30 /usr/bin/su -m "$1" -c \
+      'exec /usr/local/libexec/gaosense-configd/bin/gao_sense_configd eval "$GAOSENSE_TEST_EXPR"'
+)
+
+check_configd() {
+  configd_eval _gaosense '
+    true = Enum.any?(1..60, fn _ ->
+      case GaoSense.Configd.Client.snapshot() do
+        {:ok, %{version: "26.7.1_2", interfaces: rows}} ->
+          Enum.any?(rows, &(&1.name == "lo0"))
+        _ ->
+          Process.sleep(250)
+          false
+      end
+    end)
+    {:error, :eacces} = File.read("/var/db/gaosense-configd/settings")
+  '
+  "$cfg_rc" onestatus
+  test "$(ps -p "$(cat /var/run/gaosense-configd-child.pid)" -o uid= | tr -d ' ')" = "$cfg_uid"
+  test -S "$socket"
+  test "$(stat -f '%u:%g:%Lp' "${socket%/*}")" = "$cfg_uid:$gid:750"
+  test "$(stat -f '%u:%g:%Lp' "$socket")" = "$cfg_uid:$gid:660"
+  test "$(stat -f '%u:%g:%Lp' "$state")" = "$cfg_uid:$gid:700"
+  test "$(stat -f '%u:%g:%Lp' "$state/settings")" = "$cfg_uid:$gid:600"
+  test "$(stat -f '%u:%g:%Lp' /var/run/gaosense-configd-tmp)" = "$cfg_uid:$gid:700"
+  echo "Configd snapshot, UID, socket and private state verified"
+}
+
+# The daemon starts independently without any operator password.
+"$cfg_rc" onestart
+check_configd
+configd_eval nobody '
+  path = "/var/run/gaosense-configd/control.sock"
+  {:error, reason} = :gen_tcp.connect({:local, path}, 0, [:binary, active: false], 1000)
+  true = reason in [:eacces, :eperm]
+'
+echo "Unrelated account could not open the control socket"
+"$cfg_rc" onestop
+if "$cfg_rc" onestatus; then exit 1; fi
+
 echo 'invalid-mode-fixture' > "$secret"
 chmod 644 "$secret"
 if "$rc" onestart; then exit 1; fi
@@ -85,34 +159,97 @@ if "$rc" enabled; then exit 1; fi
 printf 'user = "operator:%s"\n' "$(cat "$secret")" > /tmp/gs-curl
 url=http://127.0.0.1:4080/
 check_console() {
+  expected='26.7.1_2'
+  if [ "$1" = offline ]; then expected='Configd unavailable'; fi
   tries=0
-  while [ "$tries" -lt 30 ]; do
+  while [ "$tries" -lt 40 ]; do
     if curl -fs --max-time 3 --config /tmp/gs-curl "$url" > /tmp/gs-page &&
-        grep -q '26.7.1_2' /tmp/gs-page; then break; fi
+        grep -Fq "$expected" /tmp/gs-page; then break; fi
     sleep 1
     tries=$((tries + 1))
   done
   "$rc" onestatus
-  echo "Verifying the effective UID, authentication and native reads"
-  test "$(ps -p "$(cat /var/run/gaosense-child.pid)" -o uid= | tr -d ' ')" = "$(id -u _gaosense)"
-  test "$(curl -sS -o /dev/null -w '%{http_code}' "$url")" = 401
-  grep -q '26.7.1_2' /tmp/gs-page
+  test "$tries" -lt 40
+  echo "Verifying console mode $1"
+  test "$(ps -p "$(cat /var/run/gaosense-child.pid)" -o uid= | tr -d ' ')" = "$web_uid"
+  test "$(stat -f '%u:%g:%Lp' /var/run/gaosense)" = "$web_uid:$gid:700"
+  test "$(curl -sS --max-time 3 -o /dev/null -w '%{http_code}' "$url")" = 401
+  if [ "$1" = offline ]; then
+    if grep -Fq '26.7.1_2' /tmp/gs-page; then exit 1; fi
+    echo "Fresh web process reports daemon outage without falling back to local reads"
+    return 0
+  fi
+  if [ "$1" = delegated ]; then grep -Fq 'GaoSense.Configd' /tmp/gs-page; fi
   grep -q 'Network interfaces' /tmp/gs-page
   grep -q 'lo0' /tmp/gs-page
   grep -q '127.0.0.1' /tmp/gs-page
   if grep -Eq 'Restart ntpd|Demo data|OPNsense API' /tmp/gs-page; then exit 1; fi
-  curl -fsS "${url}design/app.css" -o /dev/null
+  curl -fsS --max-time 3 "${url}design/app.css" -o /dev/null
   echo "Authenticated on-box console and real loopback interface verified"
 }
+
+# Keep the direct, daemon-free path covered, including restart.
 "$rc" onestart
-check_console
+check_console direct
 "$rc" onestop
 if "$rc" onestatus || curl -s --max-time 3 -o /dev/null "$url"; then exit 1; fi
 "$rc" onestart
-check_console
+check_console direct
+"$rc" onestop
+
+mkdir -p /etc/rc.conf.d
+echo 'gaosense_use_configd="YES"' > /etc/rc.conf.d/gaosense
+"$cfg_rc" onestart
+check_configd
+"$rc" onestart
+check_console delegated
+"$cfg_rc" onestop
+"$rc" onestatus
+"$rc" onestop
+"$rc" onestart
+check_console offline
+"$cfg_rc" onestart
+check_configd
+"$rc" onestop
+"$cfg_rc" onestatus
+"$rc" onestart
+check_console delegated
+
+# Verify two native netstat actions, settings contention, and crash recovery.
+configd_eval _gaosense '
+  alias GaoSense.Configd.Client
+  {:ok, sample} = Client.snapshot()
+  true = Enum.any?(sample.traffic, fn row -> row.name == "lo0" and row.rx >= 0 and row.tx >= 0 end)
+  %{used: used, cached: cached, total: total} = sample.mbuf
+  true = used + cached == total
+  IO.puts("Native interface and mbuf counters verified")
+  {:ok, %{interval: 30, revision: 0}} = Client.status()
+  {:ok, trial} = Client.stage(0, 5)
+  {:ok, %{interval: 5, pending: true}} = Client.status()
+  {:error, :busy} = Client.stage(0, 15)
+  :ok = Client.cancel(trial)
+  {:ok, %{interval: 30, pending: false}} = Client.status()
+  {:ok, next} = Client.stage(0, 10)
+  :ok = Client.confirm(next)
+  {:error, :stale_revision} = Client.stage(0, 5)
+  {:ok, _pending} = Client.stage(1, 15)
+'
+"$cfg_rc" onestop
+"$cfg_rc" onestart
+check_configd
+configd_eval _gaosense '
+  {:ok, %{interval: 10, confirmed: 10, pending: false, revision: 1}} = GaoSense.Configd.Client.status()
+  IO.puts("Confirmed settings survived restart and unconfirmed changes were rolled back")
+'
+check_console delegated
 pkg delete -y os-gaosense
 test ! -f "$rc"
+test ! -f "$cfg_rc"
 test ! -e /var/run/gaosense.pid
+test ! -e /var/run/gaosense-child.pid
+test ! -e /var/run/gaosense-configd.pid
+test ! -e /var/run/gaosense-configd-child.pid
+test -f "$state/settings"
 test -f "$secret"
 if curl -s --max-time 3 -o /dev/null "$url"; then exit 1; fi
 trap - EXIT
@@ -122,4 +259,4 @@ echo "FreeBSD package lifecycle passed"
 umask 022
 mkdir "$root/dist"
 cp "$1" "$root/dist/"
-(cd "$root/dist" && sha256 -r *.pkg > SHA256 && cat SHA256)
+(cd "$root/dist" && sha256 -r os-gaosense-*.pkg > SHA256 && cat SHA256)

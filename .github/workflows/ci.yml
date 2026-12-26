@@ -28,6 +28,26 @@ jobs:
       - run: mix gaosense.preview
       - run: mix gaosense.rehearse
 
+  configd:
+    name: Independent Configd and Unix socket
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: configd
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
+        with:
+          otp-version: "27"
+          elixir-version: "1.18.4"
+      - run: mix format --check-formatted
+      - run: mix compile --warnings-as-errors
+      - run: mix test --warnings-as-errors
+      - run: MIX_ENV=prod mix release
+
   console:
     name: OPNsense management console
     runs-on: ubuntu-24.04

@@ -28,6 +28,15 @@ if mode == :gateway do
   end
 end
 
+use_configd =
+  case {config_env(), mode, System.get_env("GAOSENSE_CONFIGD")} do
+    {:test, _, _} -> false
+    {_, :local, "1"} -> true
+    {_, _, flag} when flag in [nil, "0"] -> false
+    _ -> raise "GAOSENSE_CONFIGD=1 requires local mode"
+  end
+
+config :gao_sense_web, :use_configd, use_configd
 config :gao_sense_web, :mode, mode
 
 config :gao_sense_web, GaoSenseWeb.Endpoint,

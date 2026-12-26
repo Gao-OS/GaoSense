@@ -7,39 +7,89 @@ fail()
     exit 1
 }
 
-# Never run under a conflicting or privileged account, including after
-# an appliance configuration restore.
-/usr/sbin/pw usershow _gaosense | /usr/bin/awk -F: '
-    $1 == "_gaosense" && $2 == "*" && $3 > 0 && $4 > 0 &&
-    $9 == "/nonexistent" && $10 == "/usr/sbin/nologin" { ok = 1 }
+# Both accounts share socket access, never a UID. Check primary group
+# members separately because groupshow lists only explicit memberships.
+for account in _gaosense _gsconfigd; do
+    /usr/sbin/pw usershow "$account" | /usr/bin/awk -F: -v user="$account" '
+        $1 == user && $2 == "*" && $3 > 0 && $4 > 0 &&
+        $9 == "/nonexistent" && $10 == "/usr/sbin/nologin" { ok = 1 }
+        END { exit !ok }
+    ' || fail "expected locked non-root account $account"
+    [ "$(/usr/bin/id -Gn "$account")" = _gaosense ] ||
+        fail "$account must belong only to _gaosense"
+done
+web_uid=$(/usr/bin/id -u _gaosense)
+cfg_uid=$(/usr/bin/id -u _gsconfigd)
+[ "$web_uid" != "$cfg_uid" ] || fail "service UIDs must differ"
+gid=$(/usr/bin/id -g _gaosense)
+/usr/sbin/pw usershow -a -7 | /usr/bin/awk -F: -v gid="$gid" -v web="$web_uid" -v cfg="$cfg_uid" '
+    $1 == "_gaosense" || $1 == "_gsconfigd" { if ($4 == gid) members++; next }
+    $3 == web || $3 == cfg || $4 == gid { extra = 1 }
+    END { exit (members != 2 || extra) }
+' || fail "service UIDs and group must be private"
+/usr/sbin/pw groupshow _gaosense | /usr/bin/awk -F: -v gid="$gid" '
+    $1 == "_gaosense" && $3 == gid {
+        ok = 1
+        count = split($4, members, ",")
+        for (i = 1; i <= count; ++i)
+            if (members[i] != "_gaosense" && members[i] != "_gsconfigd") ok = 0
+    }
     END { exit !ok }
-' && [ "$(/usr/bin/id -Gn _gaosense)" = _gaosense ] ||
-    fail "expected a locked, unprivileged _gaosense account and private group"
+' || fail "unexpected member of _gaosense"
 
-[ "$1" = check-account ] && exit 0
-[ "$1" = start ] || fail "invalid operation"
+# Parent directories are owned by root. Do not touch symlinks or files
+# below a directory already owned by a service.
+service_dir()
+{
+    [ ! -L "$1" ] || fail "refusing symbolic link at $1"
+    /usr/bin/install -d -o "$user" -g _gaosense -m "$2" "$1"
+    # FreeBSD install -d can warn and still succeed on a chmod/chown failure.
+    [ "$(/usr/bin/stat -f '%u:%g:%Lp' "$1")" = "$uid:$gid:${2#0}" ] ||
+        fail "unexpected ownership or mode at $1"
+}
 
 umask 077
 ulimit -c 0
-secret=/usr/local/etc/gaosense.password
-[ -f "$secret" ] && [ ! -L "$secret" ] &&
-    [ "$(/usr/bin/stat -f '%u:%g:%Lp' "$secret")" = 0:0:600 ] ||
-    fail "expected a regular $secret owned by root:wheel with mode 0600"
-IFS= read -r GAOSENSE_CONSOLE_PASSWORD < "$secret" || :
-[ "${#GAOSENSE_CONSOLE_PASSWORD}" -ge 16 ] || fail "operator password too short"
-export GAOSENSE_CONSOLE_PASSWORD
-
-export RELEASE_TMP=/var/run/gaosense
-/usr/bin/install -d -o _gaosense -g _gaosense -m 0700 "$RELEASE_TMP"
-export RELEASE_DISTRIBUTION=none
+case "$1" in
+    check-account)
+        exit 0
+        ;;
+    start)
+        user=_gaosense
+        uid=$web_uid
+        tag=gaosense
+        program=gao_sense_web
+        RELEASE_TMP=/var/run/gaosense
+        secret=/usr/local/etc/gaosense.password
+        [ -f "$secret" ] && [ ! -L "$secret" ] &&
+            [ "$(/usr/bin/stat -f '%u:%g:%Lp' "$secret")" = 0:0:600 ] ||
+            fail "expected a regular $secret owned by root:wheel with mode 0600"
+        IFS= read -r GAOSENSE_CONSOLE_PASSWORD < "$secret" || :
+        [ "${#GAOSENSE_CONSOLE_PASSWORD}" -ge 16 ] || fail "operator password too short"
+        export GAOSENSE_CONSOLE_PASSWORD PHX_SERVER=true GAOSENSE_LOCAL=1
+        ;;
+    start-configd)
+        user=_gsconfigd
+        uid=$cfg_uid
+        tag=gaosense-configd
+        program=gao_sense_configd
+        RELEASE_TMP=/var/run/gaosense-configd-tmp
+        service_dir /var/run/gaosense-configd 0750
+        service_dir /var/db/gaosense-configd 0700
+        ;;
+    *)
+        fail "invalid operation"
+        ;;
+esac
+service_dir "$RELEASE_TMP" 0700
+export RELEASE_TMP RELEASE_DISTRIBUTION=none
 # Mix still expects a cookie even with node distribution disabled.
 RELEASE_COOKIE=$(/usr/bin/hexdump -v -n 32 -e '1/1 "%02x"' /dev/urandom)
 [ "${#RELEASE_COOKIE}" -eq 64 ] || fail "failed to generate a release cookie"
 export RELEASE_COOKIE
 export ERL_FLAGS='+fnu'
 export ERL_CRASH_DUMP_SECONDS=0 ERL_CRASH_DUMP=/dev/null
-export PHX_SERVER=true GAOSENSE_LOCAL=1
 
-exec /usr/sbin/daemon -cf -S -T gaosense -u _gaosense \
-    -P /var/run/gaosense.pid -p /var/run/gaosense-child.pid \
-    /usr/local/libexec/gaosense/bin/gao_sense_web start
+exec /usr/sbin/daemon -cf -S -T "$tag" -u "$user" \
+    -P "/var/run/$tag.pid" -p "/var/run/$tag-child.pid" \
+    "/usr/local/libexec/$tag/bin/$program" start

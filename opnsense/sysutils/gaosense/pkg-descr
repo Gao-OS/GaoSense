@@ -1,4 +1,4 @@
-GaoSense runs a read-only Phoenix and Duskmoon console on loopback using
-local FreeBSD observations. Includes an architecture-specific OTP release.
-The gaosense service is disabled on installation. Configure the local
-operator password before starting it. No OPNsense API key is required.
+GaoSense packages the local Phoenix and Duskmoon console and an independent
+GaoSense.Configd service as separate OTP releases. Both services are off
+by default. The console can use direct local observation or opt in to the
+daemon's private Unix socket. No OPNsense API key is required.
