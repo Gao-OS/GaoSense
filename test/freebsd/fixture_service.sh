@@ -12,7 +12,7 @@ start_fixture() {
         [ "$tries" -lt 30 ] || exit 1
         sleep 0.1
     done
-    printf 'started\n' >> /var/run/gaosense-test-events
+    printf '%s\n' "${0##*/}" >> /var/run/gaosense-test-events
 }
 
 stop_fixture() {

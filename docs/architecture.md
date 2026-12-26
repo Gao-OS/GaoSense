@@ -9,9 +9,10 @@ OPNsense UI and console remain independent recovery paths.
 | Area | Owner |
 | --- | --- |
 | FreeBSD, interface configuration, routing, PF and NAT | OPNsense |
-| Gateway configuration, config.xml, service actions and stock configd | OPNsense |
+| Live config.xml, installed service scripts and stock configd | OPNsense |
 | Updates, backups, installed plugins and console recovery | OPNsense |
 | Native data collection, network counters and sampling policy in delegated mode | [GaoSense.Configd](../configd) |
+| Selected rc.d operations and offline XML candidates | [Local root operator](../opnsense/sysutils/gaosense#local-operator-commands) |
 | Direct and remote polling, recent observations and command admission | GaoSense web release |
 | Browser session, filters, notifications and confirmation | Phoenix LiveView with Duskmoon Phoenix |
 
@@ -72,18 +73,26 @@ and preserves the original sampling timestamp. The daemon takes the next
 sample after the effective interval, even with the web release stopped.
 Repeated reads of the same healthy sample update the countdown without
 adding points to history. When the socket is unavailable, the console
-shows the error and disables interval controls. Returning to direct reads
+shows the error and disables monitor changes and action reads. Returning to direct reads
 requires an explicit change to the [service configuration](../opnsense/sysutils/gaosense#separate-daemon).
 
-### Read-only compatibility layer
+### Action migration
 
 An operator starts [gaosense-import](../opnsense/sysutils/gaosense#native-import)
 locally. The launcher opens the installed XML, drops privileges and starts a
 one-shot Elixir process. The process reads the action files and publishes a
 private, filtered snapshot. Configd serves the latest successful import to
-the console alongside live diagnostics. A definition can only select one of
-three compiled diagnostic mappings. Generic command execution and changes
-to the original configuration remain outside GaoSense.
+the console alongside live diagnostics. The [registry](../lib/gao_sense/configd/action_registry.ex)
+matches names, source files and normalized execution properties. Each match
+selects a compiled handler. The daemon never interprets imported code or
+forwards unhandled operations to stock configd. CI compares the
+[migration report](action-migration.md) with a pinned upstream tree.
+
+The daemon can save confirmed sampling settings and private EEx previews.
+The local root service tool independently checks installed definitions
+before calling a fixed rc.d script and verifying its status. A separate
+root tool edits only offline XML candidates. Neither tool accepts requests
+from the web process. The service scripts themselves can affect live traffic.
 
 ## OTP supervision
 

@@ -1,8 +1,8 @@
 # GaoSense.Configd
 
 The `gao_sense_configd` OTP release runs as its own unprivileged service.
-It collects local measurements and owns one setting, the monitor's sampling
-interval. It runs independently of Phoenix and the stock OPNsense backend.
+It collects local measurements, owns the monitor settings and runs a fixed
+set of diagnostic actions and template previews. It runs independently of Phoenix and the stock OPNsense backend.
 See [installation and switching providers](../opnsense/sysutils/gaosense#separate-daemon)
 for the two rc.d services and their permissions.
 
@@ -10,26 +10,45 @@ for the two rc.d services and their permissions.
 
 ## Migration boundary
 
-The native provider implements selected diagnostics in Elixir. It leaves the
-OPNsense control socket, action files, config.xml and system services
-untouched. Keep the stock configd running. Existing configctl clients
-still use it. The new socket speaks a GaoSense protocol and returns
-selected fields. It does not implement the legacy wire format.
+Keep stock configd running. Existing configctl clients continue to use the
+OPNsense control socket. GaoSense uses its own socket and normalized results.
+The [migration report](../docs/action-migration.md) counts unique matched
+definitions. A match does not guarantee an installed service, available
+kernel data or legacy output compatibility.
 
-| Upstream action | Native source | GaoSense result |
-| --- | --- | --- |
-| [interface.show.interfaces](https://github.com/opnsense/core/blob/48ca8f6ecebc48f008502ae357315ab1094d610a/src/opnsense/service/conf/actions.d/actions_interface.conf) | FreeBSD netstat interface statistics | RX and TX bytes per link, excluding duplicate address rows |
-| [system.show.mbuf](https://github.com/opnsense/core/blob/48ca8f6ecebc48f008502ae357315ab1094d610a/src/opnsense/service/conf/actions.d/actions_system.conf) | FreeBSD netstat memory statistics | Current, cached and total network buffers |
+| Operation | Inputs and result |
+| --- | --- |
+| `system.overview` | Independent of import. CPU usage over 200 ms, CPU count, memory totals, FreeBSD release and uptime. The upstream `system.status` action remains with OPNsense. |
+| `system.diag.disk`, `system.show.swapinfo`, `system.show.vmstat_mem` | Mounted filesystem usage, swap devices and allocator or zone data from fixed FreeBSD probes |
+| `system.cpu.stream` | No argument or `1`. Returns one CPU sample over one second. No open stream. |
+| `system.sysctl.values` | One comma-separated subset of the 11 [permitted fields](lib/gao_sense/configd/system_info.ex) |
+| `interface.show.interfaces`, `interface.show.memory`, `system.show.mbuf` | Sampled RX/TX bytes per link and network buffer counts |
+| `interface.address`, `interface.list.ifconfig`, `interface.list.stats` | Optional kernel interface name or imported logical ID. Address defaults to configured assignments. |
+| `interface.routes.list`, `interface.list.arp`, `interface.list.ndp` | Local numeric tables. Optional `-n` for routes or `json` for neighbors. No reverse lookups. |
+| `interface.show.traffic`, `interface.show.protocol` | Current counters for enabled, mapped interfaces and numeric protocol statistics |
+| `services.list` | Independent of import. Discover installed programs from the fixed registry. Operations describe capabilities, subject to definition checks. |
+| `*.status` for six [registered names](../docs/action-migration.md#native-15) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
+| `configd.lookup`, `configd.actions` | Look up a dotted or space-separated name, or list the sanitized catalog with no argument or `json` |
+| `template.list`, `template.reload` | List supported namespaces or stage one EEx preview as described below. |
 
-The pinned `interface.show.memory` definition also maps to the mbuf probe
-through `compat.invoke`. The native metrics share one sample and return
-normalized counters rather than full libxo documents.
+The [registry](../lib/gao_sense/configd/action_registry.ex) fixes the set
+of handlers at compilation. OPNsense command strings are comparison data
+only. The [probes](lib/gao_sense/configd/probe.ex) use fixed executables,
+flags, two-second timeouts and a 2 MiB output limit. Service status uses a
+three-second timeout and a 64 KiB output limit. Service lifecycle requests
+are [local operator commands](../opnsense/sysutils/gaosense#local-operator-commands)
+and are refused by the daemon. The socket has no general command runner.
 
-The probes use fixed executables, flags and timeouts. Each netstat read
-accepts up to 2 MiB. Missing counters are unavailable in a snapshot and
-produce an error when requested individually. A failure to read firmware
-or interfaces fails the sample. No caller can supply a command, target,
-filesystem path or template to the dispatcher.
+### Template previews
+
+The [EEx templates](priv/templates) generate rc.conf.d snippets for
+`OPNsense/Dnsmasq`, `OPNsense/Monit` and `OPNsense/Netflow`. A single
+dotted alias such as `OPNsense.Monit` also works. Only the compiled
+templates and three boolean conditions from the last import are used.
+`template.reload` returns the content and atomically stages a mode-0600
+`rc.<name>.preview` under `/var/db/gaosense-configd`. Review it locally.
+The daemon never writes to `/etc`, installs a template or restarts services.
+The browser exposes only the listing.
 
 ## Native import
 
@@ -40,19 +59,19 @@ uploads, input paths, XML queries or command strings.
 
 | Layer | Support | Boundaries |
 | --- | --- | --- |
-| [Config](lib/gao_sense/configd/config.ex) | UTF-8 `opnsense` root, case-sensitive plugin nodes, ordered repeated elements, empty values, UUID attributes, CDATA and escaped text | OTP SAX parser, 8 MiB, 64 levels, 100,000 elements. Reject DTDs, external entities, namespaces and processing instructions |
+| [Config](lib/gao_sense/configd/config.ex) | UTF-8 `opnsense` root, case-sensitive plugin nodes, ordered repeated elements, empty values, UUID attributes, CDATA and escaped text | Isolated OTP SAX parser, 8 MiB input, 64 levels, 100,000 elements, 10-second deadline and 8,388,608-word heap threshold at GC. Reject DTDs, external entities, namespaces and processing instructions |
 | [Actions](lib/gao_sense/configd/actions.ex) | Legacy `conf/actions_*.conf` and `conf/actions.d/actions_*.conf`, topic suffixes, dotted sections, `[DEFAULT]`, case-insensitive options, continuations and literal percent signs | 256 files, 1 MiB per file, 8 MiB combined, 2,048 actions. Reject symlinks, conflicting paths and malformed definitions |
 | [Import](lib/gao_sense/configd/import.ex) | Validate both inputs and publish one private file with an atomic rename | 512 interface assignments and 384 KiB of projected JSON. Failure leaves the preceding snapshot in place |
 
 The full tree and command metadata stay in the one-shot reader. The exported
 fields are the import time, hostname, domain, top-level section count, interface
-IDs, devices and enabled flags, plus action names, normalized types, presence
-of a `%s` parameter and native support. Absent or ambiguous identity fields
+IDs, devices, enabled flags, three template conditions, action names,
+normalized types, presence of a `%s` parameter and the support level. Absent or ambiguous identity fields
 produce null. No generic XML accessor is exposed over the socket.
 
 Native support requires the expected source filename, name, action type,
-command, empty parameters and a restricted set of metadata keys. A changed
-definition stays in the catalog. No imported command is executed. Additional
+command, parameter pattern and execution metadata. Only messages and
+descriptions are ignored. A mismatched definition stays in the catalog. No imported command is executed. Additional
 groups, environment overrides and caching policies are not emulated.
 Global `configd.conf.d` defaults and third-party action implementations
 remain with OPNsense. The local socket permission model still applies.
@@ -72,25 +91,30 @@ uses a four-byte unsigned big-endian byte count followed by UTF-8 JSON.
 Eight acceptors handle requests of up to 4 KiB with a two-second read
 deadline. Replies are limited to 1 MiB. The listener accepts local
 connections only. Every account with socket access can request **all**
-supported actions. Restrict its group to the two service accounts.
+socket operations. Restrict its group to the two service accounts.
 
 | Request array | Success payload |
 | --- | --- |
 | `[1,"monitor.snapshot"]` | Latest sample with Unix timestamp in milliseconds and current settings |
 | `[1,"compat.snapshot"]` | Latest imported projection, independent of the live sampler |
-| `[1,"compat.invoke",name]` | Normalized metric with original sample time for an eligible dotted action name |
+| `[1,"compat.invoke",name]` or `[1,"compat.invoke",name,args]` | Normalized value and timestamp. Each action accepts a subset of up to three strings of 1–256 bytes. |
+| `[1,"system.overview"]` | Current CPU, memory, uptime and OS data |
+| `[1,"services.list"]` | Installed service names and known operations |
 | `[1,"monitor.refresh"]` | `true` when a sample is scheduled or already in progress |
 | `[1,"interface.show.interfaces"]` | `value` list with name, rx and tx, plus `sampled_at` |
 | `[1,"system.show.mbuf"]` | `value` with used, cached and total, plus `sampled_at` |
-| `[1,"settings.status"]` | revision, interval, confirmed, pending and remaining_ms |
-| `[1,"settings.stage",revision,seconds]` | One-use ticket returned to the requesting client |
+| `[1,"settings.status"]` | revision, interval, confirmed, counters, confirmed_counters, pending and remaining_ms |
+| `[1,"settings.stage",revision,change]` | Trial ticket for an interval in seconds or an object with `interval` and/or boolean `counters` |
+| `[1,"settings.history"]` | Up to 16 confirmed revisions, newest first |
+| `[1,"settings.restore",revision,target]` | Trial ticket for a retained revision |
 | `[1,"settings.confirm",ticket]` | `true` after publishing the confirmed revision |
-| `[1,"settings.cancel",ticket]` | `true` after restoring the confirmed interval |
+| `[1,"settings.cancel",ticket]` | `true` after restoring the confirmed settings |
 
 The optional `compat` field of `monitor.snapshot` contains the same projection,
 null before import or `"invalid"` when unreadable. Import problems leave
 other diagnostics available. Compatibility requests distinguish
-`not_imported`, `invalid_import`, `catalog_only` and `unknown_action`.
+`not_imported`, `invalid_import`, `catalog_only`, `local_only`,
+`invalid_parameters` and `unknown_action`.
 
 The reply envelope is `[1,"ok",payload]` or `[1,"error",code]`. Unknown
 actions and malformed arguments return `invalid_request`. A broken
@@ -99,12 +123,18 @@ again. The client never replays a write automatically.
 
 ## Trial and recovery
 
-The default is 30 seconds at revision zero. One writer checks the revision
+Defaults are 30 seconds with network counters enabled at revision zero. One writer checks the revision
 and admits one trial at a time. Allowed intervals are 5, 10, 15, 30 and
 60 seconds. A trial applies immediately and expires after 60 seconds on
 the daemon's monotonic clock. The initiating LiveView keeps the ticket
 server-side. Losing the tab or the entire web service leaves the timer
 running. Other viewers see the countdown without the ticket.
+
+Disabling counter collection masks stored interface byte and mbuf counts
+immediately. The next sample skips those probes. Restoring history stages
+the older values under the same deadline. Confirmation creates a new
+revision. Upgrading from version 0.3 preserves its saved interval and
+enables counters. The next confirmation writes the new history format.
 
 Only a confirmation increments the revision. The writer syncs a private
 temporary file, checks the prior revision and deadline, then atomically
@@ -136,5 +166,5 @@ MIX_ENV=prod mix release
 
 Tests use temporary private directories and injected probes. The
 [FreeBSD package test](../test/freebsd/appliance.sh) uses real kernel
-counters, pinned core files and a fixture product version. It runs only in a disposable
+counters, pinned core files, disposable rc.d fixtures and a fixture product version. It runs only in a disposable
 FreeBSD guest. A full OPNsense boot and upgrade test is still pending.

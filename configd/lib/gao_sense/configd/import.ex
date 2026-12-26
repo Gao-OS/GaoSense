@@ -4,7 +4,7 @@ defmodule GaoSense.Configd.Import do
   stdin before dropping privileges. Only the projection is persisted.
   """
 
-  alias GaoSense.Configd.{Actions, Catalog, Config}
+  alias GaoSense.Configd.{ActionRegistry, Actions, Catalog, Config}
   import Bitwise, only: [band: 2]
 
   @directory "/usr/local/opnsense/service/conf"
@@ -25,10 +25,15 @@ defmodule GaoSense.Configd.Import do
 
     case result do
       {:ok, summary} ->
-        native = Enum.count(summary.actions, & &1.native)
+        counts = Enum.frequencies_by(summary.actions, &ActionRegistry.support/1)
+
+        breakdown =
+          Enum.map_join([:native, :partial, :local, :catalog], ", ", fn mode ->
+            "#{Map.get(counts, mode, 0)} #{mode}"
+          end)
 
         IO.puts(
-          "Imported #{summary.config.sections} sections and #{length(summary.actions)} actions (#{native} native)"
+          "Imported #{summary.config.sections} sections and #{length(summary.actions)} actions (#{breakdown})"
         )
 
       {:error, reason} ->

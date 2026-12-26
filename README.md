@@ -11,7 +11,7 @@ and recovery.
 | Mode | Where it runs | What it does |
 | --- | --- | --- |
 | [Native plugin](opnsense/sysutils/gaosense) | On the gateway, as a dedicated user | Reads firmware version, interfaces, addresses and observable daemon processes without PHP, stock configd or API keys |
-| [Native plugin with Configd](opnsense/sysutils/gaosense#separate-daemon) | Two separate service accounts on the gateway | Adds interface byte totals, mbuf counts and trial changes to the sampler's interval |
+| [Native plugin with Configd](opnsense/sysutils/gaosense#separate-daemon) | Two separate service accounts on the gateway | Adds system and network diagnostics, service discovery, action execution and reversible monitor settings |
 | [Remote console](docs/console.md) | On a management host | Uses the HTTPS API for firmware and service status, with optional NTP restart |
 | Demo | On a development machine | Exercises the UI using sample data only |
 
@@ -48,17 +48,29 @@ never contacts a gateway. No database, CDN or JavaScript build step is needed.
   and a fresh service check. The [ACL plugin](opnsense/sysutils/gaosense-acl)
   defines three separately assignable API privileges for remote use.
 
-With the separate daemon enabled, the [Monitor panel](docs/images/monitor.png)
-shows network counters and lets an operator try a sampling interval for 60
-seconds. [Mobile view](docs/images/monitor-mobile.png). Both previews use
-sample data.
+With the separate daemon enabled, the **Monitor** tab shows the
+[system overview](docs/images/overview.png) and network counters. Try a
+change for 60 seconds or [restore a saved revision](docs/images/history.png).
+All screenshots use sample data.
 
 ## OPNsense compatibility
 
-Version 0.3.0 adds a [read-only local import](opnsense/sysutils/gaosense#native-import).
-The Monitor tab displays interface assignments and a searchable action catalog.
-The pinned core fixture has 366 actions. Three map to native diagnostics.
-The rest stay with stock configd. See [supported formats and limits](configd#native-import).
+Version 0.4.0 adds native execution to the [local import](opnsense/sysutils/gaosense#native-import).
+Search and filter the imported actions, then read supported results in the console.
+Rerun the import after upgrading to classify existing definitions.
+
+| [Pinned baseline](docs/action-migration.md) | Count | Scope |
+| --- | ---: | --- |
+| Native | 15 | Normalized diagnostics, service status and lookup |
+| Partial | 11 | Restricted arguments, single samples, catalog projection and EEx previews |
+| Local CLI | 19 | Operator-controlled service lifecycle changes |
+| Catalog only | 321 | Browse definitions without execution |
+
+CI checks all 366 definitions and the [migration report](docs/action-migration.md).
+The [local operator tools](opnsense/sysutils/gaosense#local-operator-commands)
+can manage selected services or prepare offline hostname and domain changes.
+Live `config.xml`, template installation and the stock control socket stay
+under OPNsense ownership. See [execution limits](configd#migration-boundary).
 
 ![Imported OPNsense sample and native actions](docs/images/native.png)
 

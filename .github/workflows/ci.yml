@@ -59,6 +59,8 @@ jobs:
             /src/opnsense/service/conf/actions.d/
       - name: Compare every action property with the upstream INI reader
         run: python3 ../test/compare_actions.py
+      - name: Verify and summarize the pinned action migration report
+        run: MIX_ENV=test mix run --no-start --no-compile ../test/action_report.exs
       - run: MIX_ENV=prod mix release
 
   console:

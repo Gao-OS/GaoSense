@@ -1,0 +1,87 @@
+# Run from configd/ with mix run --no-start ../test/action_report.exs
+alias GaoSense.Configd.{ActionRegistry, Actions, Import}
+
+{options, args} = OptionParser.parse!(System.argv(), strict: [write: :boolean])
+
+directory =
+  case args do
+    [] -> Path.expand("../opnsense-fixtures/src/opnsense/service/conf", __DIR__)
+    [path] -> path
+  end
+
+{:ok, definitions} = Import.inventory(directory)
+rows = Actions.summary(definitions)
+366 = length(rows)
+true = Enum.all?(rows, &ActionRegistry.valid?/1)
+
+matched = for row <- rows, ActionRegistry.support(row) != :catalog, do: row.name
+
+unless matched == ActionRegistry.names() do
+  raise "Pinned definitions no longer match the compiled registry: #{inspect(ActionRegistry.names() -- matched)}"
+end
+
+modes = [native: "Native", partial: "Partial", local: "Local CLI", catalog: "Catalog only"]
+topic = fn row -> hd(String.split(row.name, ".", parts: 2)) end
+
+table_row = fn name, list ->
+  counts = Enum.frequencies_by(list, &ActionRegistry.support/1)
+  values = for {mode, _} <- modes, do: Map.get(counts, mode, 0)
+  "| #{name} | #{Enum.join(values, " | ")} | #{length(list)} |"
+end
+
+totals = table_row.("**Total**", rows)
+topics = Enum.sort(Enum.group_by(rows, topic))
+table = Enum.map_join(topics, "\n", fn {name, list} -> table_row.(name, list) end)
+
+summary = """
+# OPNsense action migration
+
+[Core baseline](https://github.com/opnsense/core/tree/48ca8f6ecebc48f008502ae357315ab1094d610a/src/opnsense/service/conf/actions.d) · 366 distinct actions · 31 definition files
+
+| Topic | Native | Partial | Local CLI | Catalog only | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+#{totals}
+#{table}
+
+- **Native** returns a normalized GaoSense result. Legacy wire and output formats may differ.
+- **Partial** supports a subset of the arguments, output or effects. Template reload stages a preview.
+- **Local CLI** requires a root operator, matching definitions and an installed rc.d program.
+- **Catalog only** can be inspected. GaoSense will refuse execution.
+
+Each name appears once. Separate GaoSense operations such as system overview, service discovery,
+configuration trials and offline XML edits contribute zero to these totals.
+"""
+
+sections =
+  Enum.map_join(modes, "\n", fn {mode, title} ->
+    list = Enum.filter(rows, &(ActionRegistry.support(&1) == mode))
+
+    lines =
+      for {name, group} <- Enum.sort(Enum.group_by(list, topic)) do
+        "- **#{name}** " <> Enum.map_join(group, ", ", &("`" <> &1.name <> "`"))
+      end
+
+    "## #{title} (#{length(list)})\n\n#{Enum.join(lines, "\n")}\n"
+  end)
+
+report = """
+#{summary}
+See the [execution contract](../configd#migration-boundary) and [operator guide](../opnsense/sysutils/gaosense#local-operator-commands).
+Regenerate from `configd/` with `mix run --no-start ../test/action_report.exs --write /path/to/core/src/opnsense/service/conf`.
+CI verifies this report against the pinned checkout.
+
+#{sections}\
+"""
+
+path = Path.expand("../docs/action-migration.md", __DIR__)
+
+if options[:write] do
+  File.write!(path, report)
+else
+  unless File.read!(path) == report do
+    raise "Stale action migration report. Regenerate with --write and review the diff."
+  end
+end
+
+if output = System.get_env("GITHUB_STEP_SUMMARY"), do: File.write!(output, summary, [:append])
+IO.puts(totals)

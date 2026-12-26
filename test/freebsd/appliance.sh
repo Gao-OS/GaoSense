@@ -208,7 +208,18 @@ configd_eval _gaosense "$(cat "$root/test/freebsd/actions.exs")"
 test "$(stat -f '%u:%g:%Lp' "$state/rc.dnsmasq.preview")" = "$cfg_uid:$gid:600"
 "$operator" monit stop
 test ! -e /var/run/gaosense-test-service.pid
-echo "Verified root operator lifecycle on disposable rc.d service"
+# Exercise all other approved verbs using the expected rc.d file for
+# each service. Never run production service scripts in this guest.
+for pair in ids:suricata netflow:netflow netflow.collect:flowd hostwatch:hostwatch kea:kea; do
+  "$operator" "${pair%:*}" start
+  "$operator" "${pair%:*}" restart
+  "$operator" "${pair%:*}" stop
+  test ! -e /var/run/gaosense-test-service.pid
+done
+for program in monit suricata netflow flowd hostwatch kea; do
+  printf '%s\n' "$program" "$program"
+done | cmp - /var/run/gaosense-test-events
+echo "Verified 19 local lifecycle actions on six disposable rc.d fixtures"
 digest=$(sha256 -q "$snapshot")
 printf '%s\n' '<opnsense><bad>' > /conf/config.xml
 if "$importer"; then exit 1; fi

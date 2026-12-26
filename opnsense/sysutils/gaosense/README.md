@@ -1,18 +1,19 @@
 # os-gaosense
 
-Version 0.3.0 ships two independently supervised Elixir releases for an
+Version 0.4.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. Both services are disabled on first install.
 
 | rc.d service | Runs as | Role |
 | --- | --- | --- |
 | `gaosense` | `_gaosense` | Phoenix and Duskmoon on IPv4 loopback, port 4080 |
-| `gaosense_configd` | `_gsconfigd` | Local measurements and staged changes to the monitor's poll interval |
+| `gaosense_configd` | `_gsconfigd` | Diagnostics, EEx previews and versioned monitor settings |
 
 The console reads the host directly by default. Opting into
 `GaoSense.Configd` moves observation and interval management into a separate
 BEAM process. Neither path needs an API key, ACL plugin, PHP call or stock
 configd action. Keep the original OPNsense configd, UI and console available.
-The plugin leaves PF, routing, `config.xml` and system services alone.
+The two daemons leave PF, routing and live `config.xml` untouched.
+Only a local root operator can request a service change through the plugin.
 
 Local mode reads the product version and network interface flags. Process
 visibility depends on the host policy. With OPNsense's usual restrictions
@@ -135,6 +136,62 @@ the import after configuration changes, plugin changes or upgrades. The
 snapshot is manual. An import error keeps the previous successful result.
 Remove the snapshot to withdraw it without changing the source. It survives
 package removal along with the monitor settings.
+
+Reimport after upgrading from 0.3 to enable new matches and EEx inputs.
+The Monitor tab shows [support levels](../../../docs/action-migration.md).
+Read buttons use fixed arguments and display a preview of up to 8 KiB.
+Trials cover both the sampling interval and network counter collection.
+Confirm within 60 seconds to save the new revision. Restore begins another
+trial. The daemon retains up to 16 confirmed revisions.
+
+### Local operator commands
+
+Both commands below run as root from `/usr/local/sbin`. Each uses a separate
+non-distributed VM and its own lock. Neither is reachable over the control
+socket. Use a disposable lab appliance with console access. Changing DHCP
+or inspection services may affect connectivity.
+
+**Service lifecycle** · `gaosense-service NAME OPERATION` checks the original
+installed definitions independently of the imported snapshot. The rc.d
+program must be a regular root-owned executable without group or world
+write permission. No operator-supplied flags or program paths are accepted.
+
+| Name | rc.d program | Operations |
+| --- | --- | --- |
+| `monit` | `monit` | start, stop, restart, reload |
+| `ids` | `suricata` | start, stop, restart |
+| `netflow` | `netflow` | start, stop, restart |
+| `netflow.collect` | `flowd` | start, stop, restart |
+| `hostwatch` | `hostwatch` | start, stop, restart |
+| `kea` | `kea` | start, stop, restart |
+
+The tool checks the script's exit status and then runs its status verb.
+This only checks the resulting running state. If the outcome is unconfirmed,
+inspect the service before retrying. The tool never retries automatically.
+
+**Offline XML candidates** · `gaosense-config` reads the same protected
+`/conf/config.xml` source as the importer. Both identity fields must be
+present as single plain values. Changes are checked by reparsing the complete
+candidate. Other bytes are preserved. No operation installs the result.
+
+| Arguments | Effect |
+| --- | --- |
+| `history` | Show revision, retained values and pending trial. Revision 0 is the original. |
+| `stage REV HOST DOMAIN` | Check the current revision and DNS labels, then return a trial ID. |
+| `confirm ID` or `cancel ID` | Commit the trial to local history or discard it. |
+| `restore REV TARGET` | Stage an earlier retained revision as a new trial. |
+| `export REV` | Write a confirmed positive revision once as `candidate-REV.xml`. |
+
+Trials expire after 60 seconds of wall time and are discarded on the next
+access. A trial never affects the appliance. History stores up to 16
+identity pairs bound to a fingerprint of the original XML. A changed source
+returns `base_changed`. After reviewing that change, securely archive the
+workspace with both tools idle before starting a fresh history.
+
+The workspace `/var/db/gaosense-candidates` is root-only (0700).
+**Each 0600 export contains the entire original configuration including
+credentials.** Protect exports like gateway backups and retire them
+separately. They survive package removal. Never upload them to CI.
 
 ### Boot and shutdown
 
