@@ -177,7 +177,7 @@ configd_eval _gsconfigd '
 '
 if "$importer" /tmp/untrusted; then exit 1; fi
 "$importer"
-sh test/freebsd/pf_preview.sh --ephemeral-ci
+if [ "${2:-}" != --parallel-pf ]; then sh test/freebsd/pf_preview.sh --ephemeral-ci; fi
 test "$(stat -f '%u:%g:%Lp' "$snapshot")" = "$cfg_uid:$gid:600"
 cmp "$fixture/etc/config.xml.sample" /conf/config.xml
 candidate=/usr/local/sbin/gaosense-config

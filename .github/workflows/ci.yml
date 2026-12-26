@@ -190,7 +190,7 @@ jobs:
         with:
           release: "15.1"
           copyback: true
-          run: sh test/freebsd/appliance.sh --ephemeral-ci
+          run: sh test/freebsd/appliance.sh --ephemeral-ci ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '--parallel-pf' || '' }}
       - name: Keep the verified lab package and checksum for seven days
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -224,3 +224,46 @@ jobs:
           if test -e /dev/kvm; then sudo setfacl -m u:$(id -un):rw /dev/kvm; fi
       - name: Check native package and configuration across reboot
         run: bash test/opnsense/run.sh --ephemeral-ci
+
+  firewall:
+    name: Managed PF traffic and recovery on FreeBSD 15.1
+    needs: appliance
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: os-gaosense-freebsd-15.1-amd64
+          path: dist
+      - name: Fetch pinned OPNsense source fixtures for the compatibility test
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: opnsense/core
+          ref: 48ca8f6ecebc48f008502ae357315ab1094d610a
+          persist-credentials: false
+          path: opnsense-fixtures
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /src/etc/config.xml.sample
+            /src/opnsense/service/conf/actions.d/
+      - name: Verify the same package with three isolated VNETs
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1
+        with:
+          release: "15.1"
+          copyback: false
+          run: |
+            set -eu
+            [ ! -e /conf ] && [ ! -e /usr/local/opnsense ] || exit 64
+            export ASSUME_ALWAYS_YES=yes
+            (cd dist && test "$(sha256 -q os-gaosense-*.pkg)" = "$(cut -d ' ' -f1 SHA256)")
+            pkg add dist/os-gaosense-*.pkg
+            install -d -m 0700 /conf
+            install -m 0640 opnsense-fixtures/src/etc/config.xml.sample /conf/config.xml
+            dir=/usr/local/opnsense/service/conf/actions.d
+            mkdir -p "$dir"
+            install -m 0644 opnsense-fixtures/src/opnsense/service/conf/actions.d/actions_*.conf "$dir/"
+            sh test/freebsd/pf_preview.sh --ephemeral-ci

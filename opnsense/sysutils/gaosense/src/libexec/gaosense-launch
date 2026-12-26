@@ -95,12 +95,32 @@ if [ "$1" = import ]; then
     # Never grant a service account permanent access to /conf.
     xml=/conf/config.xml
     [ -f "$xml" ] && [ ! -L "$xml" ] || fail "expected regular config.xml"
-    case "$(/usr/bin/stat -f '%u:%Lp' "$xml")" in
-        0:600|0:640|0:400|0:440) ;;
-        *) fail "expected private root-owned config.xml" ;;
+    stock=no
+    case "$(/usr/bin/stat -f '%u:%g:%Lp:%l' "$xml")" in
+        0:0:600:1|0:0:640:1|0:0:400:1|0:0:440:1)
+            [ ! -L /conf ] && [ "$(/usr/bin/stat -f '%u' /conf)" = 0 ] || fail "unsafe /conf"
+            ;;
+        789:0:640:1|789:0:600:1)
+            [ ! -L /conf ] && [ "$(/usr/bin/stat -f '%u:%g' /conf)" = 789:0 ] &&
+                [ "$(/usr/bin/id -u wwwonly)" = 789 ] &&
+                [ "$(/usr/local/sbin/opnsense-version -R 'CORE_USER=CORE_UID')" = wwwonly=789 ] ||
+                fail "unexpected OPNsense configuration identity"
+            stock=yes
+            ;;
+        *) fail "expected private appliance config.xml" ;;
     esac
     GAOSENSE_IMPORT_BYTES=$(/usr/bin/stat -f '%z' "$xml")
     export GAOSENSE_IMPORT_BYTES
+    if [ "$stock" = yes ]; then
+        # Open the XML as its stock owner, never as root in a directory
+        # writable by the GUI. The importer receives a bounded pipe only.
+        /bin/timeout -k 1 15 /usr/sbin/chroot -u wwwonly -g wwwonly -G wwwonly / \
+            /bin/cat "$xml" |
+            /bin/timeout -k 3 45 /usr/sbin/chroot -u "$user" -g _gaosense -G _gaosense / \
+            /usr/local/libexec/gaosense-configd/bin/gao_sense_configd eval \
+            'GaoSense.Configd.Import.run()'
+        exit $?
+    fi
     # Set both primary and supplementary groups without invoking an
     # interactive login shell. The root directory stays unchanged.
     exec /bin/timeout -k 3 45 /usr/sbin/chroot -u "$user" -g _gaosense -G _gaosense / \

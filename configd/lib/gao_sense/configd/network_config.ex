@@ -9,7 +9,31 @@ defmodule GaoSense.Configd.NetworkConfig do
 
   @path "/conf/config.xml"
   @history 16
-  def source, do: %{path: @path, uid: 0, lock: &lock/2}
+  # OPNsense 26.7 rc.subr.d/php assigns both files to wwwonly:wheel.
+  # Require the pinned identity and installed product metadata together.
+  def source do
+    defaults = %{path: @path, uid: 0, lock: &lock/2}
+
+    with {:ok, %{type: :directory, uid: 789, gid: 0}} <- File.lstat("/conf"),
+         {:ok, meta} <- File.read("/usr/local/opnsense/version/core"),
+         %{"CORE_USER" => "wwwonly", "CORE_UID" => "789"} <- JSON.decode!(meta),
+         {"789\n", 0} <- System.cmd("/usr/bin/id", ["-u", "wwwonly"]) do
+      Map.merge(defaults, %{
+        uid: 789,
+        gid: 0,
+        backup: "/var/db/gaosense-backups",
+        stage: "/.gaosense-stage"
+      })
+    else
+      _ -> defaults
+    end
+  rescue
+    _ -> %{path: @path, uid: 0, lock: &lock/2}
+  end
+
+  def read_only do
+    with {:ok, bytes, _} <- read(source(), [0o400, 0o440, 0o600, 0o640]), do: {:ok, bytes}
+  end
 
   def prepare(source, op) do
     with {:ok, xml, _} <- read(source),
@@ -31,23 +55,39 @@ defmodule GaoSense.Configd.NetworkConfig do
       with true <- valid.() and digest(xml) == trial["before"],
            {:ok, next} <- NetworkXML.edit(xml, trial["network"]),
            true <- valid.() and digest(next) == trial["after"],
+           {:ok, destination} <- staging(source, stat),
            :ok <- backup(source, xml),
            :ok <- sync_dir(Path.dirname(source.path)) do
-        temporary(source.path, next, stat.gid, band(stat.mode, 0o777), fn tmp ->
-          with {:ok, ^xml, ^stat} <- read(source),
-               true <- valid.() and held.(),
-               :ok <- prepare_commit.() do
-            cond do
-              read(source) != {:ok, xml, stat} -> :unpublished
-              not held.() or not valid.() -> :unpublished
-              File.rename(tmp, source.path) != :ok -> :unpublished
-              sync_dir(Path.dirname(source.path)) == :ok -> :published
-              true -> :uncertain
+        temporary(
+          destination,
+          next,
+          {source[:stage] && stat.uid, stat.gid},
+          band(stat.mode, 0o777),
+          fn tmp ->
+            with {:ok, ^xml, ^stat} <- read(source),
+                 true <- valid.() and held.(),
+                 :ok <- prepare_commit.() do
+              cond do
+                read(source) != {:ok, xml, stat} ->
+                  :unpublished
+
+                not held.() or not valid.() ->
+                  :unpublished
+
+                File.rename(tmp, source.path) != :ok ->
+                  :unpublished
+
+                sync_dir(Path.dirname(source.path)) == :ok and sync_dir(Path.dirname(tmp)) == :ok ->
+                  :published
+
+                true ->
+                  :uncertain
+              end
+            else
+              _ -> {:error, :config_changed}
             end
-          else
-            _ -> {:error, :config_changed}
           end
-        end)
+        )
       else
         _ -> {:error, :config_changed}
       end
@@ -69,13 +109,37 @@ defmodule GaoSense.Configd.NetworkConfig do
 
   defp digest(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
 
-  defp read(%{path: path, uid: uid}) do
-    with {:ok, %{type: :directory, uid: ^uid, mode: parent}} <- File.lstat(Path.dirname(path)),
+  # The wwwonly-owned directory is never used to stage a root write.
+  # The private directory must share the target filesystem for rename.
+  defp staging(%{stage: dir}, stat) do
+    with :ok <- private_dir(dir, 0),
+         {:ok, parent} <- File.lstat(dir),
+         true <- parent.major_device == stat.major_device do
+      {:ok, Path.join(dir, "config.xml")}
+    else
+      _ -> {:error, :storage}
+    end
+  end
+
+  defp staging(source, _), do: {:ok, source.path}
+
+  defp read(%{path: path, uid: uid} = source, modes \\ [0o600, 0o640]) do
+    with {:ok, %{type: :directory, uid: ^uid, mode: parent} = dir} <-
+           File.lstat(Path.dirname(path)),
+         true <- is_nil(source[:gid]) or dir.gid == source.gid,
          0 <- band(parent, 0o022),
          {:ok, %{type: :regular, links: 1, uid: ^uid, mode: mode, size: size} = stat} <-
            File.lstat(path),
-         true <- band(mode, 0o7777) in [0o600, 0o640] and size in 1..Config.max_bytes(),
-         {:ok, {:ok, xml}} <- File.open(path, [:read, :raw, :binary], &:file.read(&1, size + 1)),
+         true <- is_nil(source[:gid]) or stat.gid == source.gid,
+         true <- band(mode, 0o7777) in modes and size in 1..Config.max_bytes(),
+         {:ok, {:ok, xml}} <-
+           File.open(path, [:read, :raw, :binary], fn fd ->
+             with {:ok, info} <- :file.read_file_info(fd),
+                  actual = File.Stat.from_record(info),
+                  keys = [:type, :major_device, :inode, :links, :uid, :gid, :mode, :size],
+                  true <- Map.take(actual, keys) == Map.take(stat, keys),
+                  do: :file.read(fd, size + 1)
+           end),
          true <- byte_size(xml) == size,
          {:ok, ^stat} <- metadata(path, stat) do
       {:ok, xml, %{stat | atime: nil}}
@@ -139,8 +203,9 @@ defmodule GaoSense.Configd.NetworkConfig do
     ArgumentError -> false
   end
 
-  defp backup(%{path: path, uid: uid}, xml) do
-    dir = Path.join(Path.dirname(path), ".gaosense")
+  defp backup(%{path: path} = source, xml) do
+    dir = source[:backup] || Path.join(Path.dirname(path), ".gaosense")
+    uid = if source[:backup], do: 0, else: source.uid
 
     with :ok <- private_dir(dir, uid),
          {:ok, names} <- File.ls(dir) do
@@ -187,7 +252,14 @@ defmodule GaoSense.Configd.NetworkConfig do
     end
   end
 
-  defp temporary(path, data, gid, mode, finish) do
+  defp assign(_, nil), do: :ok
+  defp assign(path, {nil, gid}), do: File.chgrp(path, gid)
+
+  defp assign(path, {uid, gid}) do
+    with :ok <- File.chgrp(path, gid), do: File.chown(path, uid)
+  end
+
+  defp temporary(path, data, ownership, mode, finish) do
     tmp = path <> "." <> Base.url_encode64(:crypto.strong_rand_bytes(16))
 
     try do
@@ -195,7 +267,7 @@ defmodule GaoSense.Configd.NetworkConfig do
              File.open(tmp, [:raw, :binary, :write, :exclusive], fn fd ->
                with :ok <- File.chmod(tmp, 0o600),
                     :ok <- :file.write(fd, data),
-                    :ok <- if(gid, do: File.chgrp(tmp, gid), else: :ok),
+                    :ok <- assign(tmp, ownership),
                     :ok <- File.chmod(tmp, mode),
                     do: :file.sync(fd)
              end) do

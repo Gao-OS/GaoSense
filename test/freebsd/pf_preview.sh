@@ -89,6 +89,10 @@ connect_from 192.0.2.2
 cmp /conf/config.xml opnsense-fixtures/src/etc/config.xml.sample
 echo "Verified offline PF preview and isolated LAN policy on the pinned OPNsense sample"
 
+# Remove the first test's extra local address and host route before adding
+# a distinct transit network on a second physical link.
+jexec "$gw" route delete -host 192.0.2.2
+jexec "$lan" ifconfig peer0 inet 192.0.2.2 -alias
 # Three disconnected VNETs. The upstream peer has no route back to LAN.
 wan="gs_upstream_$$"
 jail -c name="$wan" path=/ persist vnet
@@ -105,6 +109,13 @@ jexec "$lan" route add default 192.168.1.1
 jexec "$gw" sysctl net.inet.ip.forwarding=1
 jexec "$wan" nc -4 -d -k -l 8080 >/dev/null &
 jexec "$lan" nc -4 -d -k -l 8443 >/dev/null &
+sleep 1
+# Verify the inside listener, both links and both return paths before
+# testing translations. The external peer must then lose its LAN route.
+jexec "$wan" route add -net 192.168.1.0/24 192.0.2.1
+jexec "$wan" nc -4 -n -z -w 3 192.168.1.2 8443
+jexec "$wan" route delete -net 192.168.1.0/24
+if jexec "$wan" route -n get 192.168.1.2 >/dev/null 2>&1; then exit 1; fi
 guard=/usr/local/sbin/gaosense-gateway
 rc=/usr/local/etc/rc.d/gaosense_gateway
 run=/var/run/gaosense-gateway
@@ -116,8 +127,11 @@ diagnose() {
     pf -P -sr
     pf -P -sn
     pf -P -a gaosense -o none -nvf "$preview"
-    pf -P -a gaosense -sr
-    pf -P -a gaosense -sn
+    pf -P -a gaosense -vvsr
+    pf -P -a gaosense -vvsn
+    pf -P -ss
+    jexec "$lan" netstat -rn -f inet
+    jexec "$gw" netstat -rn -f inet
     control status
     exit 1
 }
@@ -127,7 +141,7 @@ trial() {
     test "${#ticket}" -eq 48
 }
 outbound() { jexec "$lan" nc -4 -n -z -w 2 -s 192.168.1.2 192.0.2.9 8080; }
-forwarded() { jexec "$wan" nc -4 -n -z -w 2 192.0.2.1 9443; }
+forwarded() { jexec "$wan" nc -4 -n -z -v -w 3 -s 192.0.2.9 192.0.2.1 9443; }
 active() {
     if connect_from 192.168.1.2; then diagnose; fi
     outbound || diagnose
@@ -154,10 +168,11 @@ if control firewall 0 "$sha"; then exit 1; fi
 # Drop transit by default. Only the owned anchor provides the explicit
 # passes and translation. Management remains open in the parent policy.
 pf -f - <<'RULES'
+set state-policy floating
 nat-anchor "gaosense"
 rdr-anchor "gaosense"
 block drop in all
-pass out all no state
+pass out all
 pass in on mismatch0 inet proto tcp to 192.168.1.1 port 443 no state
 anchor "gaosense"
 RULES

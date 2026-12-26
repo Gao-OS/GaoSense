@@ -1,9 +1,8 @@
 defmodule GaoSense.Configd.PFPreviewCLI do
   @moduledoc "Root-only offline preview. The installed checker never loads rules."
-  alias GaoSense.Configd.{Config, Limited, PFPlan}
+  alias GaoSense.Configd.{NetworkConfig, Limited, PFPlan}
   import Bitwise, only: [band: 2]
 
-  @source "/conf/config.xml"
   @directory "/var/db/gaosense-pf"
 
   def run do
@@ -96,17 +95,7 @@ defmodule GaoSense.Configd.PFPreviewCLI do
     end
   end
 
-  defp read_source do
-    with {:ok, %{type: :regular, uid: 0, mode: mode, size: size}} <- File.lstat(@source),
-         true <-
-           band(mode, 0o7777) in [0o400, 0o440, 0o600, 0o640] and size in 1..Config.max_bytes(),
-         {:ok, data} when is_binary(data) and byte_size(data) == size <-
-           File.open(@source, [:read, :binary], &IO.binread(&1, size + 1)) do
-      {:ok, data}
-    else
-      _ -> {:error, :invalid_config}
-    end
-  end
+  defp read_source, do: NetworkConfig.read_only()
 
   defp ensure_directory do
     with result when result in [:ok, {:error, :eexist}] <- File.mkdir(@directory),
