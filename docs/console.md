@@ -1,4 +1,6 @@
-# Connect one OPNsense gateway
+# Remote management over HTTPS
+
+For local operation without API credentials, use the [native plugin](../opnsense/sysutils/gaosense).
 
 Use a disposable OPNsense 26.7 lab appliance, a trusted management host and
 an independent console path. The web endpoint binds to IPv4 loopback. The
@@ -24,6 +26,7 @@ credentials out of source, command arguments, browser settings and shell history
 | `OPNSENSE_CA_FILE` | Optional PEM file for the issuing CA. Otherwise use the OS trust store |
 | `GAOSENSE_CONSOLE_PASSWORD` | Separate password of at least 16 bytes for the local `operator` login |
 | `GAOSENSE_PORT` | Optional console port, default 4080 |
+| `GAOSENSE_LOCAL` | Leave unset for API mode. The native plugin sets this to 1 |
 | `GAOSENSE_DEMO` | Leave unset. Setting to 1 selects unauthenticated, fixture-only mode |
 
 The appliance must present a certificate trusted by the selected CA, with a

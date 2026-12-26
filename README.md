@@ -2,15 +2,21 @@
 
 [![Gateway checks](https://github.com/Gao-OS/GaoSense/actions/workflows/ci.yml/badge.svg)](https://github.com/Gao-OS/GaoSense/actions/workflows/ci.yml)
 
-**An Elixir/OTP management plane for OPNsense.** OPNsense owns the gateway,
-including FreeBSD, PF, network configuration, service lifecycle, updates and
-recovery. GaoSense runs on a management host, talks to the OPNsense HTTPS API
-and serves a Phoenix LiveView console built with Duskmoon Phoenix.
+**A Phoenix LiveView and Duskmoon console for OPNsense.** GaoSense uses
+Elixir/OTP to monitor a gateway. The native plugin reads the local system
+directly. OPNsense keeps control of boot, network configuration, PF, NAT,
+updates and recovery.
 
-The initial target is OPNsense 26.7. Gateway monitoring is read-only by default.
-A separate opt-in action can request one NTP service restart. The integration
-has been exercised with local HTTPS fixtures. Testing on a real OPNsense
-appliance is still pending.
+| Mode | Where it runs | What it does |
+| --- | --- | --- |
+| [Native plugin](opnsense/sysutils/gaosense) | On the gateway, as a dedicated user | Reads firmware version, interfaces, addresses and observable daemon processes without PHP, configd or API keys |
+| [Remote console](docs/console.md) | On a management host | Uses the HTTPS API for firmware and service status, with optional NTP restart |
+| Demo | On a development machine | Exercises the UI using sample data only |
+
+The target is OPNsense 26.7. **Experimental, pending validation on an
+OPNsense appliance.** The native plugin starts disabled. Both live modes
+require authentication and listen on loopback. Keep the stock GUI and
+recovery console available.
 
 ## Run a demo
 
@@ -25,17 +31,20 @@ GAOSENSE_DEMO=1 mix phx.server
 Open [127.0.0.1:4080](http://127.0.0.1:4080/). The demo uses sample data and
 never contacts a gateway. No database, CDN or JavaScript build step is needed.
 
-![GaoSense services console with sample data](docs/images/console.png)
+![GaoSense network interfaces with sample data](docs/images/interfaces.png)
 
-[Mobile view](docs/images/console-mobile.png) · [Connect an appliance](docs/console.md) · [Architecture](docs/architecture.md)
+[Mobile view](docs/images/interfaces-mobile.png) · [Services](docs/images/console.png) · [Architecture](docs/architecture.md)
 
 ## What works
 
-- BEAM polls firmware and service state once per gateway, shared by all viewers.
-- The console supports refresh, service search, status filters and the last 12 poll results.
-- Failed checks keep the last complete snapshot visible with a stale warning.
-- NTP control requires explicit setup, separate credentials, confirmation and a fresh service check.
-- The optional [os-gaosense-acl plugin](opnsense/sysutils/gaosense-acl) defines three separately assignable API privileges.
+- One supervised poller shares snapshots across all viewers. Refreshes coalesce.
+- Search by interface name or IP address, filter by state and inspect the last 12 polls.
+- Failed checks preserve the last complete snapshot with a stale warning.
+- The native view distinguishes administrative state from physical link health.
+  Hidden processes show as unknown when the OS restricts visibility.
+- Remote NTP control requires explicit setup, separate credentials, confirmation
+  and a fresh service check. The [ACL plugin](opnsense/sysutils/gaosense-acl)
+  defines three separately assignable API privileges for remote use.
 
 ## Development
 

@@ -10,11 +10,12 @@ install:
 	@test -x "${GAOSENSE_RELEASE}/bin/gao_sense_web"
 	@test -x "${GAOSENSE_RELEASE}"/erts-*/bin/beam.smp
 	@test -s "${GAOSENSE_RELEASE}/releases/start_erl.data"
+	@test ! -L "${GAOSENSE_RELEASE}/releases"
 	@mkdir -p "${STAGE}"
 	@cp -R "${GAOSENSE_RELEASE}/." "${STAGE}/"
 	@rm -f "${STAGE}/releases/COOKIE"
 	@rm -rf "${STAGE}/tmp"
-	@chmod -R go-w "${STAGE}"
+	@chmod -R a+rX,go-w "${STAGE}"
 
 plist:
 	@cd "${STAGE}" && find . \( -type f -o -type l \) -print | sed 's,^\.,${PREFIX},'

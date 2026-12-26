@@ -33,8 +33,10 @@ export RELEASE_TMP=/var/run/gaosense
 /usr/bin/install -d -o _gaosense -g _gaosense -m 0700 "$RELEASE_TMP"
 export RELEASE_DISTRIBUTION=none
 # Mix still expects a cookie even with node distribution disabled.
-RELEASE_COOKIE=$(/usr/bin/openssl rand -hex 32)
+RELEASE_COOKIE=$(/usr/bin/hexdump -v -n 32 -e '1/1 "%02x"' /dev/urandom)
+[ "${#RELEASE_COOKIE}" -eq 64 ] || fail "failed to generate a release cookie"
 export RELEASE_COOKIE
+export ERL_FLAGS='+fnu'
 export ERL_CRASH_DUMP_SECONDS=0 ERL_CRASH_DUMP=/dev/null
 export PHX_SERVER=true GAOSENSE_LOCAL=1
 

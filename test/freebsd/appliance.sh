@@ -55,8 +55,17 @@ echo '{"product_id":"opnsense","product_name":"OPNsense","product_version":"26.7
 
 # There must be no reliance on the build VM's global Mix or Erlang installation.
 pkg delete -y elixir erlang
-if command -v erl || command -v mix; then exit 1; fi
+# sh caches the earlier mix lookup. Verify absence from a fresh shell.
+if /bin/sh -c 'command -v erl || command -v mix'; then exit 1; fi
+test ! -x /usr/local/bin/erl
+test ! -x /usr/local/bin/mix
 pkg add "$1"
+runtime=/usr/local/libexec/gaosense
+for binary in "$runtime"/erts-*/bin/beam.smp "$runtime"/lib/crypto-*/priv/lib/crypto.so; do
+  ldd "$binary" > /tmp/gs-libraries
+  cat /tmp/gs-libraries
+  if grep -q 'not found' /tmp/gs-libraries; then exit 1; fi
+done
 sysctl security.bsd.see_other_uids=0 security.bsd.see_other_gids=0
 rc=/usr/local/etc/rc.d/gaosense
 secret=/usr/local/etc/gaosense.password
@@ -81,7 +90,8 @@ check_console() {
     tries=$((tries + 1))
   done
   "$rc" onestatus
-  test "$(ps -p "$(cat /var/run/gaosense-child.pid)" -o user= | tr -d ' ')" = _gaosense
+  echo "Verifying the effective UID, authentication and native reads"
+  test "$(ps -p "$(cat /var/run/gaosense-child.pid)" -o uid= | tr -d ' ')" = "$(id -u _gaosense)"
   test "$(curl -sS -o /dev/null -w '%{http_code}' "$url")" = 401
   grep -q '26.7.1_2' /tmp/gs-page
   grep -q 'Network interfaces' /tmp/gs-page

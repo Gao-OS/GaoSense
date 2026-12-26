@@ -18,8 +18,11 @@ OPNsense UI and console remain independent recovery paths.
 flowchart TD
     Browser["Local browser"] --> Web["Phoenix LiveView"]
     Web --> Monitor["OTP poller"]
-    Web --> Action["NTP command gate"]
-    Monitor --> Read["HTTPS monitoring client"]
+    Monitor --> Local["Local BEAM sampler"]
+    Local --> Version["Core version file"]
+    Local --> OS["FreeBSD interfaces and processes"]
+    Web --> Action["Remote NTP command gate"]
+    Monitor --> Read["Remote HTTPS client"]
     Action --> Read
     Action --> Write["HTTPS action client"]
     Read --> API["OPNsense API and ACL"]
@@ -33,18 +36,42 @@ cannot supply an origin, executable, service identifier or raw rule. The
 GaoSense console has no privileged shell, direct PF access or config.xml writer.
 The existing PHP API and configd remain part of OPNsense.
 
+## Native reads
+
+The [native plugin](../opnsense/sysutils/gaosense) runs the same application
+as the remote console. Startup selects a single data source. The rc.d launcher
+clears the environment before selecting local mode. The web client cannot
+choose a backend or supply command arguments. Demo and native mode together
+fail startup. Local mode rejects the NTP write flag.
+
+| Observation | Local source | Interpretation |
+| --- | --- | --- |
+| Firmware | [Core version metadata](https://github.com/opnsense/core/blob/48ca8f6ecebc48f008502ae357315ab1094d610a/src/opnsense/version/core.in) | Installed product package version |
+| Interfaces | Erlang `:inet.getifaddrs/0` | Kernel names, IPv4 and IPv6 addresses, administrative up flag |
+| Processes | FreeBSD `ps` JSON and two visibility sysctls | Fixed daemon names, limited to what the service account can see |
+
+The two external probes have fixed paths, arguments, deadlines and an empty
+environment. They collect no command lines. The process list is a narrow
+observation of selected daemons. Its scope differs from the remote API's
+service inventory. A running process can still be unhealthy. If process
+visibility cannot be verified, the absence of a process yields **Unknown**.
+Probe failure still allows the interface list to refresh. Keep the appliance's
+[hardening settings](https://docs.opnsense.org/troubleshooting/hardening.html)
+intact. No local action starts, stops or reloads a gateway service.
+
 ## OTP supervision
 
 A single console instance manages one appliance. Phoenix.PubSub, the task
 supervisor, poller, NTP command coordinator and endpoint start under a
 `rest_for_one` supervisor. The poller starts a monitored task immediately.
 Manual refreshes join any current read. A successful result replaces the
-snapshot only when both queries succeed. A timeout or failure preserves the
+snapshot when both remote queries succeed, or when local version and
+interface reads succeed. A timeout or failure preserves the
 previous timestamp, records a sanitized result and broadcasts stale state.
 After each attempt the next poll is scheduled 30 seconds later. The worker
 has an eight-second deadline. History is bounded to 12 observations in RAM.
 
-An enabled NTP restart requires typing `ntpd` within 30 seconds. The coordinator
+In remote mode, an enabled NTP restart requires typing `ntpd` within 30 seconds. The coordinator
 serializes requests across all views, performs a fresh read and requires exactly
 one unlocked, running ntpd. It submits one fixed POST over a separate verified
 TLS connection without following redirects or automatically replaying a write.
@@ -55,11 +82,17 @@ or durable audit log. Run a single instance for this prototype.
 
 ## Deployment and next checks
 
-Start with an external unprivileged management host. The optional appliance
-package supplies only XML privileges. A future on-box deployment would require
-a release built for the matching FreeBSD ABI, with ERTS and native dependencies,
-an unprivileged service account and a boot path that does not block OPNsense.
-No such on-box package is shipped today.
+The [FreeBSD test](../test/freebsd/appliance.sh) builds the native release
+on a clean guest and packages it with the OPNsense plugin framework.
+The test uses fixture product metadata, real FreeBSD interfaces and a
+local process table. It removes the builder's Erlang and Elixir packages
+before starting the service. This checks the bundled runtime on stock
+FreeBSD. OPNsense library availability, boot and upgrades need separate
+appliance validation.
+
+The [remote deployment](console.md) can remain on a separate host. Its
+optional ACL extension provides API privileges only. The native plugin
+requires neither the ACL extension nor a separate management host.
 
 Before enabling more writes, test the API and privilege boundaries on a
 disposable OPNsense VM. Verify that forwarding, the stock GUI and console
