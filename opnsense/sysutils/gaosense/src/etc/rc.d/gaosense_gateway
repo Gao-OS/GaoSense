@@ -14,6 +14,10 @@ stop_cmd=gaosense_gateway_stop
 
 gaosense_gateway_start()
 (
+    # checkyesno uses rc.subr's optional debug variables. Resolve the
+    # flag before enabling nounset for our own startup code.
+    edits=no
+    if checkyesno gaosense_gateway_web_edits; then edits=yes; fi
     set -eu
     cd /
     umask 077
@@ -22,7 +26,7 @@ gaosense_gateway_start()
     [ -d "$dir" ] || /bin/mkdir -m 0700 "$dir"
     [ ! -L "$dir" ] && [ "$(/usr/bin/stat -f '%u:%Lp' "$dir")" = 0:700 ] || exit 1
     edit_uid=
-    if checkyesno gaosense_gateway_web_edits; then
+    if [ "$edits" = yes ]; then
         /usr/local/libexec/gaosense-launch check-account
         control=/var/run/gaosense-control
         [ ! -L "$control" ] || exit 1
