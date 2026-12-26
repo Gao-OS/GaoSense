@@ -89,7 +89,10 @@ defmodule GaoSense.Configd.Services do
   end
 
   @doc false
-  def authorized?(action, definition), do: Actions.mode(action, definition) == :local
+  def authorized?(action, definition) do
+    match?(%{handler: :service}, ActionRegistry.lookup(action)) and
+      Actions.mode(action, definition) == :local
+  end
 
   # Never retry a mutation, even when the postcondition cannot be confirmed.
   defp verify(program, operation) do

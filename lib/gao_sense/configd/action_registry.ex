@@ -52,52 +52,80 @@ defmodule GaoSense.Configd.ActionRegistry do
                        "/usr/local/etc/rc.d/" <> rc <> " " <> verb, ""}
                     end)
 
-  @definitions Map.new(@reads ++ @service_actions, fn {name, mode, handler, command, parameters} ->
-                 type =
-                   cond do
-                     handler in [:inventory, :templates] -> "inline"
-                     name == "system.cpu.stream" -> "stream_output"
-                     mode == :local -> "script"
-                     true -> "script_output"
-                   end
+  @standard Map.new(@reads ++ @service_actions, fn {name, mode, handler, command, parameters} ->
+              type =
+                cond do
+                  handler in [:inventory, :templates] -> "inline"
+                  name == "system.cpu.stream" -> "stream_output"
+                  mode == :local -> "script"
+                  true -> "script_output"
+                end
 
-                 extra =
-                   cond do
-                     handler == :service and mode == :native ->
-                       %{"errors" => "no"}
+              extra =
+                cond do
+                  handler == :service and mode == :native ->
+                    %{"errors" => "no"}
 
-                     handler == :service and String.ends_with?(name, ".stop") ->
-                       %{"allowed_groups" => "wheel,wwwonly"}
+                  handler == :service and String.ends_with?(name, ".stop") ->
+                    %{"allowed_groups" => "wheel,wwwonly"}
 
-                     name in ["interface.list.arp", "interface.list.ndp"] ->
-                       %{"cache_ttl" => "30"}
+                  name in ["interface.list.arp", "interface.list.ndp"] ->
+                    %{"cache_ttl" => "30"}
 
-                     name == "template.reload" ->
-                       %{"root_dir" => "/", "config" => "/conf/config.xml"}
+                  name == "template.reload" ->
+                    %{"root_dir" => "/", "config" => "/conf/config.xml"}
 
-                     name == "template.list" ->
-                       %{"root_dir" => "/"}
+                  name == "template.list" ->
+                    %{"root_dir" => "/"}
 
-                     true ->
-                       %{}
-                   end
+                  true ->
+                    %{}
+                end
 
-                 expected =
-                   Map.merge(extra, %{
-                     "command" => command,
-                     "parameters" => parameters,
-                     "type" => type
-                   })
+              expected =
+                Map.merge(extra, %{
+                  "command" => command,
+                  "parameters" => parameters,
+                  "type" => type
+                })
 
-                 topic = hd(String.split(name, ".", parts: 2))
+              topic = hd(String.split(name, ".", parts: 2))
 
-                 {name,
-                  %{
-                    handler: handler,
-                    mode: mode,
-                    source: "actions_" <> topic <> ".conf",
-                    options: expected
-                  }}
+              {name,
+               %{
+                 handler: handler,
+                 mode: mode,
+                 source: "actions_" <> topic <> ".conf",
+                 options: expected
+               }}
+            end)
+
+  @changes (for {name, program, params} <- [
+                  {"filter.add.table", "/sbin/pfctl", "-t %s -T add %s"},
+                  {"filter.delete.table", "/usr/local/opnsense/scripts/filter/delete_table.py",
+                   "%s %s"}
+                ] do
+              {name, :local, :gateway,
+               %{
+                 "type" => "script",
+                 "command" => program,
+                 "parameters" => params,
+                 "allowed_groups" => "wheel,wwwonly"
+               }}
+            end)
+
+  @additional GaoSense.Configd.InterfaceRegistry.definitions() ++
+                GaoSense.Configd.FilterRegistry.definitions() ++ @changes
+  @definitions Enum.reduce(@additional, @standard, fn {name, mode, handler, options}, acc ->
+                 [topic, _] = String.split(name, ".", parts: 2)
+                 if Map.has_key?(acc, name), do: raise("Duplicate action #{name}")
+
+                 Map.put(acc, name, %{
+                   handler: handler,
+                   mode: mode,
+                   source: "actions_" <> topic <> ".conf",
+                   options: options
+                 })
                end)
 
   def services, do: @services

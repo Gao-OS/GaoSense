@@ -1,0 +1,25 @@
+#!/bin/sh
+# Local operator only. Never setuid. All arguments are data.
+set -eu
+[ "$(/usr/bin/id -u)" = 0 ] || exit 64
+case "$#:${1-}" in
+    1:status|1:history|1:drain|5:stage|2:confirm|2:cancel) ;;
+    *)
+        echo 'Usage: gaosense-gateway status | history | stage REV OP TARGET ADDRESS | confirm ID | cancel ID' >&2
+        exit 64
+        ;;
+esac
+cd /
+umask 077
+ulimit -c 0
+temp=$(/usr/bin/mktemp -d /var/run/gaosense-request.XXXXXXXX)
+trap '/bin/rm -rf "$temp"' EXIT
+cookie=$(/usr/bin/hexdump -v -n 32 -e '1/1 "%02x"' /dev/urandom)
+[ "${#cookie}" -eq 64 ] || exit 1
+/usr/bin/env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin HOME=/nonexistent \
+    LANG=C.UTF-8 LC_ALL=C.UTF-8 ERL_FLAGS='+S 2:2 +fnu' \
+    ERL_CRASH_DUMP_SECONDS=0 ERL_CRASH_DUMP=/dev/null RELEASE_DISTRIBUTION=none \
+    RELEASE_TMP="$temp" RELEASE_COOKIE="$cookie" GAOSENSE_ARG1="$1" \
+    GAOSENSE_ARG2="${2-}" GAOSENSE_ARG3="${3-}" GAOSENSE_ARG4="${4-}" \
+    GAOSENSE_ARG5="${5-}" GAOSENSE_COUNT="$#" \
+    /usr/local/libexec/gaosense-configd/bin/gao_sense_configd eval 'GaoSense.Configd.GatewayCLI.run()'

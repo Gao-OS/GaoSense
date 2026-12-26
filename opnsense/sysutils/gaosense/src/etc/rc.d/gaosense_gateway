@@ -1,0 +1,45 @@
+#!/bin/sh
+# PROVIDE: gaosense_gateway
+# REQUIRE: NETWORKING LOGIN
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name=gaosense_gateway
+rcvar=gaosense_gateway_enable
+command=/usr/sbin/daemon
+pidfile=/var/run/gaosense-gateway.pid
+start_cmd=gaosense_gateway_start
+stop_cmd=gaosense_gateway_stop
+
+gaosense_gateway_start()
+(
+    set -eu
+    cd /
+    umask 077
+    ulimit -c 0
+    dir=/var/run/gaosense-gateway
+    [ -d "$dir" ] || /bin/mkdir -m 0700 "$dir"
+    [ ! -L "$dir" ] && [ "$(/usr/bin/stat -f '%u:%Lp' "$dir")" = 0:700 ] || exit 1
+    cookie=$(/usr/bin/hexdump -v -n 32 -e '1/1 "%02x"' /dev/urandom)
+    [ "${#cookie}" -eq 64 ] || exit 1
+    exec /usr/bin/env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin HOME=/nonexistent \
+        LANG=C.UTF-8 LC_ALL=C.UTF-8 ERL_FLAGS='+S 2:2 +fnu' \
+        ERL_CRASH_DUMP_SECONDS=0 ERL_CRASH_DUMP=/dev/null RELEASE_DISTRIBUTION=none \
+        RELEASE_TMP="$dir" RELEASE_COOKIE="$cookie" GAOSENSE_GATEWAY=1 \
+        /usr/sbin/daemon -cf -S -T gaosense-gateway -r -R 2 \
+        -P "$pidfile" -p /var/run/gaosense-gateway-child.pid \
+        /usr/local/libexec/gaosense-configd/bin/gao_sense_configd start
+)
+
+gaosense_gateway_stop()
+{
+    [ -n "$rc_pid" ] || return 0
+    /usr/local/sbin/gaosense-gateway drain || return 1
+    /bin/pkill -TERM -L -F "$pidfile" -x daemon || return 1
+    /bin/pwait -t 20 "$rc_pid"
+}
+
+load_rc_config "$name"
+: "${gaosense_gateway_enable:=NO}"
+run_rc_command "$1"

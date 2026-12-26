@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
 
+guard=/usr/local/etc/rc.d/gaosense_gateway
+if [ -x "$guard" ] && "$guard" onestatus >/dev/null; then
+    "$guard" onestop || exit 1
+fi
 result=0
 for rc in /usr/local/etc/rc.d/gaosense /usr/local/etc/rc.d/gaosense_configd; do
     if [ -x "$rc" ] && "$rc" onestatus >/dev/null; then

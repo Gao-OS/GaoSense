@@ -25,14 +25,17 @@ defmodule GaoSense.Configd.Socket do
     path = Keyword.fetch!(opts, :path)
     handler = Keyword.fetch!(opts, :handler)
 
-    with true <- is_function(handler, 1),
+    mode = Keyword.get(opts, :mode, 0o660)
+    timeout = Keyword.get(opts, :handler_timeout, @handler_timeout)
+
+    with true <- is_function(handler, 1) and mode in [0o600, 0o660],
          {:ok, gid} <- parent_group(path),
          {:ok, listener} <- listen(path),
          :ok <- File.chgrp(path, gid),
-         :ok <- File.chmod(path, 0o660) do
+         :ok <- File.chmod(path, mode) do
       children =
         for id <- 1..@workers do
-          Supervisor.child_spec({Task, fn -> accept(listener, handler) end},
+          Supervisor.child_spec({Task, fn -> accept(listener, handler, timeout) end},
             id: id,
             restart: :permanent
           )
@@ -111,35 +114,35 @@ defmodule GaoSense.Configd.Socket do
     end
   end
 
-  defp accept(listener, handler) do
+  defp accept(listener, handler, timeout) do
     case :gen_tcp.accept(listener) do
       {:ok, socket} ->
         try do
-          serve(socket, handler)
+          serve(socket, handler, timeout)
         after
           :gen_tcp.close(socket)
         end
 
-        accept(listener, handler)
+        accept(listener, handler, timeout)
 
       {:error, :closed} ->
         :ok
 
       {:error, _reason} ->
         Process.sleep(100)
-        accept(listener, handler)
+        accept(listener, handler, timeout)
     end
   end
 
-  defp serve(socket, handler) do
+  defp serve(socket, handler, timeout) do
     with {:ok, request} when byte_size(request) in 1..@request_limit <-
            :gen_tcp.recv(socket, 0, @read_timeout),
-         {:ok, reply} when is_binary(reply) <- invoke(handler, request) do
+         {:ok, reply} when is_binary(reply) <- invoke(handler, request, timeout) do
       :gen_tcp.send(socket, reply)
     end
   end
 
-  defp invoke(handler, request) do
+  defp invoke(handler, request, timeout) do
     task =
       Task.async(fn ->
         try do
@@ -155,6 +158,6 @@ defmodule GaoSense.Configd.Socket do
         end
       end)
 
-    Task.yield(task, @handler_timeout) || Task.shutdown(task, :brutal_kill)
+    Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill)
   end
 end

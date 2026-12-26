@@ -13,6 +13,7 @@ defmodule GaoSenseWeb.NativePanel do
   @variants %{native: "success", partial: "info", local: "warning", catalog: "neutral"}
   @defaults %{
     "system.sysctl.values" => ["hw.ncpu,kern.ostype"],
+    "interface.wlan.regdomain" => ["country"],
     "system.cpu.stream" => ["1"],
     "configd.lookup" => ["interface.show.interfaces"],
     "configd.actions" => ["json"]
@@ -191,7 +192,7 @@ defmodule GaoSenseWeb.NativePanel do
       <h3>Action definitions</h3>
       <p>
         Read a native diagnostic or try a partial implementation with preset arguments.
-        This panel leaves service changes and template staging to the operator.
+        PF diagnostics, service changes and gateway trials require a local operator.
       </p>
       <div class="tools">
         <div class="filters" role="group" aria-label="Action support">

@@ -7,6 +7,8 @@ set -eu
   [ ! -e /usr/local/opnsense ] && [ ! -e /usr/local/etc/gaosense.password ] &&
   [ ! -e /usr/local/libexec/gaosense ] && [ ! -e /usr/local/libexec/gaosense-configd ] &&
   [ ! -e /etc/rc.conf.d/gaosense ] && [ ! -e /var/db/gaosense-configd ] &&
+  [ ! -e /usr/local/sbin/gaosense-filter ] && [ ! -e /usr/local/sbin/gaosense-gateway ] &&
+  [ ! -e /usr/local/etc/rc.d/gaosense_gateway ] && [ ! -e /var/run/gaosense-gateway ] &&
   [ ! -e /var/db/gaosense-candidates ] && [ ! -e /usr/local/sbin/gaosense-config ] &&
   [ ! -e /usr/local/sbin/gaosense-service ] && [ ! -e /usr/local/sbin/gaosense-import ] && [ ! -e /var/run/gaosense-configd ] || exit 64
 
@@ -53,6 +55,9 @@ grep '/etc/rc.d/gaosense_configd$' /tmp/gaosense-files
 grep '/sbin/gaosense-import$' /tmp/gaosense-files
 grep '/sbin/gaosense-service$' /tmp/gaosense-files
 grep '/sbin/gaosense-config$' /tmp/gaosense-files
+grep '/sbin/gaosense-filter$' /tmp/gaosense-files
+grep '/sbin/gaosense-gateway$' /tmp/gaosense-files
+grep '/etc/rc.d/gaosense_gateway$' /tmp/gaosense-files
 grep '/gaosense-configd/lib/xmerl-.*ebin/xmerl_sax_parser.beam$' /tmp/gaosense-files
 grep '/licenses/duskmoon_icons/LICENSE$' /tmp/gaosense-files
 grep '/licenses/Apache-2.0.txt$' /tmp/gaosense-files
@@ -205,6 +210,11 @@ if "$operator" other start || "$operator" monit arbitrary; then exit 1; fi
 "$operator" monit restart
 test "$(wc -l < /var/run/gaosense-test-events | tr -d ' ')" = 2
 configd_eval _gaosense "$(cat "$root/test/freebsd/actions.exs")"
+# Gather results from every independent probe even if a check fails.
+failed=0
+configd_eval _gaosense "$(cat "$root/test/freebsd/interface_checks.exs")" || failed=1
+echo "Checking privileged BPF read"
+/usr/local/sbin/gaosense-filter interface.show.bpf > /dev/null || failed=1
 test "$(stat -f '%u:%g:%Lp' "$state/rc.dnsmasq.preview")" = "$cfg_uid:$gid:600"
 "$operator" monit stop
 test ! -e /var/run/gaosense-test-service.pid
@@ -231,6 +241,12 @@ if "$importer"; then exit 1; fi
 test "$digest" = "$(sha256 -q "$snapshot")"
 rm "$confdir/actions_system.conf"
 echo "Invalid XML and conflicting action overlays preserved the prior snapshot"
+if /usr/local/etc/rc.d/gaosense_gateway enabled; then exit 1; fi
+sh test/freebsd/filter_checks.sh --ephemeral-ci || failed=1
+# Test the independent gateway watchdog while the other two services
+# are repeatedly restarted. Each network change is confined to a VNET.
+sh test/freebsd/gateway_checks.sh --ephemeral-ci &
+gateway_job=$!
 "$cfg_rc" onestop
 if "$cfg_rc" onestatus; then exit 1; fi
 
@@ -333,7 +349,12 @@ configd_eval _gaosense '
   IO.puts("Confirmed settings survived restart and unconfirmed changes were rolled back")
 '
 check_console delegated
+wait "$gateway_job" || failed=1
+test "$failed" -eq 0
 pkg delete -y os-gaosense
+test ! -e /usr/local/sbin/gaosense-gateway
+test ! -e /usr/local/etc/rc.d/gaosense_gateway
+test ! -e /usr/local/sbin/gaosense-filter
 test ! -f "$rc"
 test ! -f "$cfg_rc"
 test ! -f "$importer"

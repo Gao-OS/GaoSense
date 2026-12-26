@@ -45,7 +45,7 @@ summary = """
 
 - **Native** returns a normalized GaoSense result. Legacy wire and output formats may differ.
 - **Partial** supports a subset of the arguments, output or effects. Template reload stages a preview.
-- **Local CLI** requires a root operator, matching definitions and an installed rc.d program.
+- **Local CLI** requires a local root operator and matching definitions. Includes PF reads, gateway trials and service operations.
 - **Catalog only** can be inspected. GaoSense will refuse execution.
 
 Each name appears once. Separate GaoSense operations such as system overview, service discovery,

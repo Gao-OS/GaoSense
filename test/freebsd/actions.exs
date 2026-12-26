@@ -11,7 +11,7 @@ alias GaoSense.Configd.{ActionRegistry, Client}
 137 = Enum.count(actions, & &1.parameterized)
 
 counts = Enum.frequencies_by(actions, &ActionRegistry.support/1)
-%{native: 15, partial: 11, local: 19, catalog: 321} = counts
+%{native: 19, partial: 17, local: 33, catalog: 297} = counts
 IO.inspect(counts, label: "Pinned 366-action baseline")
 
 for a <- actions do
@@ -76,7 +76,12 @@ checks =
       {name, [], &(&1["status"] == "running")}
     end
 
-registered = for a <- actions, ActionRegistry.support(a) in [:partial, :native], do: a.name
+registered =
+  for a <- actions,
+      ActionRegistry.support(a) in [:partial, :native],
+      ActionRegistry.lookup(a.name).handler != :interface_extra,
+      do: a.name
+
 true = Enum.sort(registered) == Enum.sort(for {n, _, _} <- tl(checks), do: n)
 
 results =
@@ -101,4 +106,4 @@ results =
   end
 
 true = Enum.all?(results)
-IO.puts("Verified all 366 actions including native reads, restricted variants and socket denials")
+IO.puts("Verified existing reads and all local-only and catalog-only socket denials")

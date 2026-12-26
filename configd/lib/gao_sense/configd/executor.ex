@@ -7,6 +7,7 @@ defmodule GaoSense.Configd.Executor do
     ActionRegistry,
     Import,
     Interfaces,
+    InterfaceExtra,
     Monitor,
     Services,
     Settings,
@@ -45,6 +46,12 @@ defmodule GaoSense.Configd.Executor do
   defp dispatch(:interface, name, args, catalog, _) do
     with {:ok, sample} <- sample() do
       fresh(Interfaces.invoke(name, args, sample, catalog.config))
+    end
+  end
+
+  defp dispatch(:interface_extra, name, args, catalog, _) do
+    with {:ok, sample} <- sample() do
+      fresh(InterfaceExtra.invoke(name, args, sample, catalog.config))
     end
   end
 
