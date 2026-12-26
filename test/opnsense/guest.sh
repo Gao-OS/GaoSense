@@ -158,6 +158,19 @@ stage_policy() {
     same_policy
     test -s "$checkpoint"
     test "$(stat -f '%u/%g/%Lp/%l' "$checkpoint")" = 0/0/600/1
+
+    step "Checking cancellation when a trial anchor disappears"
+    summary=$(sed 's/"12345"/"12346"/' "$media/policy.json" | gaosense-pf plan)
+    sha=$(printf '%s\n' "$summary" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
+    test "$sha" = "$(sha256 -q /var/db/gaosense-pf/filter.preview)"
+    trial firewall 2 "$sha"
+    policy | grep -q '12346'
+    # Simulate a reload that empties only our disposable guest anchor.
+    pfctl -a gaosense -f - < /dev/null
+    empty_anchor
+    gaosense-gateway cancel "$ticket"
+    same_policy
+    check_hooks 1
 }
 step "Checking OPNsense release"
 version=$(pkg query '%v' opnsense)

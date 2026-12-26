@@ -175,7 +175,10 @@ boot-local. Only confirmed policy programs cross a reboot.
 After startup and periodically the watchdog checks the installed action,
 recompiles the approved input with the current interface assignments and
 compares the numeric PF dry run. It can refill an empty anchor under the
-current hooks. It leaves unknown nonempty rules untouched. There may be
+current hooks. If a stock reload empties the anchor during a trial, rollback
+also checks the checkpoint against both the source and kernel digests of
+the trial's predecessor. It keeps the journal pending until the confirmed
+rules are back. It leaves unknown nonempty rules untouched. There may be
 an interval before the policy returns after boot or reload. The stock
 parent policy must be safe on its own throughout that interval.
 

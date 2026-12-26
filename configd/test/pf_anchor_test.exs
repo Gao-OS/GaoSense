@@ -258,6 +258,54 @@ defmodule GaoSense.Configd.PFAnchorTest do
     assert_received {:load, @policy}
   end
 
+  test "a parent reload that clears a trial restores the exact confirmed checkpoint", ctx do
+    pid = start(ctx, checkpoint: store(ctx))
+    assert {:ok, _} = request(pid, ["confirm", stage(pid)])
+    id = stage(pid, "1", @second)
+    Device.update(%{live: "", parent: ~s(block in all\nanchor "gaosense" all\n)})
+    assert {:ok, :cancelled} = request(pid, ["cancel", id])
+    assert_received {:load, @policy}
+
+    assert {:ok, %{revision: 1, pending: nil, recovery_required: false}} =
+             request(pid, ["status"])
+
+    next = reboot(ctx)
+    assert_received {:load, @policy}
+    stage(next, "0", @second)
+    stop_supervised!(Gateway)
+    Device.update(%{live: ""})
+    recovered = start(ctx, checkpoint: store(ctx))
+
+    assert {:ok, %{revision: 0, pending: nil, policy_ready: true}} =
+             request(recovered, ["status"])
+
+    assert_received {:load, @policy}
+    refute_received {:load, _}
+  end
+
+  @tag capture_log: true
+  test "recovery during a trial respects foreign rules, action permissions and missing hooks",
+       ctx do
+    pid = start(ctx, checkpoint: store(ctx))
+    assert {:ok, _} = request(pid, ["confirm", stage(pid)])
+    id = stage(pid, "1", @second)
+    Device.update(%{live: "block in all\n"})
+    assert {:error, :recovery_required} = request(pid, ["cancel", id])
+    refute_received {:load, _}
+
+    File.write!(ctx.source, @source <> "allowed_groups:wheel\n")
+    Device.update(%{live: ""})
+    assert {:error, :recovery_required} = request(pid, ["drain"])
+    refute_received {:load, _}
+    Device.update(%{parent: ""})
+    File.write!(ctx.source, @source)
+    assert {:error, :recovery_required} = request(pid, ["drain"])
+    refute_received {:load, _}
+    Device.update(%{parent: ~s(anchor "gaosense" all\n)})
+    assert_receive {:load, @policy}, 3000
+    assert {:ok, %{revision: 1, pending: nil}} = request(pid, ["status"])
+  end
+
   test "recover publication on either side of the durable rename", ctx do
     disk = store(ctx)
     pid = start(ctx, checkpoint: disk)

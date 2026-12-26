@@ -34,8 +34,10 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    rejection, then use the separate operator credential to preview the
    same digest, stage the rule and cancel. Require an empty anchor.
 6. Trial and confirm the same rule with the local CLI. Check the private
-   checkpoint and capture the active rule from PF. Reload the stock parent
-   and verify the same policy and a single set of call sites. Enable the
+   checkpoint and capture the active rule from PF. Trial a second port,
+   empty the guest's managed anchor and cancel. Verify restoration of
+   the first rule. Reload the stock parent and check for the same policy
+   and a single set of call sites. Enable the
    watchdog and disable both Web edit flags for the next boot.
 7. Request a clean guest reboot on the same disk. Require a new boot time,
    the confirmed address in both XML and the kernel, and automatic startup

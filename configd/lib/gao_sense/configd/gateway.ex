@@ -442,8 +442,7 @@ defmodule GaoSense.Configd.Gateway do
     {adapter, op} = device(s)
     record = %{s.record | pending: nil}
 
-    with :ok <- adapter.rollback(op),
-         :before <- adapter.state(op),
+    with :ok <- restore_device(s, adapter, op),
          :ok <- GatewayJournal.write(s.path, s.record, record) do
       Logger.info("Gateway trial reverted (#{reason})")
       %{s | record: record}
@@ -451,6 +450,34 @@ defmodule GaoSense.Configd.Gateway do
       _ -> retry(s, reason)
     end
   end
+
+  defp restore_device(s, adapter, op) do
+    with :ok <- adapter.rollback(op), :before <- adapter.state(op) do
+      :ok
+    else
+      {:error, :drift} -> recover_checkpoint(s, op)
+      _ -> :error
+    end
+  end
+
+  # A stock reload can remove both the candidate and the old policy during
+  # a trial. Only the durable predecessor may refill an empty anchor. Keep
+  # the pending journal until resume has verified the new parent and rules.
+  defp recover_checkpoint(%{checkpoint: store} = s, %{"action" => "firewall"} = op)
+       when not is_nil(store) do
+    last = active(s)
+
+    with {:ok, {prior, _, _} = cp} <- PFCheckpoint.load(store),
+         true <- prior == last or (is_nil(last) and not s.policy_ready),
+         true <- prior["address"] == op["previous"] and prior["expected"] == op["baseline"],
+         :ok <- allowed(s, "filter.reload") do
+      s.firewall.resume(cp)
+    else
+      _ -> :error
+    end
+  end
+
+  defp recover_checkpoint(_, _), do: :error
 
   defp retry(s, reason) do
     if reason != :retry, do: Logger.error("Gateway recovery unverified, blocking new trials")
