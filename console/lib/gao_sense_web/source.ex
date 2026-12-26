@@ -10,6 +10,9 @@ defmodule GaoSenseWeb.Source do
 
   def fetch(source) do
     case source do
+      :local ->
+        GaoSense.Local.snapshot()
+
       :gateway ->
         GaoSense.OPNsense.snapshot(
           base_url: System.fetch_env!("OPNSENSE_URL"),
@@ -31,7 +34,14 @@ defmodule GaoSenseWeb.Source do
         ]
 
         services = for {n, d, s} <- rows, do: %{name: n, description: d, status: s}
-        {:ok, %{version: "26.7 · sample", services: services}}
+
+        interfaces = [
+          %{name: "igb0", description: "192.0.2.1, 2001:db8::1", status: :running},
+          %{name: "igb1", description: "198.51.100.1", status: :running},
+          %{name: "igb2", description: "No addresses", status: :stopped}
+        ]
+
+        {:ok, %{version: "26.7 · sample", services: services, interfaces: interfaces}}
     end
   end
 end

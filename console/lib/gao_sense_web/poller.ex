@@ -7,7 +7,7 @@ defmodule GaoSenseWeb.Poller do
   use GenServer
 
   @topic "gateway:updates"
-  @errors ~w(invalid_config unauthorized forbidden timeout invalid_response unavailable)a
+  @errors ~w(unsupported invalid_config unauthorized forbidden timeout invalid_response unavailable)a
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
   def subscribe, do: Phoenix.PubSub.subscribe(GaoSenseWeb.PubSub, @topic)

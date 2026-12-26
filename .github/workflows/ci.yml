@@ -115,3 +115,33 @@ jobs:
             test -s lab.pf
             sha256 lab.pf
             sh test/freebsd/vnet.sh --ephemeral-ci
+
+  appliance:
+    name: Native BEAM plugin on FreeBSD 15.1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Fetch the OPNsense 26.7 plugin framework
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: opnsense/plugins
+          ref: 79dbe8caaa0445850861a360923566638a10ec7f
+          persist-credentials: false
+          path: plugin-builder
+          sparse-checkout: |
+            Mk
+            Scripts
+            Templates
+      - name: Stage the native plugin
+        run: |
+          mkdir -p plugin-builder/sysutils
+          cp -R opnsense/sysutils/gaosense plugin-builder/sysutils/
+      - name: Build, install, start, authenticate and remove on stock FreeBSD
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1
+        with:
+          release: "15.1"
+          copyback: false
+          run: sh test/freebsd/appliance.sh --ephemeral-ci

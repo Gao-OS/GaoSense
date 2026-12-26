@@ -34,11 +34,10 @@ defmodule GaoSenseWeb.EndpointTest do
     assert request("/", "untrusted.example").status == 400
   end
 
-  test "live gateway pages require the distinct console password" do
+  test "gateway and local pages require the distinct console password" do
     previous = System.get_env("GAOSENSE_CONSOLE_PASSWORD")
     password = Base.encode64(:crypto.strong_rand_bytes(24))
     System.put_env("GAOSENSE_CONSOLE_PASSWORD", password)
-    Application.put_env(:gao_sense_web, :mode, :gateway)
 
     on_exit(fn ->
       Application.put_env(:gao_sense_web, :mode, :demo)
@@ -48,13 +47,16 @@ defmodule GaoSenseWeb.EndpointTest do
         else: System.delete_env("GAOSENSE_CONSOLE_PASSWORD")
     end)
 
-    assert request("/").status == 401
-    wrong = Plug.BasicAuth.encode_basic_auth("operator", "wrong")
-    assert request("/", "localhost", wrong).status == 401
-    auth = Plug.BasicAuth.encode_basic_auth("operator", password)
-    response = request("/", "localhost", auth)
-    assert response.status == 200
-    refute response.resp_body =~ password
-    assert response.resp_body =~ "Read only"
+    for mode <- [:gateway, :local] do
+      Application.put_env(:gao_sense_web, :mode, mode)
+      assert request("/").status == 401
+      wrong = Plug.BasicAuth.encode_basic_auth("operator", "wrong")
+      assert request("/", "localhost", wrong).status == 401
+      auth = Plug.BasicAuth.encode_basic_auth("operator", password)
+      response = request("/", "localhost", auth)
+      assert response.status == 200
+      refute response.resp_body =~ password
+      assert response.resp_body =~ "Read only"
+    end
   end
 end

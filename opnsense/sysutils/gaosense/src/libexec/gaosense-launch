@@ -1,0 +1,43 @@
+#!/bin/sh
+set -eu
+
+fail()
+{
+    echo "gaosense: $1" >&2
+    exit 1
+}
+
+# Never run under a conflicting or privileged account, including after
+# an appliance configuration restore.
+/usr/sbin/pw usershow _gaosense | /usr/bin/awk -F: '
+    $1 == "_gaosense" && $2 == "*" && $3 > 0 && $4 > 0 &&
+    $9 == "/nonexistent" && $10 == "/usr/sbin/nologin" { ok = 1 }
+    END { exit !ok }
+' && [ "$(/usr/bin/id -Gn _gaosense)" = _gaosense ] ||
+    fail "expected a locked, unprivileged _gaosense account and private group"
+
+[ "$1" = check-account ] && exit 0
+[ "$1" = start ] || fail "invalid operation"
+
+umask 077
+ulimit -c 0
+secret=/usr/local/etc/gaosense.password
+[ -f "$secret" ] && [ ! -L "$secret" ] &&
+    [ "$(/usr/bin/stat -f '%u:%g:%Lp' "$secret")" = 0:0:600 ] ||
+    fail "expected a regular $secret owned by root:wheel with mode 0600"
+IFS= read -r GAOSENSE_CONSOLE_PASSWORD < "$secret" || :
+[ "${#GAOSENSE_CONSOLE_PASSWORD}" -ge 16 ] || fail "operator password too short"
+export GAOSENSE_CONSOLE_PASSWORD
+
+export RELEASE_TMP=/var/run/gaosense
+/usr/bin/install -d -o _gaosense -g _gaosense -m 0700 "$RELEASE_TMP"
+export RELEASE_DISTRIBUTION=none
+# Mix still expects a cookie even with node distribution disabled.
+RELEASE_COOKIE=$(/usr/bin/openssl rand -hex 32)
+export RELEASE_COOKIE
+export ERL_CRASH_DUMP_SECONDS=0 ERL_CRASH_DUMP=/dev/null
+export PHX_SERVER=true GAOSENSE_LOCAL=1
+
+exec /usr/sbin/daemon -cf -S -T gaosense -u _gaosense \
+    -P /var/run/gaosense.pid -p /var/run/gaosense-child.pid \
+    /usr/local/libexec/gaosense/bin/gao_sense_web start

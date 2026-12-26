@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+
+rc=/usr/local/etc/rc.d/gaosense
+if [ -x "$rc" ] && "$rc" onestatus >/dev/null; then
+    "$rc" onestop
+fi

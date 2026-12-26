@@ -6,19 +6,25 @@ port = String.to_integer(System.get_env("GAOSENSE_PORT", "4080"))
 unless port in 1..65_535, do: raise("Invalid GAOSENSE_PORT")
 
 mode =
-  cond do
-    config_env() == :test -> :demo
-    System.get_env("GAOSENSE_DEMO") == "1" -> :demo
-    true -> :gateway
+  case {config_env(), System.get_env("GAOSENSE_LOCAL"), System.get_env("GAOSENSE_DEMO")} do
+    {:test, _, _} -> :demo
+    {_, "1", demo} when demo in [nil, "0"] -> :local
+    {_, local, "1"} when local in [nil, "0"] -> :demo
+    {_, local, demo} when local in [nil, "0"] and demo in [nil, "0"] -> :gateway
+    _ -> raise "Select only one of GAOSENSE_LOCAL=1 or GAOSENSE_DEMO=1"
   end
+
+if mode != :demo and byte_size(System.get_env("GAOSENSE_CONSOLE_PASSWORD", "")) < 16 do
+  raise "GAOSENSE_CONSOLE_PASSWORD must contain at least 16 bytes"
+end
+
+if mode == :local and System.get_env("GAOSENSE_ENABLE_NTP_RESTART") == "1" do
+  raise "GAOSENSE_LOCAL does not support NTP control"
+end
 
 if mode == :gateway do
-  for var <- ~w(OPNSENSE_URL OPNSENSE_KEY OPNSENSE_SECRET GAOSENSE_CONSOLE_PASSWORD) do
+  for var <- ~w(OPNSENSE_URL OPNSENSE_KEY OPNSENSE_SECRET) do
     if System.get_env(var) in [nil, ""], do: raise("Missing " <> var)
-  end
-
-  if byte_size(System.fetch_env!("GAOSENSE_CONSOLE_PASSWORD")) < 16 do
-    raise "GAOSENSE_CONSOLE_PASSWORD must contain at least 16 bytes"
   end
 end
 

@@ -10,16 +10,19 @@ defmodule GaoSenseWeb.DashboardLive do
   def mount(_, _, socket) do
     if connected?(socket), do: Poller.subscribe()
 
+    mode = Source.mode()
+
     {:ok,
      socket
      |> assign(
-       mode: Source.mode(),
+       mode: mode,
+       pages: pages(mode),
        management: Source.restart_enabled?(),
        prompt: nil,
        result: nil,
        filter: "all",
        query: "",
-       page: "services"
+       page: if(mode == :local, do: "interfaces", else: "services")
      )
      |> update_view(Poller.current())}
   end
@@ -33,8 +36,16 @@ defmodule GaoSenseWeb.DashboardLive do
     {:noreply, socket}
   end
 
-  def handle_event("page", %{"page" => page}, socket) when page in ~w(services history),
-    do: {:noreply, assign(socket, page: page, prompt: nil)}
+  def handle_event("page", %{"page" => page}, socket) do
+    if List.keymember?(socket.assigns.pages, page, 0) do
+      {:noreply,
+       socket
+       |> assign(page: page, prompt: nil, query: "", filter: "all")
+       |> update_view(socket.assigns.data)}
+    else
+      {:noreply, socket}
+    end
+  end
 
   def handle_event("filter", %{"filter" => filter}, socket)
       when filter in ~w(all running stopped unknown) do
@@ -97,17 +108,45 @@ defmodule GaoSenseWeb.DashboardLive do
   defp action_status(:unconfirmed), do: "Outcome unknown. Check the gateway before trying again."
   defp action_status(_), do: "No command sent. Check the service state and permissions."
 
+  defp pages(:local),
+    do: [{"interfaces", "Interfaces"}, {"services", "Processes"}, {"history", "Poll history"}]
+
+  defp pages(:demo),
+    do: [{"services", "Services"}, {"interfaces", "Interfaces"}, {"history", "Poll history"}]
+
+  defp pages(:gateway), do: [{"services", "Services"}, {"history", "Poll history"}]
+
+  defp heading(_, "history"), do: "Poll history"
+  defp heading(_, "interfaces"), do: "Network interfaces"
+  defp heading(:local, _), do: "Local processes"
+  defp heading(_, _), do: "Gateway services"
+
   defp update_view(socket, data) do
-    all = if data.snapshot, do: data.snapshot.services, else: []
+    %{mode: mode, page: page} = socket.assigns
+    interfaces = page == "interfaces" or (page == "history" and mode == :local)
+    key = if interfaces, do: :interfaces, else: :services
+    all = Map.get(data.snapshot || %{}, key, [])
+
+    kind =
+      cond do
+        interfaces -> "Interface"
+        mode == :local -> "Process"
+        true -> "Service"
+      end
+
+    plural = if kind == "Process", do: "processes", else: String.downcase(kind) <> "s"
     counts = Enum.frequencies_by(all, &to_string(&1.status)) |> Map.put("all", length(all))
-    socket |> assign(data: data, services: all, counts: counts) |> select_rows()
+
+    socket
+    |> assign(data: data, kind: kind, plural: plural, items: all, counts: counts)
+    |> select_rows()
   end
 
   defp select_rows(%{assigns: a} = socket) do
     query = String.downcase(String.trim(a.query))
 
     rows =
-      Enum.filter(a.services, fn row ->
+      Enum.filter(a.items, fn row ->
         (a.filter == "all" or a.filter == to_string(row.status)) and
           String.contains?(String.downcase(row.name <> " " <> row.description), query)
       end)
@@ -115,9 +154,20 @@ defmodule GaoSenseWeb.DashboardLive do
     assign(socket, :rows, rows)
   end
 
-  defp label(:running), do: "Running"
-  defp label(:stopped), do: "Stopped"
-  defp label(:unknown), do: "Unknown"
+  defp state_label("Interface", "running"), do: "Up"
+  defp state_label("Interface", "stopped"), do: "Down"
+  defp state_label(_, filter) when is_binary(filter), do: String.capitalize(filter)
+  defp state_label(kind, status), do: state_label(kind, Atom.to_string(status))
+
+  defp source_label(:local), do: "Local · FreeBSD"
+  defp source_label(:demo), do: "Sample gateway"
+  defp source_label(_), do: "Gateway"
+
+  defp message(:local, :unsupported), do: "Local monitoring requires FreeBSD."
+  defp message(:local, :timeout), do: "Local sampling timed out."
+  defp message(:local, _), do: "Cannot read the OPNsense version or network interfaces."
+  defp message(_, reason), do: explain(reason)
+
   defp color(:running), do: "success"
   defp color(:stopped), do: "warning"
   defp color(:unknown), do: "neutral"
@@ -150,7 +200,7 @@ defmodule GaoSenseWeb.DashboardLive do
           </div>
           <nav aria-label="Gateway views">
             <button
-              :for={{id, name} <- [{"services", "Services"}, {"history", "Poll history"}]}
+              :for={{id, name} <- @pages}
               phx-click="page"
               phx-value-page={id}
               aria-current={if id == @page, do: "page"}
@@ -170,9 +220,9 @@ defmodule GaoSenseWeb.DashboardLive do
         <div class="intro">
           <div>
             <div class="eyebrow">
-              OPNsense · {if @mode == :demo, do: "Sample gateway", else: "Gateway"}
+              OPNsense · {source_label(@mode)}
             </div>
-            <h1>{if @page == "services", do: "Gateway services", else: "Poll history"}</h1>
+            <h1>{heading(@mode, @page)}</h1>
           </div>
           <.dm_btn id="refresh" variant="primary" disabled={@data.refreshing} phx-click="refresh">
             <svg
@@ -193,7 +243,7 @@ defmodule GaoSenseWeb.DashboardLive do
         </div>
 
         <div :if={@data.error} role="alert" class="problem">
-          {explain(@data.error)}
+          {message(@mode, @data.error)}
           <strong :if={@data.snapshot}>Showing the last successful snapshot. Data is stale.</strong>
         </div>
 
@@ -203,7 +253,11 @@ defmodule GaoSenseWeb.DashboardLive do
             <strong>{if @data.snapshot, do: @data.snapshot.version, else: "—"}</strong>
           </section>
           <section>
-            <span>Services running</span>
+            <span>{case @kind do
+              "Interface" -> "Interfaces up"
+              "Process" -> "Processes visible"
+              _ -> "Services running"
+            end}</span>
             <strong :if={@data.snapshot}>
               {Map.get(@counts, "running", 0)} <small>of {@counts["all"]}</small>
             </strong>
@@ -240,16 +294,26 @@ defmodule GaoSenseWeb.DashboardLive do
             <button type="submit" disabled={!can_restart?(assigns)}>Confirm restart</button>
           </form>
         </section>
-        <section :if={@page == "services"} class="panel">
+        <div
+          :if={
+            @mode == :local and @page == "services" and
+              match?(%{visibility: :restricted}, @data.snapshot)
+          }
+          class="problem"
+          role="status"
+        >
+          Process visibility is restricted. Unseen processes are marked unknown.
+        </div>
+        <section :if={@page in ["services", "interfaces"]} class="panel">
           <div class="tools">
-            <div class="filters" aria-label="Service status" role="group">
+            <div class="filters" aria-label={@kind <> " status"} role="group">
               <button
                 :for={value <- ~w(all running stopped unknown)}
                 phx-click="filter"
                 phx-value-filter={value}
                 aria-pressed={to_string(value == @filter)}
               >
-                {String.capitalize(value)} <span>{Map.get(@counts, value, 0)}</span>
+                {state_label(@kind, value)} <span>{Map.get(@counts, value, 0)}</span>
               </button>
             </div>
             <form phx-change="search" phx-submit="search" role="search">
@@ -268,36 +332,38 @@ defmodule GaoSenseWeb.DashboardLive do
                 id="query"
                 type="search"
                 name="query"
-                aria-label="Search services"
+                aria-label={"Search " <> @plural}
                 value={@query}
                 maxlength="80"
-                placeholder="Search services"
+                placeholder={"Search " <> @plural}
               />
             </form>
           </div>
           <.dm_table :if={@rows != []} id="services" data={@rows} hover>
-            <:col :let={row} label="Service"><code>{row.name}</code></:col>
-            <:col :let={row} label="Description">{row.description}</:col>
-            <:col :let={row} label="State">
+            <:col :let={row} label={@kind}><code>{row.name}</code></:col>
+            <:col :let={row} label={if @kind == "Interface", do: "IP addresses", else: "Description"}>
+              {row.description}
+            </:col>
+            <:col :let={row} label={if @kind == "Interface", do: "Admin state", else: "State"}>
               <.dm_badge variant={color(row.status)} soft pill size="sm">
-                <span class={"dot " <> to_string(row.status)}></span>{label(row.status)}
+                <span class={"dot " <> to_string(row.status)}></span>{state_label(@kind, row.status)}
               </.dm_badge>
             </:col>
           </.dm_table>
           <div :if={@rows == []} class="empty">
             <%= cond do %>
               <% @data.snapshot == nil and @data.refreshing -> %>
-                Reading gateway services…
+                Reading {@plural}…
               <% @data.snapshot == nil -> %>
-                No service data available.
-              <% @services == [] -> %>
-                The gateway reported no services.
+                No data available.
+              <% @items == [] -> %>
+                No {@plural} reported.
               <% true -> %>
-                No services match these filters. <button phx-click="clear">Clear filters</button>
+                No {@plural} match these filters. <button phx-click="clear">Clear filters</button>
             <% end %>
           </div>
           <div class="panel-foot">
-            <span>{length(@rows)} of {length(@services)} services</span>
+            <span>{length(@rows)} of {length(@items)} {@plural}</span>
             <span>Auto-refresh every 30s</span>
           </div>
         </section>
@@ -306,19 +372,28 @@ defmodule GaoSenseWeb.DashboardLive do
           <.dm_table :if={@data.history != []} id="history" data={@data.history}>
             <:col :let={{at, _}} label="Time">{time(at)}</:col>
             <:col :let={{_, err}} label="Result">
-              {if err, do: explain(err), else: "Snapshot updated"}
+              {if err, do: message(@mode, err), else: "Snapshot updated"}
             </:col>
           </.dm_table>
           <div class="panel-foot">Last 12 polls since the monitor started</div>
         </section>
         <footer>
-          {if @mode == :demo,
-            do: "Sample data only. No gateway connected.",
-            else:
-              if(@management,
-                do: "OPNsense API · NTP control enabled",
-                else: "OPNsense API · Read-only monitoring"
-              )}
+          {cond do
+            @mode == :demo ->
+              "Sample data only. No gateway connected."
+
+            @page == "interfaces" ->
+              "Local · Up means administratively enabled. Carrier and reachability are not tested."
+
+            @mode == :local ->
+              "Local · Read-only process observations. A visible process does not establish service health."
+
+            @management ->
+              "OPNsense API · NTP control enabled"
+
+            true ->
+              "OPNsense API · Read-only monitoring"
+          end}
         </footer>
       </main>
     </div>

@@ -28,7 +28,7 @@ defmodule GaoSenseWeb.Router do
       :demo ->
         conn
 
-      :gateway ->
+      mode when mode in [:gateway, :local] ->
         Plug.BasicAuth.basic_auth(conn,
           username: "operator",
           password: System.fetch_env!("GAOSENSE_CONSOLE_PASSWORD"),
