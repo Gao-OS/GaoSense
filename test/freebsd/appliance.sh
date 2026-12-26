@@ -3,10 +3,11 @@
 set -eu
 [ "$(uname -s)" = FreeBSD ] && [ "${1:-}" = --ephemeral-ci ] &&
   [ "$(sysctl -n kern.vm_guest)" != none ] && [ "$(id -u)" = 0 ] &&
+  [ ! -e /conf ] && [ ! -L /conf ] &&
   [ ! -e /usr/local/opnsense ] && [ ! -e /usr/local/etc/gaosense.password ] &&
   [ ! -e /usr/local/libexec/gaosense ] && [ ! -e /usr/local/libexec/gaosense-configd ] &&
   [ ! -e /etc/rc.conf.d/gaosense ] && [ ! -e /var/db/gaosense-configd ] &&
-  [ ! -e /var/run/gaosense-configd ] || exit 64
+  [ ! -e /usr/local/sbin/gaosense-import ] && [ ! -e /var/run/gaosense-configd ] || exit 64
 
 export LANG=C.UTF-8 LC_ALL=C.UTF-8 MIX_ENV=prod
 export HEX_CACERTS_PATH=/usr/local/share/certs/ca-root-nss.crt
@@ -48,6 +49,8 @@ grep '/libexec/gaosense/erts-.*bin/beam.smp' /tmp/gaosense-files
 grep '/libexec/gaosense-configd/erts-.*bin/beam.smp' /tmp/gaosense-files
 grep '/etc/rc.d/gaosense$' /tmp/gaosense-files
 grep '/etc/rc.d/gaosense_configd$' /tmp/gaosense-files
+grep '/sbin/gaosense-import$' /tmp/gaosense-files
+grep '/gaosense-configd/lib/xmerl-.*ebin/xmerl_sax_parser.beam$' /tmp/gaosense-files
 grep '/licenses/duskmoon_icons/LICENSE$' /tmp/gaosense-files
 grep '/licenses/Apache-2.0.txt$' /tmp/gaosense-files
 if grep -E '(/releases/COOKIE|/gaosense.password|/\.env)$' /tmp/gaosense-files; then exit 1; fi
@@ -147,6 +150,59 @@ configd_eval nobody '
   true = reason in [:eacces, :eperm]
 '
 echo "Unrelated account could not open the control socket"
+# Exercise the installed, privilege-dropping importer on unmodified
+# upstream files. Both service UIDs must remain unable to open the XML.
+fixture="$root/opnsense-fixtures/src"
+confdir=/usr/local/opnsense/service/conf
+importer=/usr/local/sbin/gaosense-import
+snapshot="$state/compatibility.json"
+install -d -o root -g wheel -m 0700 /conf
+install -m 0640 "$fixture/etc/config.xml.sample" /conf/config.xml
+install -d -m 0755 /usr/local/opnsense/service "$confdir" "$confdir/actions.d"
+install -m 0644 "$fixture"/opnsense/service/conf/actions.d/actions_*.conf "$confdir/actions.d/"
+test "$(find "$confdir/actions.d" -name 'actions_*.conf' | wc -l | tr -d ' ')" -eq 31
+configd_eval _gsconfigd '
+  {:error, :eacces} = File.read("/conf/config.xml")
+  {:error, :not_imported} = GaoSense.Configd.Client.compatibility()
+'
+if "$importer" /tmp/untrusted; then exit 1; fi
+"$importer"
+test "$(stat -f '%u:%g:%Lp' "$snapshot")" = "$cfg_uid:$gid:600"
+cmp "$fixture/etc/config.xml.sample" /conf/config.xml
+configd_eval _gaosense '
+  alias GaoSense.Configd.Client
+  {:error, :eacces} = File.read("/conf/config.xml")
+  {:error, :eacces} = File.read("/var/db/gaosense-configd/compatibility.json")
+  {:ok, %{config: config, actions: actions} = imported} = Client.compatibility()
+  {:ok, %{compat: ^imported}} = Client.snapshot()
+  %{hostname: "OPNsense", domain: "internal", sections: 11} = config
+  [{"wan", "mismatch1"}, {"lan", "mismatch0"}] = for i <- config.interfaces, do: {i.id, i.device}
+  366 = length(actions)
+  137 = Enum.count(actions, & &1.parameterized)
+  ["interface.show.interfaces", "interface.show.memory", "system.show.mbuf"] =
+    for a <- actions, a.native, do: a.name
+  {:ok, %{value: rows}} = Client.invoke("interface.show.interfaces")
+  true = Enum.any?(rows, &(&1.name == "lo0"))
+  for action <- ["interface.show.memory", "system.show.mbuf"] do
+    {:ok, %{value: %{used: _, total: _}}} = Client.invoke(action)
+  end
+  for a <- actions, not a.native do
+    {:error, :catalog_only} = Client.invoke(a.name)
+  end
+  {:error, :unknown_action} = Client.invoke("settings.status")
+  IO.puts("Verified all 366 upstream actions including 3 native reads and 363 catalog-only entries")
+'
+digest=$(sha256 -q "$snapshot")
+printf '%s\n' '<opnsense><bad>' > /conf/config.xml
+if "$importer"; then exit 1; fi
+test "$digest" = "$(sha256 -q "$snapshot")"
+install -m 0600 "$fixture/etc/config.xml.sample" /conf/config.xml
+printf '%s\n' '[show.mbuf]' 'type:none' > "$confdir/actions_system.conf"
+chmod 0644 "$confdir/actions_system.conf"
+if "$importer"; then exit 1; fi
+test "$digest" = "$(sha256 -q "$snapshot")"
+rm "$confdir/actions_system.conf"
+echo "Invalid XML and conflicting action overlays preserved the prior snapshot"
 "$cfg_rc" onestop
 if "$cfg_rc" onestatus; then exit 1; fi
 
@@ -245,6 +301,8 @@ check_console delegated
 pkg delete -y os-gaosense
 test ! -f "$rc"
 test ! -f "$cfg_rc"
+test ! -f "$importer"
+test -f "$snapshot"
 test ! -e /var/run/gaosense.pid
 test ! -e /var/run/gaosense-child.pid
 test ! -e /var/run/gaosense-configd.pid

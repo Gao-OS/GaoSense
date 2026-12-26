@@ -1,0 +1,10 @@
+#!/bin/sh
+# Local operator command. The launcher always selects the installed paths.
+set -eu
+if [ "$#" -ne 0 ] || [ "$(/usr/bin/id -u)" != 0 ]; then
+    echo 'Run gaosense-import locally as root with no arguments.' >&2
+    exit 64
+fi
+cd /
+exec /usr/bin/env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin HOME=/nonexistent \
+    LANG=C.UTF-8 LC_ALL=C.UTF-8 /usr/local/libexec/gaosense-launch import

@@ -14,6 +14,8 @@ defmodule GaoSense.Configd do
     path = Keyword.get(opts, :path, "/var/db/gaosense-configd/settings")
     socket = Keyword.get(opts, :socket, "/var/run/gaosense-configd/control.sock")
 
+    catalog = Path.join(Path.dirname(path), "compatibility.json")
+
     changed = fn ->
       if pid = Process.whereis(Monitor), do: send(pid, :settings_changed)
     end
@@ -28,7 +30,7 @@ defmodule GaoSense.Configd do
        name: Monitor,
        settings: Settings,
        read: Keyword.get(opts, :read, &GaoSense.Configd.Diagnostics.sample/0)},
-      {Socket, path: socket, handler: &Protocol.handle/1}
+      {Socket, path: socket, handler: &Protocol.handle(&1, catalog)}
     ]
 
     Supervisor.init(children, strategy: :rest_for_one)

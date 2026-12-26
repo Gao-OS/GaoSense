@@ -75,6 +75,16 @@ adding points to history. When the socket is unavailable, the console
 shows the error and disables interval controls. Returning to direct reads
 requires an explicit change to the [service configuration](../opnsense/sysutils/gaosense#separate-daemon).
 
+### Read-only compatibility layer
+
+An operator starts [gaosense-import](../opnsense/sysutils/gaosense#native-import)
+locally. The launcher opens the installed XML, drops privileges and starts a
+one-shot Elixir process. The process reads the action files and publishes a
+private, filtered snapshot. Configd serves the latest successful import to
+the console alongside live diagnostics. A definition can only select one of
+three compiled diagnostic mappings. Generic command execution and changes
+to the original configuration remain outside GaoSense.
+
 ## OTP supervision
 
 A single console instance manages one appliance. Phoenix.PubSub, the task

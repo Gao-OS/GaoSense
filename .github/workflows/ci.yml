@@ -46,6 +46,19 @@ jobs:
       - run: mix format --check-formatted
       - run: mix compile --warnings-as-errors
       - run: mix test --warnings-as-errors
+      - name: Fetch pinned OPNsense source fixtures for the compatibility test
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: opnsense/core
+          ref: 48ca8f6ecebc48f008502ae357315ab1094d610a
+          persist-credentials: false
+          path: opnsense-fixtures
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /src/etc/config.xml.sample
+            /src/opnsense/service/conf/actions.d/
+      - name: Compare every action property with the upstream INI reader
+        run: python3 ../test/compare_actions.py
       - run: MIX_ENV=prod mix release
 
   console:
@@ -155,6 +168,17 @@ jobs:
             Mk
             Scripts
             Templates
+      - name: Fetch pinned OPNsense source fixtures for the compatibility test
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: opnsense/core
+          ref: 48ca8f6ecebc48f008502ae357315ab1094d610a
+          persist-credentials: false
+          path: opnsense-fixtures
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /src/etc/config.xml.sample
+            /src/opnsense/service/conf/actions.d/
       - name: Stage the native plugin
         run: |
           mkdir -p plugin-builder/sysutils

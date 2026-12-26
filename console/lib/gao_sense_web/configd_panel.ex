@@ -21,7 +21,8 @@ defmodule GaoSenseWeb.ConfigdPanel do
          do: assign(socket, ticket: nil, notice: "The trial is no longer active."),
          else: socket
 
-    {:ok, assign(socket, settings: settings, choices: @intervals)}
+    compat = assigns.snapshot && assigns.snapshot[:compat]
+    {:ok, assign(socket, settings: settings, choices: @intervals, compat: compat)}
   end
 
   @impl true
@@ -146,6 +147,20 @@ defmodule GaoSenseWeb.ConfigdPanel do
         </p>
         <p :if={!@snapshot.mbuf}>Network buffer counts unavailable.</p>
       </section>
+      <div :if={@snapshot && @compat == :invalid} class="problem" role="status">
+        The OPNsense snapshot could not be read. Run <code>gaosense-import</code>
+        again on the gateway.
+      </div>
+      <p :if={@snapshot && is_nil(@compat)}>
+        To inspect OPNsense interface mappings and actions, run <code>gaosense-import</code>
+        on the gateway.
+      </p>
+      <.live_component
+        :if={is_map(@compat)}
+        module={GaoSenseWeb.NativePanel}
+        id="native-panel"
+        compat={@compat}
+      />
       <p :if={!@settings} class="empty">Waiting for a valid sample.</p>
     </div>
     """

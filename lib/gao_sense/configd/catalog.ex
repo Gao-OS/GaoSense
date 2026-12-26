@@ -1,0 +1,70 @@
+defmodule GaoSense.Configd.Catalog do
+  @moduledoc """
+  Allowlisted fields crossing the import, daemon and web boundaries.
+  Only projections reach this codec. No configuration tree or INI options.
+  """
+
+  @types ~w(none script script_output stream_output inline)
+  @native ~w(interface.show.interfaces interface.show.memory system.show.mbuf)
+  @max_bytes 393_216
+
+  def max_bytes, do: @max_bytes
+
+  # Accept only the versioned, bounded projection, including when loading
+  # from disk. Reconstruct all keys instead of forwarding arbitrary JSON.
+  def decode(%{
+        "imported_at" => time,
+        "config" => %{
+          "hostname" => hostname,
+          "domain" => domain,
+          "interfaces" => interfaces,
+          "sections" => count
+        },
+        "actions" => actions
+      })
+      when is_integer(time) and time >= 0 and is_list(interfaces) and length(interfaces) <= 512 and
+             is_integer(count) and count in 0..100_000 and
+             is_list(actions) and length(actions) in 1..2048 do
+    {:ok, _} = DateTime.from_unix(time, :millisecond)
+    rows = Enum.map(actions, &action/1)
+    names = Enum.map(rows, & &1.name)
+    true = names == Enum.sort(Enum.uniq(names))
+
+    {:ok,
+     %{
+       imported_at: time,
+       config: %{
+         hostname: optional(hostname, 253),
+         domain: optional(domain, 253),
+         sections: count,
+         interfaces: Enum.map(interfaces, &interface/1)
+       },
+       actions: rows
+     }}
+  rescue
+    _ -> {:error, :invalid_import}
+  end
+
+  def decode(_), do: {:error, :invalid_import}
+
+  defp optional(nil, _), do: nil
+  defp optional(value, limit), do: identifier(value, limit)
+
+  defp identifier(value, limit) when is_binary(value) and byte_size(value) in 1..limit//1 do
+    true = Regex.match?(~r/\A[A-Za-z0-9_][A-Za-z0-9_.-]*\z/, value)
+    value
+  end
+
+  defp interface(%{"id" => id, "device" => device, "enabled" => enabled})
+       when is_boolean(enabled) do
+    %{id: identifier(id, 64), device: optional(device, 64), enabled: enabled}
+  end
+
+  defp action(%{"name" => name, "type" => type, "parameterized" => params, "native" => native})
+       when is_binary(name) and byte_size(name) in 1..192 and type in @types and
+              is_boolean(params) and is_boolean(native) do
+    true = Regex.match?(~r/\A[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+\z/, name)
+    true = not native or (name in @native and type == "script_output" and not params)
+    %{name: name, type: type, parameterized: params, native: native}
+  end
+end

@@ -68,7 +68,7 @@ case "$1" in
         [ "${#GAOSENSE_CONSOLE_PASSWORD}" -ge 16 ] || fail "operator password too short"
         export GAOSENSE_CONSOLE_PASSWORD PHX_SERVER=true GAOSENSE_LOCAL=1
         ;;
-    start-configd)
+    start-configd|import)
         user=_gsconfigd
         uid=$cfg_uid
         tag=gaosense-configd
@@ -89,6 +89,24 @@ RELEASE_COOKIE=$(/usr/bin/hexdump -v -n 32 -e '1/1 "%02x"' /dev/urandom)
 export RELEASE_COOKIE
 export ERL_FLAGS='+fnu'
 export ERL_CRASH_DUMP_SECONDS=0 ERL_CRASH_DUMP=/dev/null
+
+if [ "$1" = import ]; then
+    # Only this one-shot process inherits an open, read-only descriptor.
+    # Never grant a service account permanent access to /conf.
+    xml=/conf/config.xml
+    [ -f "$xml" ] && [ ! -L "$xml" ] || fail "expected regular config.xml"
+    case "$(/usr/bin/stat -f '%u:%Lp' "$xml")" in
+        0:600|0:640|0:400|0:440) ;;
+        *) fail "expected private root-owned config.xml" ;;
+    esac
+    GAOSENSE_IMPORT_BYTES=$(/usr/bin/stat -f '%z' "$xml")
+    export GAOSENSE_IMPORT_BYTES
+    # Set both primary and supplementary groups without invoking an
+    # interactive login shell. The root directory stays unchanged.
+    exec /bin/timeout -k 3 45 /usr/sbin/chroot -u "$user" -g _gaosense -G _gaosense / \
+        /usr/local/libexec/gaosense-configd/bin/gao_sense_configd eval \
+        'GaoSense.Configd.Import.run()' < "$xml"
+fi
 
 exec /usr/sbin/daemon -cf -S -T "$tag" -u "$user" \
     -P "/var/run/$tag.pid" -p "/var/run/$tag-child.pid" \

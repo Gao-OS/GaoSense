@@ -129,3 +129,43 @@ body {
   .gs nav {gap:8px;justify-content:space-between}
   .gs nav button {font-size:12px}
 }
+
+.gs .native {overflow-wrap:anywhere}
+.gs .native-head, .gs .native-pages {display:flex; flex-wrap:wrap; align-items:center; gap:6px}
+.gs .native-head {justify-content:space-between}
+.gs .native-head h2, .gs .native-head p {margin:0}
+.gs .native-head p {font-size:13px; font-variant-numeric:tabular-nums}
+.gs .native-head span {display:inline-block}
+.gs .native-head span:before {content:"· "}
+.gs .native-mapping {display:grid; grid-template-columns:1fr 2fr; gap:24px; padding:18px 0; margin:16px 0 20px; border-block:1px solid var(--line)}
+.gs .native h3, .gs .native dt {font-size:14px; font-weight:640}
+.gs .native dt + dd {margin:3px 0 0}
+.gs .native dd + dt {margin-top:10px}
+.gs .native ul {margin:5px 0 0; max-height:200px; overflow:auto}
+.gs .native li {display:grid; grid-template-columns:1fr auto 2fr auto; gap:12px; align-items:center; padding:7px 0; color:var(--subtle); font-size:13px}
+.gs .native li + li {border-top:1px solid #eef2f5}
+.gs .native-enabled {color:var(--accent); font-weight:600}
+.gs .native .tools {padding:10px 0 16px}
+.gs .native input {padding-inline:12px}
+.gs #native-actions th:first-child {width:40%}
+.gs #native-actions tr {background:white}
+.gs #native-actions tbody tr:hover td {background:#f8fcfc}
+.gs #native-actions th, .gs #native-actions td {padding:10px; height:auto}
+.gs .native .panel-foot {padding:14px 0 0; flex-wrap:wrap}
+.gs .native-pages button {padding:7px 10px; font-weight:600; border-radius:7px; color:var(--accent); background:#e1f5f0}
+.gs .native-pages button:disabled {color:#607485; background:#eff3f6; cursor:default}
+@media(max-width:700px) {
+  .gs .native-head span {display:block}
+  .gs .native-head span:before {content:none}
+  .gs .native-mapping {grid-template-columns:1fr; gap:16px}
+  .gs .native dl {display:grid; grid-template-columns:auto minmax(0,1fr); gap:6px 16px}
+  .gs .native dt + dd, .gs .native dd + dt {margin:0}
+  .gs .native li {grid-template-columns:1fr auto 1fr auto; gap:6px}
+  .gs #native-actions thead {display:none}
+  .gs #native-actions tr {display:grid; grid-template-columns:minmax(0,1fr) auto; gap:3px 8px; padding:12px 0; border-top:1px solid var(--line)}
+  .gs #native-actions td {display:block; padding:0; border:0; font-size:12px}
+  .gs #native-actions td:first-child {grid-column:1/-1}
+  .gs #native-actions td:before {display:none}
+  .gs #native-actions td:nth-child(3):before {display:inline; content:"Parameters · "}
+  .gs #native-actions td:last-child {grid-column:2; grid-row:2/4; align-self:center}
+}

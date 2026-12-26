@@ -3,9 +3,12 @@ defmodule GaoSense.Configd.Client do
   Local, one-request client. Connect only to the provisioned Configd socket.
   Callers choose a typed action. A lost write acknowledgement is never replayed.
   """
+  alias GaoSense.Configd.Catalog
+
   @path "/var/run/gaosense-configd/control.sock"
   @errors ~w(invalid_request unavailable starting timeout unsupported invalid_response
-             invalid_ticket invalid_interval busy stale_revision unchanged storage)a
+             invalid_ticket invalid_interval busy stale_revision unchanged storage not_imported
+             invalid_import unknown_action catalog_only)a
   @errors_by_name Map.new(@errors, &{Atom.to_string(&1), &1})
   @states %{"running" => :running, "stopped" => :stopped, "unknown" => :unknown}
   @intervals [5, 10, 15, 30, 60]
@@ -13,6 +16,15 @@ defmodule GaoSense.Configd.Client do
   def snapshot(path \\ @path), do: call(path, ["monitor.snapshot"], &sample/1)
   def status(path \\ @path), do: call(path, ["settings.status"], &settings/1)
   def refresh(path \\ @path), do: call(path, ["monitor.refresh"], &ack/1)
+
+  def compatibility(path \\ @path), do: call(path, ["compat.snapshot"], &compatibility_reply/1)
+
+  def invoke(name, path \\ @path)
+
+  def invoke(name, path) when is_binary(name) and byte_size(name) in 1..192,
+    do: call(path, ["compat.invoke", name], &diagnostic(name, &1))
+
+  def invoke(_, _), do: {:error, :invalid_request}
 
   def stage(revision, interval, path \\ @path),
     do: call(path, ["settings.stage", revision, interval], &ticket/1)
@@ -69,16 +81,18 @@ defmodule GaoSense.Configd.Client do
      %{revision: rev, interval: sec, confirmed: saved, pending: pending, remaining_ms: remaining}}
   end
 
-  defp sample(%{
-         "version" => version,
-         "interfaces" => interfaces,
-         "services" => processes,
-         "visibility" => visibility,
-         "sampled_at" => time,
-         "settings" => config,
-         "traffic" => traffic,
-         "mbuf" => mbuf
-       })
+  defp sample(
+         %{
+           "version" => version,
+           "interfaces" => interfaces,
+           "services" => processes,
+           "visibility" => visibility,
+           "sampled_at" => time,
+           "settings" => config,
+           "traffic" => traffic,
+           "mbuf" => mbuf
+         } = payload
+       )
        when is_binary(version) and
               is_list(interfaces) and is_list(processes) and visibility in ["restricted", "full"] do
     {:ok, settings} = settings(config)
@@ -90,10 +104,36 @@ defmodule GaoSense.Configd.Client do
        services: Enum.map(processes, &row/1),
        visibility: if(visibility == "full", do: :full, else: :restricted),
        sampled_at: DateTime.from_unix!(time, :millisecond),
+       compat: compatibility_field(payload["compat"]),
        settings: settings,
        traffic: counters(traffic),
        mbuf: buffers(mbuf)
      }}
+  end
+
+  defp compatibility_reply(value) do
+    with {:ok, data} <- Catalog.decode(value) do
+      {:ok, %{data | imported_at: DateTime.from_unix!(data.imported_at, :millisecond)}}
+    end
+  end
+
+  defp compatibility_field(nil), do: nil
+
+  defp compatibility_field(value) do
+    case compatibility_reply(value) do
+      {:ok, catalog} -> catalog
+      _ -> :invalid
+    end
+  end
+
+  defp diagnostic(name, %{"value" => value, "sampled_at" => time}) when not is_nil(value) do
+    data =
+      case name do
+        "interface.show.interfaces" -> counters(value)
+        n when n in ["interface.show.memory", "system.show.mbuf"] -> buffers(value)
+      end
+
+    {:ok, %{value: data, sampled_at: DateTime.from_unix!(time, :millisecond)}}
   end
 
   defp row(%{"name" => name, "description" => description, "status" => status})

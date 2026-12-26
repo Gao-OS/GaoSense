@@ -53,6 +53,17 @@ shows network counters and lets an operator try a sampling interval for 60
 seconds. [Mobile view](docs/images/monitor-mobile.png). Both previews use
 sample data.
 
+## OPNsense compatibility
+
+Version 0.3.0 adds a [read-only local import](opnsense/sysutils/gaosense#native-import).
+The Monitor tab displays interface assignments and a searchable action catalog.
+The pinned core fixture has 366 actions. Three map to native diagnostics.
+The rest stay with stock configd. See [supported formats and limits](configd#native-import).
+
+![Imported OPNsense sample and native actions](docs/images/native.png)
+
+[Mobile preview](docs/images/native-mobile.png)
+
 ## Development
 
 From the repository root, test the core, standalone daemon and console.

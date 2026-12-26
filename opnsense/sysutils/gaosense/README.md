@@ -1,6 +1,6 @@
 # os-gaosense
 
-Version 0.2.0 ships two independently supervised Elixir releases for an
+Version 0.3.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. Both services are disabled on first install.
 
 | rc.d service | Runs as | Role |
@@ -112,6 +112,29 @@ the daemon's private state directory.
 
 Confirmed settings survive a daemon restart. Verify that `/var/db` is
 persistent on your appliance before relying on them across reboots.
+
+### Native import
+
+Once the separate daemon is selected, run `/usr/local/sbin/gaosense-import`
+as root on the lab appliance. The command takes no arguments. It reads
+`/conf/config.xml` and the installed action definitions under
+`/usr/local/opnsense/service/conf`. The launcher requires a regular,
+root-owned XML file with mode 0400, 0440, 0600 or 0640. Keep its original
+permissions. If a check fails, inspect the source and installation locally.
+Do not grant either service account direct read access.
+
+The launcher passes an open read-only descriptor to a short-lived importer
+running as `_gsconfigd`. That process needs read access to the action files.
+Only the [selected fields](../../../configd#native-import) are published to
+`/var/db/gaosense-configd/compatibility.json` with mode 0600. The entire
+operation is local and can run with both services stopped.
+
+Open **Monitor → OPNsense snapshot** to check the timestamp, configured
+interfaces and action counts. Live sampling continues independently. Rerun
+the import after configuration changes, plugin changes or upgrades. The
+snapshot is manual. An import error keeps the previous successful result.
+Remove the snapshot to withdraw it without changing the source. It survives
+package removal along with the monitor settings.
 
 ### Boot and shutdown
 
