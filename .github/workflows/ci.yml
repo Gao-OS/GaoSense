@@ -202,3 +202,25 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+  opnsense:
+    name: OPNsense 26.7 boot and persistence
+    needs: appliance
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: os-gaosense-freebsd-15.1-amd64
+          path: dist
+      - name: Prepare an isolated serial guest
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 genisoimage python3-pexpect acl
+          if test -e /dev/kvm; then sudo setfacl -m u:$(id -un):rw /dev/kvm; fi
+      - name: Check native package and configuration across reboot
+        run: bash test/opnsense/run.sh --ephemeral-ci

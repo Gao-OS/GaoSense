@@ -1,0 +1,108 @@
+"""Boot only the throwaway Nano disk created by run.sh. No network backend."""
+
+import os
+import re
+import sys
+import time
+
+import pexpect
+
+
+def qemu_args():
+    kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
+    print("QEMU accelerator", "KVM" if kvm else "TCG", flush=True)
+    return [
+        "-machine", "pc,accel=kvm" if kvm else "pc,accel=tcg",
+        "-cpu", "host" if kvm else "max",
+        "-m", "3072", "-smp", "2", "-boot", "c",
+        "-display", "none", "-monitor", "none", "-serial", "stdio",
+        "-smbios", "type=1,product=GaoSense-Disposable-26.7",
+        "-drive", "file=system.raw,format=raw,if=virtio",
+        "-drive", "file=trial.iso,format=raw,if=ide,index=2,media=cdrom,readonly=on",
+        # Two separate hubs with exactly one port each, no TAP or user networking.
+        "-netdev", "hubport,id=lan,hubid=1",
+        "-device", "virtio-net-pci,netdev=lan,mac=52:54:00:12:00:01",
+        "-netdev", "hubport,id=wan,hubid=2",
+        "-device", "virtio-net-pci,netdev=wan,mac=52:54:00:12:00:02",
+    ]
+
+
+def login(vm):
+    # Leave the importer and default interface assignment countdown alone.
+    which = vm.expect([r"(?i)\blogin:\s*", r"Enter an option:"], timeout=360)
+    if which == 0:
+        vm.send("root\r")
+        vm.expect(r"(?i)password:", timeout=30)
+        vm.send("opnsense\r")  # factory console on the image with the pinned digest
+        vm.expect("Enter an option:", timeout=60)
+    vm.send("8\r")
+    vm.expect(r"#\s", timeout=30)
+
+
+def guest(vm, phase):
+    print(f"OPNsense {phase} boot reached the local console", flush=True)
+    vm.send("/bin/sh -c 'mkdir -p /tmp/gslab && "
+            "mount -t cd9660 -o ro /dev/cd0 /tmp/gslab && "
+            f"/bin/sh /tmp/gslab/guest.sh {phase} || echo GS-ERROR'\r")
+    until = time.monotonic() + 240
+    while True:
+        result = vm.expect([r"\nGS-STEP ([a-zA-Z0-9._ /-]{1,120})\r*\n",
+                            rf"\nGS-DONE {phase}\r*\n", r"\nGS-ERROR\r*\n"],
+                           timeout=max(1, until - time.monotonic()))
+        if result == 0:
+            print("   ", vm.match.group(1), flush=True)
+        elif result == 1:
+            vm.expect(r"#\s", timeout=30)
+            return
+        else:
+            raise RuntimeError("guest check failed")
+
+
+def diagnostic(output):
+    # No raw transcript. Exclude private configuration, login material,
+    # HTML, tickets, service logs and cloud runner command sequences.
+    pattern = re.compile(
+        r"^(?:qemu-system-x86_64:|OPNsense [0-9]|FreeBSD [0-9]|GS-|"
+        r"mount(?:_cd9660)?:|ld-elf\.so\.1:|pkg:|kldload:|vtnet[01]:|"
+        r"Gateway request failed|GaoSense import failed|gaosense:|"
+        r"Loading kernel|Mounting filesystems|Launching the init|Starting |"
+        r"Enter an option|login:|Login incorrect|No interfaces found|"
+        r"panic:|mountroot>|Enter the WAN|Enter the LAN|Press any key|"
+        r"Do you want|Configuring |Rebooting|Trying to mount|"
+        r"/tmp/gslab/guest.sh:|/bin/sh:|/dev/cd0:|sh:)")
+    lines = []
+    for line in output.splitlines():
+        if pattern.search(line) and not re.search(r"secret|password|cookie|token|key:", line, re.I):
+            lines.append(re.sub(r"[^a-zA-Z0-9._ /:=()?-]", "", line[:180]))
+    for line in lines[-18:]:
+        print("  guest |", line)
+
+
+def main(directory):
+    vm = pexpect.spawn("qemu-system-x86_64", qemu_args(), cwd=directory,
+                       encoding="utf-8", codec_errors="replace", echo=False)
+    try:
+        login(vm)
+        guest(vm, "first")
+        print("Requesting a clean OPNsense reboot", flush=True)
+        vm.send("/sbin/shutdown -r now\r")
+        login(vm)
+        guest(vm, "second")
+        vm.send("/sbin/shutdown -p now\r")
+        vm.expect(pexpect.EOF, timeout=120)
+        vm.close()
+        if vm.exitstatus != 0:
+            raise RuntimeError("unexpected emulator exit")
+        print("Verified package lifecycle and persistent LAN address across OPNsense reboot")
+    except (pexpect.TIMEOUT, pexpect.EOF, RuntimeError) as error:
+        print("OPNsense lab stopped", type(error).__name__, file=sys.stderr)
+        diagnostic(vm.before or "")
+        return 1
+    finally:
+        if vm.isalive():
+            vm.close(force=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1]))
