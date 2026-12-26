@@ -87,6 +87,106 @@ connect_from 192.168.1.2
 jexec "$gw" /sbin/pfctl -d
 connect_from 192.0.2.2
 cmp /conf/config.xml opnsense-fixtures/src/etc/config.xml.sample
+echo "Verified offline PF preview and isolated LAN policy on the pinned OPNsense sample"
+
+# Three disconnected VNETs. The upstream peer has no route back to LAN.
+wan="gs_upstream_$$"
+jail -c name="$wan" path=/ persist vnet
+created="$wan $created"
+uplink=$(ifconfig epair create)
+outside=${uplink%a}b
+ifconfig "$uplink" vnet "$gw"
+ifconfig "$outside" vnet "$wan"
+jexec "$gw" ifconfig "$uplink" name mismatch1
+jexec "$wan" ifconfig "$outside" name peer0
+jexec "$gw" ifconfig mismatch1 inet 192.0.2.1/24 up
+jexec "$wan" ifconfig peer0 inet 192.0.2.9/24 up
+jexec "$lan" route add default 192.168.1.1
+jexec "$gw" sysctl net.inet.ip.forwarding=1
+jexec "$wan" nc -4 -d -k -l 8080 >/dev/null &
+jexec "$lan" nc -4 -d -k -l 8443 >/dev/null &
+guard=/usr/local/sbin/gaosense-gateway
+rc=/usr/local/etc/rc.d/gaosense_gateway
+run=/var/run/gaosense-gateway
+[ ! -e "$run" ] && [ ! -L "$run" ] || exit 64
+control() { jexec "$gw" "$guard" "$@"; }
+pf() { jexec "$gw" /sbin/pfctl "$@"; }
+diagnose() {
+    echo "Isolated policy trial failed. Inspecting only the synthetic test policy."
+    pf -P -sr
+    pf -P -sn
+    pf -P -a gaosense -o none -nvf "$preview"
+    pf -P -a gaosense -sr
+    pf -P -a gaosense -sn
+    control status
+    exit 1
+}
+trial() {
+    if ! result=$(control "$@"); then diagnose; fi
+    ticket=$(printf '%s\n' "$result" | sed -n 's/.*"id":"\([a-f0-9]*\)".*/\1/p')
+    test "${#ticket}" -eq 48
+}
+outbound() { jexec "$lan" nc -4 -n -z -w 2 -s 192.168.1.2 192.0.2.9 8080; }
+forwarded() { jexec "$wan" nc -4 -n -z -w 2 192.0.2.1 9443; }
+active() {
+    if connect_from 192.168.1.2; then diagnose; fi
+    outbound || diagnose
+    forwarded || diagnose
+}
+original() {
+    connect_from 192.168.1.2 || diagnose
+    if outbound || forwarded; then diagnose; fi
+}
+echo "Verifying digest-bound policy handoff"
+summary=$(jexec "$gw" "$operator" plan < test/freebsd/policy.json)
+sha=$(printf '%s\n' "$summary" | sed -n 's/.*"sha256":"\([0-9a-f]*\)".*/\1/p')
+test "$sha" = "$(sha256 -q "$preview")"
+if printf '%s\n' '{"rules":[]}' | jexec "$gw" "$operator" plan; then exit 1; fi
+test "$sha" = "$(sha256 -q "$preview")"
+jexec "$gw" "$rc" onestart
+tries=0
+until control status >/dev/null; do
+    tries=$((tries + 1))
+    test "$tries" -lt 15
+    sleep 1
+done
+if control firewall 0 "$sha"; then exit 1; fi
+# Drop transit by default. Only the owned anchor provides the explicit
+# passes and translation. Management remains open in the parent policy.
+pf -f - <<'RULES'
+nat-anchor "gaosense"
+rdr-anchor "gaosense"
+block drop in all
+pass out all no state
+pass in on mismatch0 inet proto tcp to 192.168.1.1 port 443 no state
+anchor "gaosense"
+RULES
+pf -e
+parent=$(pf -P -sr; pf -P -sn)
+original
+if control firewall 0 "$(sha256 -q /conf/config.xml)"; then exit 1; fi
+echo "Switching the reserved anchor with a managed filter, SNAT and port forward"
+trial firewall 0 "$sha"
+active
+control cancel "$ticket"
+original
+echo "Verified cancellation returned to an empty anchor and restored management"
+trial firewall 0 "$sha"
+control confirm "$ticket"
+active
+trial restore 1
+original
+control cancel "$ticket"
+active
+trial restore 1
+control confirm "$ticket"
+original
+test "$parent" = "$(pf -P -sr; pf -P -sn)"
+test -z "$(pf -P -a gaosense -sr; pf -P -a gaosense -sn)"
+control status | grep -qF '"revision":2'
+jexec "$gw" "$rc" onestop
+mv "$run" "$run.completed-pf-$$"
+cmp /conf/config.xml opnsense-fixtures/src/etc/config.xml.sample
 rm "$preview"
 rmdir "$dir"
-echo "Verified offline PF preview and isolated LAN policy on the pinned OPNsense sample"
+echo "Verified PF filter, outbound NAT, port forward, cancellation and snapshot restore"

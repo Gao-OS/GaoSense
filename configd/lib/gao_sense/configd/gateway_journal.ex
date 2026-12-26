@@ -5,7 +5,7 @@ defmodule GaoSense.Configd.GatewayJournal do
   filesystem directory is private to the independent watchdog.
   """
   import Bitwise, only: [band: 2]
-  alias GaoSense.Configd.{GatewayAdapter, NetworkAdapter}
+  alias GaoSense.Configd.{GatewayAdapter, NetworkAdapter, PFAnchor}
 
   @max 9_223_372_036_854_775_807
   @limit 16
@@ -24,10 +24,19 @@ defmodule GaoSense.Configd.GatewayJournal do
     end
   end
 
-  def commit(%{revision: revision, pending: op, history: history})
+  def commit(%{revision: revision, pending: op, history: history} = record)
       when revision < @max and is_map(op) do
     op = if Map.has_key?(op, "network"), do: Map.put(op, "publishing", false), else: op
-    %{revision: revision + 1, history: [op | Enum.take(history, @limit - 1)], pending: nil}
+
+    next = %{
+      record
+      | revision: revision + 1,
+        history: [op | Enum.take(history, @limit - 1)],
+        pending: nil
+    }
+
+    # The active policy and its inverse outlive the bounded change history.
+    if op["action"] == "firewall", do: Map.put(next, :policy, op), else: next
   end
 
   def validate(
@@ -40,6 +49,7 @@ defmodule GaoSense.Configd.GatewayJournal do
       else: {:error, :invalid_parameters}
   end
 
+  def validate(%{"action" => "firewall"} = op), do: PFAnchor.validate(op)
   def validate(op), do: GatewayAdapter.validate(op)
 
   defp owner(path) do
@@ -59,7 +69,7 @@ defmodule GaoSense.Configd.GatewayJournal do
       when band(mode, 0o7777) == 0o600 and size in 37..16384 ->
         {:ok, <<"GGW1", digest::binary-size(32), body::binary>>} = File.read(path)
         ^digest = :crypto.hash(:sha256, body)
-        [revision, history, pending] = JSON.decode!(body)
+        [revision, history, pending | policy] = JSON.decode!(body)
         true = is_integer(revision) and revision in 0..@max
         true = length(history) == min(revision, @limit)
 
@@ -69,7 +79,17 @@ defmodule GaoSense.Configd.GatewayJournal do
         end)
 
         if pending != nil, do: :ok = validate(pending)
-        %{revision: revision, history: history, pending: pending}
+        record = %{revision: revision, history: history, pending: pending}
+        last = Enum.find(history, &(&1["action"] == "firewall"))
+
+        case policy do
+          [] when is_nil(last) ->
+            record
+
+          [op] when op == last or (is_nil(last) and revision > @limit) ->
+            :ok = PFAnchor.validate(op)
+            Map.put(record, :policy, op)
+        end
 
       _ ->
         :invalid
@@ -79,7 +99,7 @@ defmodule GaoSense.Configd.GatewayJournal do
   end
 
   def write(path, old, next, valid \\ fn -> true end) do
-    body = JSON.encode!([next.revision, next.history, next.pending])
+    body = JSON.encode!([next.revision, next.history, next.pending | List.wrap(next[:policy])])
     bytes = "GGW1" <> :crypto.hash(:sha256, body) <> body
     tmp = path <> "." <> Base.url_encode64(:crypto.strong_rand_bytes(16))
 

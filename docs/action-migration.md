@@ -4,7 +4,7 @@
 
 | Topic | Native | Partial | Local CLI | Catalog only | Total |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **Total** | 19 | 17 | 37 | 293 | 366 |
+| **Total** | 19 | 17 | 38 | 292 | 366 |
 | auth | 0 | 0 | 0 | 6 | 6 |
 | captiveportal | 0 | 0 | 0 | 10 | 10 |
 | configd | 1 | 1 | 0 | 1 | 3 |
@@ -12,7 +12,7 @@
 | dhcrelay | 0 | 0 | 0 | 1 | 1 |
 | dns | 0 | 0 | 0 | 2 | 2 |
 | dnsmasq | 1 | 0 | 0 | 6 | 7 |
-| filter | 0 | 0 | 13 | 22 | 35 |
+| filter | 0 | 0 | 14 | 21 | 35 |
 | firmware | 0 | 0 | 0 | 43 | 43 |
 | health | 0 | 0 | 0 | 3 | 3 |
 | hostwatch | 0 | 0 | 3 | 3 | 6 |
@@ -41,6 +41,7 @@
 - **Partial** supports a subset of the arguments, output or effects. Template reload stages a preview.
 - **Local CLI** requires a local root operator and matching definitions. Includes PF reads, gateway trials and service operations.
   The four network configuration actions cover individual static IPv4, VLAN and route changes only.
+  `filter.reload` updates the reserved GaoSense anchor only.
 - **Catalog only** can be inspected. GaoSense will refuse execution.
 
 Each name appears once. Separate GaoSense operations such as system overview, service discovery,
@@ -68,9 +69,9 @@ CI verifies this report against the pinned checkout.
 - **system** `system.cpu.stream`, `system.sysctl.values`
 - **template** `template.list`, `template.reload`
 
-## Local CLI (37)
+## Local CLI (38)
 
-- **filter** `filter.add.table`, `filter.delete.table`, `filter.diag.info`, `filter.diag.state_size`, `filter.diag.table_size`, `filter.diag.top`, `filter.find_table_references`, `filter.list.pfsync`, `filter.list.rule_ids`, `filter.list.states`, `filter.list.table`, `filter.list.tables`, `filter.rule.stats`
+- **filter** `filter.add.table`, `filter.delete.table`, `filter.diag.info`, `filter.diag.state_size`, `filter.diag.table_size`, `filter.diag.top`, `filter.find_table_references`, `filter.list.pfsync`, `filter.list.rule_ids`, `filter.list.states`, `filter.list.table`, `filter.list.tables`, `filter.reload`, `filter.rule.stats`
 - **hostwatch** `hostwatch.restart`, `hostwatch.start`, `hostwatch.stop`
 - **ids** `ids.restart`, `ids.start`, `ids.stop`
 - **interface** `interface.reconfigure`, `interface.route.del`, `interface.routes.configure`, `interface.show.bpf`, `interface.vlan.configure`
@@ -78,7 +79,7 @@ CI verifies this report against the pinned checkout.
 - **monit** `monit.reload`, `monit.restart`, `monit.start`, `monit.stop`
 - **netflow** `netflow.collect.restart`, `netflow.collect.start`, `netflow.collect.stop`, `netflow.restart`, `netflow.start`, `netflow.stop`
 
-## Catalog only (293)
+## Catalog only (292)
 
 - **auth** `auth.add.user`, `auth.ldap.cleanup`, `auth.list.groups`, `auth.sync.group`, `auth.sync.user`, `auth.user.changed`
 - **captiveportal** `captiveportal.allow`, `captiveportal.disconnect`, `captiveportal.fetch_template`, `captiveportal.list_clients`, `captiveportal.restart`, `captiveportal.set.session_restrictions`, `captiveportal.start`, `captiveportal.status`, `captiveportal.stop`, `captiveportal.strip_template`
@@ -87,7 +88,7 @@ CI verifies this report against the pinned checkout.
 - **dhcrelay** `dhcrelay.configure`
 - **dns** `dns.query`, `dns.reload`
 - **dnsmasq** `dnsmasq.list.dhcp_options`, `dnsmasq.list.dhcp_options6`, `dnsmasq.list.leases`, `dnsmasq.restart`, `dnsmasq.start`, `dnsmasq.stop`
-- **filter** `filter.flush.sources`, `filter.flush.states`, `filter.geoip.stats`, `filter.kill.gateway_states`, `filter.kill.state`, `filter.kill.states`, `filter.kill.table`, `filter.list.automatic_destination_nat`, `filter.list.automatic_source_nat`, `filter.list.diverts`, `filter.list.legacy_outbound_nat`, `filter.list.legacy_rules`, `filter.list.non_mvc_rules`, `filter.list.osfp`, `filter.read.log`, `filter.refresh_aliases`, `filter.reload`, `filter.schedule.bogons`, `filter.stream.log`, `filter.sync`, `filter.update.bogons`, `filter.update.geoip`
+- **filter** `filter.flush.sources`, `filter.flush.states`, `filter.geoip.stats`, `filter.kill.gateway_states`, `filter.kill.state`, `filter.kill.states`, `filter.kill.table`, `filter.list.automatic_destination_nat`, `filter.list.automatic_source_nat`, `filter.list.diverts`, `filter.list.legacy_outbound_nat`, `filter.list.legacy_rules`, `filter.list.non_mvc_rules`, `filter.list.osfp`, `filter.read.log`, `filter.refresh_aliases`, `filter.schedule.bogons`, `filter.stream.log`, `filter.sync`, `filter.update.bogons`, `filter.update.geoip`
 - **firmware** `firmware.audit`, `firmware.auto-update`, `firmware.changelog.cron`, `firmware.changelog.current`, `firmware.changelog.date`, `firmware.changelog.fetch`, `firmware.changelog.html`, `firmware.changelog.latest`, `firmware.changelog.list`, `firmware.changelog.remove`, `firmware.changelog.text`, `firmware.check`, `firmware.cleanup`, `firmware.configure`, `firmware.connection`, `firmware.details`, `firmware.feed`, `firmware.flush`, `firmware.health`, `firmware.install`, `firmware.license`, `firmware.local`, `firmware.lock`, `firmware.log.clear`, `firmware.log.show`, `firmware.plugin`, `firmware.poll`, `firmware.poweroff`, `firmware.probe`, `firmware.product`, `firmware.reboot`, `firmware.reinstall`, `firmware.reload`, `firmware.remote`, `firmware.remove`, `firmware.resync`, `firmware.running`, `firmware.status`, `firmware.sync`, `firmware.tiers`, `firmware.unlock`, `firmware.update`, `firmware.upgrade`
 - **health** `health.fetch`, `health.flush`, `health.list`
 - **hostwatch** `hostwatch.dump`, `hostwatch.dump_full`, `hostwatch.status`

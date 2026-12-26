@@ -13,7 +13,8 @@ defmodule GaoSense.Configd.Gateway do
     GatewayJournal,
     Import,
     NetworkAdapter,
-    NetworkConfig
+    NetworkConfig,
+    PFAnchor
   }
 
   @network %{
@@ -46,6 +47,7 @@ defmodule GaoSense.Configd.Gateway do
         record: record,
         adapter: Keyword.get(opts, :adapter, GatewayAdapter),
         network: Keyword.get(opts, :network, NetworkAdapter),
+        firewall: Keyword.get(opts, :firewall, PFAnchor),
         source: Keyword.get_lazy(opts, :source, &NetworkConfig.source/0),
         directory: Keyword.get(opts, :directory, @actions),
         timeout: Keyword.get(opts, :timeout_ms, 60_000),
@@ -119,31 +121,14 @@ defmodule GaoSense.Configd.Gateway do
     end
   end
 
-  defp dispatch([mode, rev, action, target, address], s) when mode in ["stage", "persist"] do
-    cond do
-      s.draining ->
-        {:reply, {:error, :draining}, s}
+  defp dispatch(["firewall", rev, sha], s) when is_binary(sha),
+    do: begin_trial(s, rev, fn -> prepare_policy(s, sha) end)
 
-      s.record.pending != nil ->
-        {:reply, {:error, :busy}, s}
+  defp dispatch(["restore", rev], s),
+    do: begin_trial(s, rev, fn -> prepare_policy(s, :restore) end)
 
-      rev != Integer.to_string(s.record.revision) ->
-        {:reply, {:error, :stale_revision}, s}
-
-      s.record.revision == 9_223_372_036_854_775_807 ->
-        {:reply, {:error, :storage}, s}
-
-      true ->
-        with {:ok, op} <- prepare(s, mode, action, target, address),
-             :ok <- GatewayJournal.validate(op),
-             next = %{s.record | pending: op},
-             :ok <- GatewayJournal.write(s.path, s.record, next) do
-          stage(%{s | record: next})
-        else
-          {:error, _} = error -> {:reply, error, s}
-        end
-    end
-  end
+  defp dispatch([mode, rev, action, target, address], s) when mode in ["stage", "persist"],
+    do: begin_trial(s, rev, fn -> prepare(s, mode, action, target, address) end)
 
   defp dispatch({verb, digest}, s) when verb in ["confirm", "cancel"] do
     cond do
@@ -160,6 +145,36 @@ defmodule GaoSense.Configd.Gateway do
 
   defp dispatch(_, s), do: {:reply, {:error, :invalid_request}, s}
 
+  defp begin_trial(s, rev, prepare) do
+    cond do
+      s.draining ->
+        {:reply, {:error, :draining}, s}
+
+      s.record.pending != nil ->
+        {:reply, {:error, :busy}, s}
+
+      rev != Integer.to_string(s.record.revision) ->
+        {:reply, {:error, :stale_revision}, s}
+
+      s.record.revision == 9_223_372_036_854_775_807 ->
+        {:reply, {:error, :storage}, s}
+
+      true ->
+        with {:ok, op} <- prepare.(),
+             :ok <- GatewayJournal.validate(op),
+             next = %{s.record | pending: op},
+             :ok <- GatewayJournal.write(s.path, s.record, next) do
+          stage(%{s | record: next})
+        else
+          {:error, _} = error -> {:reply, error, s}
+        end
+    end
+  end
+
+  defp prepare_policy(s, request) do
+    with :ok <- allowed(s, "filter.reload"), do: s.firewall.prepare(request, s.record[:policy])
+  end
+
   defp prepare(s, "stage", action, target, address) do
     with {:ok, verb} <- authorize(action, s.directory),
          do: s.adapter.prepare([verb, target, address])
@@ -172,9 +187,12 @@ defmodule GaoSense.Configd.Gateway do
     end
   end
 
-  defp network_allowed(s, action) do
-    with {:ok, name} <- Map.fetch(@network, action),
-         {:ok, defs} <- Import.inventory(s.directory),
+  defp network_allowed(s, action), do: allowed(s, @network[action])
+
+  defp allowed(_, nil), do: {:error, :denied}
+
+  defp allowed(s, name) do
+    with {:ok, defs} <- Import.inventory(s.directory),
          :local <- Actions.mode(name, defs[name]) do
       :ok
     else
@@ -197,10 +215,15 @@ defmodule GaoSense.Configd.Gateway do
 
   defp public(nil), do: nil
   defp public(%{"network" => op}), do: Map.put(public(op), "persistent", true)
+
+  defp public(%{"action" => "firewall"} = op),
+    do: %{"action" => "firewall", "target" => "gaosense", "sha256" => op["address"]}
+
   defp public(op), do: Map.delete(op, "baseline")
   defp expired?(s), do: s.deadline != nil and now() >= s.deadline
 
   defp device(%{record: %{pending: %{"network" => op}}} = s), do: {s.network, op}
+  defp device(%{record: %{pending: %{"action" => "firewall"} = op}} = s), do: {s.firewall, op}
   defp device(s), do: {s.adapter, s.record.pending}
 
   defp stage(s) do
@@ -259,7 +282,10 @@ defmodule GaoSense.Configd.Gateway do
   defp confirm(s) do
     record = GatewayJournal.commit(s.record)
 
-    with :after <- s.adapter.state(s.record.pending),
+    {adapter, op} = device(s)
+
+    with :after <- adapter.state(op),
+         :ok <- if(op["action"] == "firewall", do: allowed(s, "filter.reload"), else: :ok),
          :ok <- GatewayJournal.write(s.path, s.record, record, fn -> not expired?(s) end) do
       Logger.info("Gateway change confirmed at revision #{record.revision}")
       {:reply, {:ok, %{revision: record.revision}}, reset(s, record)}

@@ -1,6 +1,6 @@
 defmodule GaoSense.Configd.PFPreviewCLI do
   @moduledoc "Root-only offline preview. The installed checker never loads rules."
-  alias GaoSense.Configd.{Config, Limited, PFPreview}
+  alias GaoSense.Configd.{Config, Limited, PFPlan}
   import Bitwise, only: [band: 2]
 
   @source "/conf/config.xml"
@@ -11,9 +11,10 @@ defmodule GaoSense.Configd.PFPreviewCLI do
 
     result =
       try do
-        with {:ok, xml} <- read_source(),
+        with {:ok, plan} <- input(System.get_env("GAOSENSE_PF")),
+             {:ok, xml} <- read_source(),
              :ok <- ensure_directory() do
-          publish(xml, @directory, &syntax_check/1)
+          publish(xml, @directory, &syntax_check/1, plan)
         end
       catch
         _, _ -> {:error, :unavailable}
@@ -26,6 +27,72 @@ defmodule GaoSense.Configd.PFPreviewCLI do
       {:error, reason} ->
         IO.puts(:stderr, "PF preview failed (#{reason})")
         System.halt(1)
+    end
+  end
+
+  defp input("preview"), do: {:ok, nil}
+
+  defp input("plan") do
+    case IO.read(:stdio, 65_537) do
+      data when is_binary(data) and byte_size(data) in 1..65_536 -> {:ok, data}
+      _ -> {:error, :invalid_plan}
+    end
+  end
+
+  defp input(_), do: {:error, :invalid_parameters}
+
+  def digest(data), do: :crypto.hash(:sha256, data) |> Base.encode16(case: :lower)
+
+  # Rebuild the preview before admission. The SHA covers both the rendered
+  # policy and the exact appliance snapshot used for interface resolution.
+  def candidate(sha) do
+    with {:ok, xml} <- read_source(),
+         :ok <- ensure_directory(),
+         {:ok, preview} <- private_read(Path.join(@directory, "filter.preview"), 0),
+         do: verify_candidate(xml, preview, sha)
+  end
+
+  def private_read(path, uid) do
+    with {:ok, %{type: :regular, uid: ^uid, links: 1, mode: mode, size: size}} <-
+           File.lstat(path),
+         true <- band(mode, 0o7777) == 0o600 and size in 1..393_216,
+         {:ok, data} when is_binary(data) and byte_size(data) == size <-
+           File.open(path, [:read, :binary], &IO.binread(&1, size + 1)) do
+      {:ok, data}
+    else
+      _ -> {:error, :storage}
+    end
+  end
+
+  @doc false
+  def verify_candidate(xml, preview, sha) do
+    with true <- digest(preview) == sha,
+         ["# source " <> source | lines] <- String.split(preview, "\n"),
+         true <- digest(xml) == source,
+         encoded = for("# plan " <> chunk <- lines, do: chunk),
+         plan = if(encoded != [], do: Base.decode64!(Enum.join(encoded))),
+         {:ok, %{content: ^preview}} <- build(xml, plan) do
+      {:ok, preview}
+    else
+      _ -> {:error, :stale_preview}
+    end
+  rescue
+    _ -> {:error, :stale_preview}
+  end
+
+  defp build(xml, plan) do
+    with {:ok, policy} <- PFPlan.compile(xml, plan) do
+      # Short comment lines stay within the PF parser's line limit.
+      meta =
+        if plan do
+          for chunk <- String.codepoints(Base.encode64(plan)) |> Enum.chunk_every(128),
+              do: ["# plan ", chunk, "\n"]
+        else
+          []
+        end
+
+      bytes = IO.iodata_to_binary(["# source ", digest(xml), "\n", meta, policy.content])
+      {:ok, %{policy | content: bytes}}
     end
   end
 
@@ -54,8 +121,8 @@ defmodule GaoSense.Configd.PFPreviewCLI do
   # Trusted private directory, serialized by the operator lock. Keep the
   # previous valid preview unchanged on parser, storage or checker failure.
   @doc false
-  def publish(xml, directory, checker) do
-    with {:ok, preview} <- PFPreview.compile(xml) do
+  def publish(xml, directory, checker, plan \\ nil) do
+    with {:ok, preview} <- build(xml, plan) do
       destination = Path.join(directory, "filter.preview")
       path = destination <> "." <> Base.url_encode64(:crypto.strong_rand_bytes(12))
 
@@ -73,7 +140,10 @@ defmodule GaoSense.Configd.PFPreviewCLI do
                  :ok <- closed,
                  :ok <- verify(path, checker),
                  :ok <- File.rename(path, destination) do
-              {:ok, %{rules: preview.rules, disabled: preview.disabled, syntax: "ok"}}
+              {:ok,
+               preview
+               |> Map.delete(:content)
+               |> Map.merge(%{syntax: "ok", sha256: digest(preview.content)})}
             else
               {:error, :syntax} -> {:error, :syntax}
               _ -> {:error, :storage}

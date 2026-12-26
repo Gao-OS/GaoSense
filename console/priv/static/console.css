@@ -196,3 +196,87 @@ body {
   .gs .cfg-overview dl {grid-template-columns:repeat(2,minmax(0,1fr))}
   .gs .native .filters {gap:4px}
 }
+
+/* Network and firewall change planner */
+.gs .planner[hidden] {display:none}
+.gs .plan-top,.gs .plan-tabs,.gs .plan-mode,.gs .plan-head,.gs .plan-buttons,.gs .plan-row-actions,.gs .plan-kinds {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.gs .plan-top,.gs .plan-head {justify-content:space-between}
+.gs .plan-top {gap:14px;margin-bottom:20px}
+.gs .plan-tabs {background:#e5ebef;border-radius:10px;padding:4px;gap:2px}
+.gs .plan-tabs button {font-size:14px;font-weight:600;border-radius:7px;padding:8px 17px;color:#42596d}
+.gs .plan-tabs button[aria-pressed=true] {background:white;color:var(--accent);box-shadow:0 1px 4px #1827381a}
+.gs .plan-mode {color:var(--subtle);font-size:13px;font-weight:530}
+.gs .plan-mode .dot {color:var(--accent)}
+.gs .plan-grid {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.08fr);gap:20px;align-items:start}
+.gs .plan-grid .panel {padding:24px 26px;min-width:0;overflow-wrap:anywhere}
+.gs .planner h2 {font-size:19px;font-weight:660;letter-spacing:-.025em}
+.gs .planner h3 {font-size:14px;font-weight:650;margin:16px 0 6px}
+.gs .planner p {font-size:14px;line-height:1.55;color:var(--subtle);margin:8px 0 0}
+.gs .plan-grid .plan-edit form,.gs .plan-pair {display:grid;gap:15px;align-items:start}
+.gs .plan-edit form {margin-top:16px}
+.gs .plan-edit label {display:grid;gap:6px;min-width:0;font-weight:580;font-size:13px;color:var(--ink)}
+.gs .planner input,.gs .planner select,.gs .planner textarea {display:block;box-sizing:border-box;width:100%;min-width:0;height:40px;font:400 14px system-ui,sans-serif;border:1px solid #c5d2dc;border-radius:7px;padding:8px 10px;background:white;color:var(--ink)}
+.gs .planner textarea {height:auto;resize:vertical}
+.gs .planner :is(select,textarea):focus-visible {outline:3px solid #36bfa9;outline-offset:2px}
+.gs .planner .plan-edit p {margin-top:5px;font-size:13px}
+.gs .plan-pair {grid-template-columns:repeat(2,minmax(0,1fr))}
+.gs .plan-buttons {margin-top:4px;gap:14px}
+.gs .planner button:not(.btn) {background:transparent;color:var(--accent);font-size:14px;font-weight:620;min-height:32px}
+.gs .planner .plan-tabs button[aria-pressed=true] {background:white}
+.gs .planner .plan-tabs button[aria-pressed=false] {color:#42596d}
+.gs .planner .btn {border-radius:8px;box-shadow:none;background:var(--accent);border:none;color:white;min-height:40px;padding:0 16px;font-size:14px;font-weight:600}
+.gs .planner button:disabled {opacity:.48;cursor:default}
+.gs .planner .btn:hover:not(:disabled) {background:#075951}
+.gs .planner button:not(.btn):hover:not(:disabled) {text-decoration:underline;text-underline-offset:3px}
+.gs .plan-interfaces {margin-top:18px;border-block:1px solid var(--line);max-height:220px;overflow:auto}
+.gs .plan-interfaces div {display:grid;grid-template-columns:minmax(48px,auto) minmax(64px,auto) 1fr;gap:10px;align-items:baseline;padding:12px 0;font-size:13px;color:var(--subtle)}
+.gs .plan-interfaces div+div,.gs .plan-row+.plan-row {border-top:1px solid #e8edf0}
+.gs .plan-interfaces strong {font-weight:650;color:var(--accent)}
+.gs .plan-interfaces span {text-align:right}
+.gs .plan-interfaces+.plan-command,.gs .plan-interfaces+p {margin-top:16px}
+.gs .planner .plan-command {display:flex;align-items:center;justify-content:space-between;gap:15px;padding:14px 16px;margin:13px 0 0;background:#112637;border-radius:9px}
+.gs .planner .plan-command code {color:#eef6fb;line-height:1.65;overflow-wrap:anywhere}
+.gs .planner .plan-command button:not(.btn) {flex:none;white-space:nowrap;color:#7be6d0;border:1px solid #476975;border-radius:6px;padding:0 9px;font-size:12px}
+.gs .plan-steps {margin-top:22px;border-top:1px solid var(--line)}
+.gs .planner .plan-steps code,.gs .planner p code {font-size:13px}
+.gs .planner .plan-error {background:#fff2dc;color:#7b4106;padding:10px 12px;border-radius:7px}
+.gs .plan-kinds {margin-top:14px;gap:3px}
+.gs .planner .plan-kinds button:not(.btn) {font-size:13px;padding:5px 8px;border-radius:6px;color:#485e70}
+.gs .planner .plan-kinds button[aria-pressed=true]:not(.btn) {background:#dff4ee;color:#086358}
+.gs .plan-row {padding:8px 0;font-size:14px;overflow-wrap:anywhere}
+.gs .plan-row-actions {gap:14px}
+.gs .planner .plan-row-actions button:not(.btn) {font-size:13px}
+.gs .planner .plan-row-actions button[phx-click=remove] {color:#a13528}
+.gs .plan-list {max-height:460px;overflow:auto}
+.gs #plan-review,.gs .plan-next {margin-top:16px}
+.gs #policy-json {font:13px/1.55 ui-monospace,monospace;padding:12px 14px;background:#f3f7f9;color:#16324a;border-radius:7px;overflow:auto;max-height:240px;white-space:pre-wrap;margin-top:12px}
+.gs .plan-clipboard:not(:empty) {position:fixed;inset:auto 18px 18px auto;max-width:calc(100vw - 36px);background:#112637;color:#fff;border-radius:8px;padding:10px 16px;z-index:2}
+@media(max-width:920px) {
+  .gs .mast-inner {gap:22px}
+  .gs nav {gap:16px}
+  .gs .plan-grid .panel {padding:18px}
+  .gs .plan-grid {gap:14px}
+}
+@media(max-width:780px) {
+  .gs .plan-grid {grid-template-columns:minmax(0,1fr)}
+  .gs .mast-inner {padding-top:14px;flex-wrap:wrap;gap:10px}
+  .gs nav {order:3;width:100%;height:44px;gap:10px;justify-content:space-between;overflow-x:auto}
+  .gs nav button {white-space:nowrap}
+}
+@media(max-width:540px) {
+  .gs .plan-top {gap:10px;margin-bottom:14px}
+  .gs .plan-tabs {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%}
+  .gs .planner .plan-tabs button:not(.btn) {padding:7px 0;font-size:13px}
+  .gs .plan-mode {font-size:12px}
+  .gs .plan-kinds {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .gs .plan-pair {gap:12px}
+  .gs .planner input,.gs .planner select,.gs .planner textarea {font-size:16px}
+  .gs .plan-interfaces div {grid-template-columns:auto 1fr;gap:3px 14px}
+  .gs .plan-interfaces span {text-align:left;grid-column:1/-1}
+  .gs .planner .plan-command {flex-wrap:wrap;gap:9px}
+}
+@media(max-width:430px) {
+  .gs .plan-pair {grid-template-columns:1fr}
+  .gs nav {gap:7px}
+  .gs nav button {font-size:12px}
+}

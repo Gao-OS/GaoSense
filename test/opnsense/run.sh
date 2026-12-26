@@ -24,7 +24,7 @@ digest=28d5e2f37e40d87468a924e3006ef10e2ddc6de485b85333d9e3958c84d0cb9d
 if [[ -n ${GAOSENSE_NANO_BZ2:-} ]]; then
     cp -- "$GAOSENSE_NANO_BZ2" "$work/$name"
 else
-    for mirror in https://pkg.opnsense.org https://mirror.ams1.nl.leaseweb.net/opnsense \
+    for mirror in https://pkg.opnsense.org https://hina.lysator.liu.se/pub/opnsense \
                   https://mirrors.telepoint.bg/opnsense; do
         echo "Fetching $name from $mirror"
         if curl --proto '=https' --proto-redir '=https' --fail --location --silent \
@@ -40,5 +40,4 @@ fi
     bzip2 -dc "$name" > system.raw
     truncate -s 7G system.raw
 )
-exec_driver=/usr/bin/python3
-"$exec_driver" test/opnsense/serial.py "$work"
+/usr/bin/python3 test/opnsense/serial.py "$work"

@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "aliases": [
+    {
+      "name": "inside",
+      "type": "network",
+      "values": [
+        "192.168.1.0/24"
+      ]
+    },
+    {
+      "name": "mgmt",
+      "type": "port",
+      "values": [
+        "443"
+      ]
+    },
+    {
+      "name": "client",
+      "type": "host",
+      "values": [
+        "192.168.1.2"
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "action": "block",
+      "interface": "lan",
+      "family": "inet",
+      "protocol": "tcp",
+      "source": "client",
+      "destination": "lanip",
+      "port": "mgmt"
+    },
+    {
+      "action": "pass",
+      "interface": "lan",
+      "family": "inet",
+      "protocol": "tcp",
+      "source": "inside",
+      "destination": "192.0.2.9",
+      "port": "8080"
+    },
+    {
+      "action": "pass",
+      "interface": "wan",
+      "family": "inet",
+      "protocol": "tcp",
+      "source": "192.0.2.9",
+      "destination": "client",
+      "port": "8443"
+    }
+  ],
+  "nat": [
+    {
+      "interface": "wan",
+      "source": "inside",
+      "destination": "any",
+      "target": "wanip"
+    }
+  ],
+  "forwards": [
+    {
+      "interface": "wan",
+      "protocol": "tcp",
+      "source": "any",
+      "port": "9443",
+      "target": "192.168.1.2",
+      "target_port": "8443"
+    }
+  ]
+}

@@ -101,6 +101,12 @@ defmodule GaoSense.Configd.ActionRegistry do
             end)
 
   @network [
+    {"filter.reload", :local, :gateway,
+     %{
+       "type" => "script",
+       "command" => "/usr/local/etc/rc.filter_configure",
+       "parameters" => "%s"
+     }},
     {"interface.reconfigure", :local, :gateway,
      %{
        "type" => "script",

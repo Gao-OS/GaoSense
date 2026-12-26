@@ -124,6 +124,7 @@ defmodule GaoSenseWeb.DashboardLive do
       {"interfaces", "Interfaces"},
       {"services", "Processes"},
       {"monitor", "Monitor"},
+      {"changes", "Changes"},
       {"history", "History"}
     ]
 
@@ -131,10 +132,16 @@ defmodule GaoSenseWeb.DashboardLive do
     do: [{"interfaces", "Interfaces"}, {"services", "Processes"}, {"history", "Poll history"}]
 
   defp pages(:demo),
-    do: [{"services", "Services"}, {"interfaces", "Interfaces"}, {"history", "Poll history"}]
+    do: [
+      {"services", "Services"},
+      {"interfaces", "Interfaces"},
+      {"changes", "Changes"},
+      {"history", "Poll history"}
+    ]
 
   defp pages(:gateway), do: [{"services", "Services"}, {"history", "Poll history"}]
 
+  defp heading(_, "changes"), do: "Network & firewall"
   defp heading(_, "monitor"), do: "Monitor settings"
   defp heading(_, "history"), do: "Poll history"
   defp heading(_, "interfaces"), do: "Network interfaces"
@@ -143,7 +150,10 @@ defmodule GaoSenseWeb.DashboardLive do
 
   defp update_view(socket, data) do
     %{mode: mode, page: page} = socket.assigns
-    interfaces = page == "interfaces" or (page in ["monitor", "history"] and mode == :local)
+
+    interfaces =
+      page in ["interfaces", "changes"] or (page in ["monitor", "history"] and mode == :local)
+
     key = if interfaces, do: :interfaces, else: :services
     all = Map.get(data.snapshot || %{}, key, [])
 
@@ -272,7 +282,17 @@ defmodule GaoSenseWeb.DashboardLive do
           <strong :if={@data.snapshot}>Showing the last successful snapshot. Data is stale.</strong>
         </div>
 
-        <div class="summary">
+        <.live_component
+          :if={@configd or @mode == :demo}
+          id="network-panel"
+          module={GaoSenseWeb.NetworkPanel}
+          mode={@mode}
+          active={@page == "changes"}
+          snapshot={@data.snapshot}
+          error={@data.error}
+        />
+
+        <div :if={@page != "changes"} class="summary">
           <section>
             <span>Firmware</span>
             <strong>{if @data.snapshot, do: @data.snapshot.version, else: "—"}</strong>
@@ -418,6 +438,9 @@ defmodule GaoSenseWeb.DashboardLive do
           {cond do
             @mode == :demo ->
               "Sample data only. No gateway connected."
+
+            @page == "changes" ->
+              "Drafts live in this session. Only a local operator can apply a change."
 
             @page == "monitor" ->
               "The sampling policy belongs to GaoSense.Configd. Gateway settings remain unchanged."
