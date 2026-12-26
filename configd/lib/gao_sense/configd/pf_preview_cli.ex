@@ -95,6 +95,30 @@ defmodule GaoSense.Configd.PFPreviewCLI do
     end
   end
 
+  # The web operator has no access to the on-disk CLI preview. Recompile
+  # the submitted plan inside the writer and require the reviewed digest.
+  def web_plan(plan) when is_binary(plan) do
+    with {:ok, xml} <- read_source(), do: build(xml, plan)
+  end
+
+  def revalidate(bytes) do
+    with {:ok, xml} <- read_source(), do: revalidate(xml, bytes)
+  end
+
+  @doc false
+  def revalidate(xml, bytes) do
+    # OPNsense rewrites unrelated XML at boot. Recompile the original
+    # input with today's assignments, allowing only the source hash to change.
+    with ["# source " <> original, policy] <- String.split(bytes, "\n", parts: 2),
+         true <- Regex.match?(~r/\A[a-f0-9]{64}\z/, original),
+         rebuilt = "# source " <> digest(xml) <> "\n" <> policy,
+         {:ok, ^rebuilt} <- verify_candidate(xml, rebuilt, digest(rebuilt)) do
+      :ok
+    else
+      _ -> {:error, :stale_preview}
+    end
+  end
+
   defp read_source, do: NetworkConfig.read_only()
 
   defp ensure_directory do

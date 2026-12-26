@@ -1,0 +1,142 @@
+defmodule GaoSenseWeb.EditTrial do
+  @moduledoc """
+  A single LiveView owns the watchdog ticket. The browser sees only a
+  one-use form nonce. Bind each request to the last server-side review.
+  """
+
+  alias GaoSenseWeb.{EditClient, NetworkPlan, Source}
+
+  @derive {Inspect, except: [:ticket]}
+  defstruct [
+    :nonce,
+    :revision,
+    :durable,
+    :digest,
+    :ticket,
+    :deadline,
+    :working,
+    :feedback,
+    :summary
+  ]
+
+  def new(feedback \\ nil), do: invalidate(%__MODULE__{feedback: feedback})
+
+  def invalidate(s) do
+    %{s | nonce: Base.url_encode64(:crypto.strong_rand_bytes(16)), digest: nil}
+  end
+
+  def prepare(%{gate: s} = a, %{
+        "nonce" => nonce,
+        "decision" => decision,
+        "_operator_password" => password
+      }) do
+    with true <- a.live and a.active and a.mode == :local and Source.edits?(),
+         true <- is_nil(s.working) and s.nonce == nonce,
+         true <- EditClient.valid_password?(password),
+         {:ok, args, summary} <- request(decision, a) do
+      next = %{s | working: decision, feedback: nil, summary: summary}
+      {:ok, next, fn -> EditClient.request(password, args) end}
+    else
+      _ -> :ignore
+    end
+  end
+
+  def prepare(_, _), do: :ignore
+
+  defp request(action, %{gate: %{ticket: id} = s} = a) when is_binary(id) do
+    if (action == "cancel" or (action == "confirm" and is_nil(a.error))) and
+         s.deadline > now(),
+       do: {:ok, [action, id], s.summary},
+       else: :ignore
+  end
+
+  defp request(_, %{error: err}) when not is_nil(err), do: :ignore
+  defp request(_, %{context: %{assignments: []}}), do: :ignore
+
+  defp request("status", _), do: {:ok, ["status"], nil}
+  defp request(_, %{gate: %{revision: nil}}), do: :ignore
+
+  defp request("persist", %{section: "network", command: command} = a) when is_binary(command) do
+    with {:ok, ^command} <- NetworkPlan.network(a.context, a.op, a.fields),
+         true <- a.gate.revision == a.fields["revision"],
+         {:ok, args} <- NetworkPlan.network_args(a.context, a.op, a.fields) do
+      {:ok, args, command}
+    end
+  end
+
+  defp request("restore", %{section: "trial", trial: "restore", command: command} = a)
+       when is_binary(command) do
+    with {:ok, ^command} <- NetworkPlan.trial("restore", a.fields),
+         true <- a.gate.revision == a.fields["revision"] do
+      {:ok, ["restore", a.gate.revision], "Restore previous firewall policy"}
+    end
+  end
+
+  defp request(action, %{section: "policy", review: json} = a) when is_binary(json) do
+    with {:ok, ^json} <- NetworkPlan.export(a.plan, a.context.assignments) do
+      case {action, a.gate.digest} do
+        {"plan", nil} ->
+          {:ok, ["plan", json], nil}
+
+        {"firewall", sha} when is_binary(sha) ->
+          {:ok, ["firewall", a.gate.revision, sha, json],
+           "Replace managed policy · SHA-256 " <> sha}
+
+        _ ->
+          :ignore
+      end
+    end
+  end
+
+  defp request(_, _), do: :ignore
+
+  def finish(%{working: "status"}, {:ok, %{revision: rev, durable: durable}}),
+    do: %{new() | revision: rev, durable: durable}
+
+  def finish(%{working: "plan"} = s, {:ok, sha}) when is_binary(sha),
+    do: %{invalidate(s) | working: nil, digest: sha}
+
+  def finish(
+        %{working: verb, revision: rev} = s,
+        {:ok, %{id: id, remaining_ms: ms, revision: rev}}
+      )
+      when verb in ~w(persist restore firewall) do
+    %{invalidate(s) | ticket: id, deadline: now() + ms, working: nil}
+  end
+
+  def finish(%{working: "cancel"}, :ok),
+    do: new("Trial cancelled. The original state was restored.")
+
+  def finish(%{working: "confirm"}, :ok),
+    do: new("Change confirmed. Check status before the next trial.")
+
+  def finish(%{ticket: id} = s, {:error, :denied}) when is_binary(id),
+    do: %{
+      s
+      | working: nil,
+        feedback: "Authorization denied. The rollback timer is still running.",
+        nonce: new().nonce
+    }
+
+  def finish(_, {:error, :denied}),
+    do: new("Authorization denied. Check the separate change password.")
+
+  def finish(_, {:error, :unavailable}),
+    do: new("Cannot reach the local watchdog. Check the edit service.")
+
+  def finish(_, {:error, :expired}), do: new("The trial has ended. Check the gateway state.")
+
+  def finish(_, {:error, :stale}),
+    do: new("Configuration changed. Check status and review the change again.")
+
+  def finish(_, {:error, :busy}),
+    do: new("The watchdog is busy or recovering. Check status again later.")
+
+  def finish(_, {:error, :anchor}),
+    do: new("The managed PF anchor is unavailable. Check the local configuration.")
+
+  def finish(_, {:error, :snapshot}), do: new("No earlier managed policy is available.")
+  def finish(_, _), do: new("Outcome unknown. Verify the gateway before making another request.")
+
+  def now, do: System.monotonic_time(:millisecond)
+end

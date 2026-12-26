@@ -28,11 +28,15 @@ defmodule GaoSense.Configd.Socket do
     mode = Keyword.get(opts, :mode, 0o660)
     timeout = Keyword.get(opts, :handler_timeout, @handler_timeout)
 
-    with true <- is_function(handler, 1) and mode in [0o600, 0o660],
+    limit = Keyword.get(opts, :request_limit, @request_limit)
+
+    with true <- limit in 1..150_000,
+         true <- is_function(handler, 1) and mode in [0o600, 0o660],
          {:ok, gid} <- parent_group(path),
-         {:ok, listener} <- listen(path),
+         {:ok, listener} <- listen(path, limit),
          :ok <- File.chgrp(path, gid),
-         :ok <- File.chmod(path, mode) do
+         :ok <- File.chmod(path, mode),
+         :ok <- assign(path, opts[:uid]) do
       children =
         for id <- 1..@workers do
           Supervisor.child_spec({Task, fn -> accept(listener, handler, timeout) end},
@@ -58,14 +62,17 @@ defmodule GaoSense.Configd.Socket do
     end
   end
 
-  defp listen(path) do
-    case bind(path) do
+  defp assign(_, nil), do: :ok
+  defp assign(path, uid) when is_integer(uid) and uid > 0, do: File.chown(path, uid)
+
+  defp listen(path, limit) do
+    case bind(path, limit) do
       {:error, :eaddrinuse} ->
         with {:ok, identity} <- socket_identity(path),
              :ok <- stale?(path),
              {:ok, ^identity} <- socket_identity(path),
              :ok <- File.rm(path) do
-          bind(path)
+          bind(path, limit)
         else
           _ -> {:error, :eaddrinuse}
         end
@@ -75,13 +82,13 @@ defmodule GaoSense.Configd.Socket do
     end
   end
 
-  defp bind(path) do
+  defp bind(path, limit) do
     :gen_tcp.listen(0, [
       :binary,
       ifaddr: {:local, path},
       active: false,
       packet: 4,
-      packet_size: @request_limit,
+      packet_size: limit,
       backlog: @workers,
       send_timeout: @read_timeout,
       send_timeout_close: true
@@ -115,6 +122,8 @@ defmodule GaoSense.Configd.Socket do
   end
 
   defp accept(listener, handler, timeout) do
+    Process.flag(:sensitive, true)
+
     case :gen_tcp.accept(listener) do
       {:ok, socket} ->
         try do
@@ -135,7 +144,7 @@ defmodule GaoSense.Configd.Socket do
   end
 
   defp serve(socket, handler, timeout) do
-    with {:ok, request} when byte_size(request) in 1..@request_limit <-
+    with {:ok, request} when byte_size(request) > 0 <-
            :gen_tcp.recv(socket, 0, @read_timeout),
          {:ok, reply} when is_binary(reply) <- invoke(handler, request, timeout) do
       :gen_tcp.send(socket, reply)
@@ -145,6 +154,8 @@ defmodule GaoSense.Configd.Socket do
   defp invoke(handler, request, timeout) do
     task =
       Task.async(fn ->
+        Process.flag(:sensitive, true)
+
         try do
           case handler.(request) do
             response when is_binary(response) and byte_size(response) <= @response_limit ->

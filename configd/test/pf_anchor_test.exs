@@ -1,6 +1,6 @@
 defmodule GaoSense.Configd.PFAnchorTest do
   use ExUnit.Case, async: false
-  alias GaoSense.Configd.{Gateway, GatewayJournal, PFAnchor, Protocol}
+  alias GaoSense.Configd.{Gateway, GatewayJournal, PFAnchor, PFCheckpoint, Protocol}
   import GaoSense.Configd.PFPreviewCLI, only: [digest: 1]
   @moduletag :tmp_dir
   @source """
@@ -17,6 +17,8 @@ defmodule GaoSense.Configd.PFAnchorTest do
     def prepare(req, last), do: PFAnchor.prepare(req, last, ctx())
     def apply(op), do: PFAnchor.change(op, :after, ctx())
     def rollback(op), do: PFAnchor.change(op, :before, ctx())
+    def programs(op), do: PFAnchor.programs(op, ctx())
+    def resume(cp), do: PFAnchor.resume(cp, ctx())
     def state(op), do: PFAnchor.state(op, ctx())
     def live, do: Agent.get(__MODULE__, & &1.live)
     def update(fields), do: Agent.update(__MODULE__, &Map.merge(&1, fields))
@@ -43,7 +45,12 @@ defmodule GaoSense.Configd.PFAnchorTest do
             {{:ok, rules(path)}, s}
 
           ["-P", "-a", "gaosense", "-o", "none", "-f", path] ->
-            {:ok, %{pending: %{"action" => "firewall"}}} = GatewayJournal.load(s.path)
+            if Map.get(s, :reloading, false) do
+              {:ok, %{pending: nil}} = GatewayJournal.load(s.path)
+            else
+              {:ok, %{pending: %{"action" => "firewall"}}} = GatewayJournal.load(s.path)
+            end
+
             send(s.owner, {:load, rules(path)})
             ack = if s.lost, do: {:error, :unavailable}, else: {:ok, ""}
             {ack, %{s | live: rules(path), lost: false}}
@@ -207,5 +214,107 @@ defmodule GaoSense.Configd.PFAnchorTest do
     next = start(ctx)
     assert {:ok, _} = request(next, ["restore", "17"])
     assert Device.live() == ""
+  end
+
+  defp store(ctx), do: %{dir: Path.join(ctx.tmp_dir, "durable"), uid: File.stat!(ctx.tmp_dir).uid}
+
+  defp reboot(ctx) do
+    stop_supervised!(Gateway)
+    File.rm!(ctx.path)
+    for path <- Path.wildcard(Path.join(ctx.tmp_dir, "policy-*")), do: File.rm!(path)
+    Device.update(%{live: "", reloading: true})
+    pid = start(ctx, checkpoint: store(ctx))
+
+    assert {:ok, %{revision: 0, policy_persistent: true, policy_ready: true}} =
+             request(pid, ["status"])
+
+    Device.update(%{reloading: false})
+    pid
+  end
+
+  test "only a confirmed policy and its inverse survive a cold boot", ctx do
+    disk = store(ctx)
+    pid = start(ctx, checkpoint: disk)
+    id = stage(pid)
+    assert {:ok, nil} = PFCheckpoint.load(disk)
+    assert {:ok, :cancelled} = request(pid, ["cancel", id])
+    assert_received {:load, ""}
+    assert {:ok, nil} = PFCheckpoint.load(disk)
+    assert {:ok, %{revision: 1}} = request(pid, ["confirm", stage(pid)])
+    assert {:ok, {op, @policy, _}} = PFCheckpoint.load(disk)
+    assert PFCheckpoint.committed?(disk, op) == :yes
+    assert {:ok, :cancelled} = request(pid, ["cancel", stage(pid, "1", @second)])
+    assert_received {:load, @policy}
+
+    next = reboot(ctx)
+    assert_received {:load, @policy}
+    assert {:ok, %{id: id}} = request(next, ["restore", "0"])
+    assert_received {:load, ""}
+    assert {:ok, %{revision: 1}} = request(next, ["confirm", id])
+    final = reboot(ctx)
+    assert Device.live() == ""
+    refute_received {:load, _}
+    assert {:ok, %{id: _}} = request(final, ["restore", "0"])
+    assert_received {:load, @policy}
+  end
+
+  test "recover publication on either side of the durable rename", ctx do
+    disk = store(ctx)
+    pid = start(ctx, checkpoint: disk)
+    stage(pid)
+    stop_supervised!(Gateway)
+    {:ok, record} = GatewayJournal.load(ctx.path)
+    intent = %{record | pending: Map.put(record.pending, "publishing", true)}
+    :ok = GatewayJournal.write(ctx.path, record, intent)
+    {:ok, programs} = Device.programs(record.pending)
+    assert :unpublished = PFCheckpoint.publish(disk, nil, programs, fn -> false end)
+    next = start(ctx, checkpoint: disk)
+    assert_received {:load, ""}
+    assert {:ok, %{revision: 0}} = request(next, ["status"])
+
+    stage(next)
+    stop_supervised!(Gateway)
+    :ok = GatewayJournal.write(ctx.path, record, intent)
+    assert :published = PFCheckpoint.publish(disk, nil, programs, fn -> true end)
+    recovered = start(ctx, checkpoint: disk)
+
+    assert {:ok, %{revision: 1, pending: nil, policy_ready: true}} =
+             request(recovered, ["status"])
+
+    refute_received {:load, _}
+  end
+
+  test "a stale assignment, unmanaged change or damaged checkpoint blocks replay", ctx do
+    disk = store(ctx)
+    pid = start(ctx, checkpoint: disk)
+    assert {:ok, _} = request(pid, ["confirm", stage(pid)])
+    {:ok, cp} = PFCheckpoint.load(disk)
+    Device.update(%{live: @second})
+    send(pid, :reconcile)
+    assert {:ok, %{recovery_required: true}} = request(pid, ["status"])
+    assert {:error, :recovery_required} = request(pid, ["restore", "1"])
+    Device.update(%{live: ""})
+
+    assert {:error, :stale_preview} =
+             PFAnchor.resume(
+               cp,
+               Map.put(Device.ctx(), :verify, fn _ -> {:error, :stale_preview} end)
+             )
+
+    refute_received {:load, _}
+    Device.update(%{reloading: true})
+    send(pid, :reconcile)
+    assert {:ok, %{recovery_required: false}} = request(pid, ["status"])
+    assert_received {:load, @policy}
+    path = Path.join(disk.dir, "confirmed")
+    File.chmod!(path, 0o640)
+    assert {:error, :storage} = PFCheckpoint.load(disk)
+    File.chmod!(path, 0o600)
+    File.write!(path, "GPF1corrupt")
+    assert {:error, :storage} = PFCheckpoint.load(disk)
+    assert :unknown = PFCheckpoint.committed?(disk, elem(cp, 0))
+    send(pid, :reconcile)
+    assert {:ok, %{policy_ready: false}} = request(pid, ["status"])
+    refute_received {:load, _}
   end
 end

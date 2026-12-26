@@ -34,8 +34,11 @@ kernel data or legacy output compatibility.
 | `interface.show.sockets`, `interface.dump.sockstat` | Protocol counts limited to visible kernel sockets or descriptors. Peer addresses, ports and processes are omitted. |
 | `interface.settings.gen_duid` | Preview DUIDs for a local MAC or an IPv4 neighbor already in the ARP table. No client file is installed. |
 | `services.list` | Independent of import. Discover installed programs from the fixed registry. Operations describe capabilities, subject to definition checks. |
-| `*.status` for six [registered names](../docs/action-migration.md#native-19) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
+| `*.status` for six [registered names](../docs/action-migration.md#native-23) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
 | `configd.lookup`, `configd.actions` | Look up a dotted or space-separated name, or list the sanitized catalog with no argument or `json` |
+| `dnsmasq.list.dhcp_options`, `dnsmasq.list.dhcp_options6` | DHCP option catalogs for IPv4 and IPv6 |
+| `filter.list.diverts`, `filter.geoip.stats` | Divert targets or aggregate GeoIP counts |
+| `interface.capture.macinfo`, `interface.list.macdb` | Local neighbor and vendor lookup, or one page of MAC vendors |
 | `template.list`, `template.reload` | List supported namespaces or stage one EEx preview as described below. |
 
 The [registry](../lib/gao_sense/configd/action_registry.ex) fixes the set
@@ -75,7 +78,9 @@ and the [operator guide](../opnsense/sysutils/gaosense#gateway-trials).
 
 `filter.reload` has one local implementation for the reserved `gaosense`
 anchor. It requires a matching installed action. The normal Configd socket
-and web process have no load or restore capability.
+has no load or restore capability. An optional [second listener](lib/gao_sense/configd/edit_control.ex)
+in the privileged watchdog handles only reviewed changes. See
+[Web approvals](../opnsense/sysutils/gaosense#web-approvals).
 
 - [PFPolicy](lib/gao_sense/configd/pf_policy.ex) compiles explicit OPNsense
   user rules. It accepts static host, network and port aliases, quick IPv4 and
@@ -89,6 +94,10 @@ and web process have no load or restore capability.
   compares a numeric dry run with the active policy and replaces only the
   reserved anchor. [Gateway](lib/gao_sense/configd/gateway.ex) owns one
   pending change across all adapters, including previous-snapshot restores.
+
+- [PFCheckpoint](lib/gao_sense/configd/pf_checkpoint.ex) persists a confirmed
+  policy and its inverse on opted-in appliances. Recovery compares the
+  compiled result with current assignments before loading an empty anchor.
 
 See the [operator contract](../opnsense/sysutils/gaosense#pf-preview) and
 [three-VNET test](../test/freebsd/pf_preview.sh). Automatic rules, generated

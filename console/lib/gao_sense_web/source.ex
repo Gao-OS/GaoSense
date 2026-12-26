@@ -5,6 +5,8 @@ defmodule GaoSenseWeb.Source do
 
   def configd?, do: mode() == :local and Application.fetch_env!(:gao_sense_web, :use_configd)
 
+  def edits?, do: configd?() and Application.get_env(:gao_sense_web, :web_edits, false)
+
   def restart_enabled?,
     do: mode() == :gateway and Application.fetch_env!(:gao_sense_web, :allow_restart)
 

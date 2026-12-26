@@ -5,6 +5,8 @@ defmodule GaoSense.Configd.Probe do
   """
 
   @commands %{
+    help4: ~w(/usr/local/sbin/dnsmasq --help dhcp),
+    help6: ~w(/usr/local/sbin/dnsmasq --help dhcp6),
     system_stats:
       ~w(/sbin/sysctl hw.ncpu hw.physmem hw.pagesize kern.ostype kern.osrelease kern.boottime kern.cp_time vm.stats.vm.v_free_count vm.stats.vm.v_active_count vm.stats.vm.v_inactive_count vm.stats.vm.v_wire_count),
     disk: ~w(/bin/df -abT --libxo json),

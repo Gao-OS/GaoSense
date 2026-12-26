@@ -1,0 +1,206 @@
+defmodule GaoSense.Configd.Lookup do
+  @moduledoc """
+  Unprivileged local reference data. Only fixed OS files and two dnsmasq
+  help modes are read. MAC queries join passive ARP/NDP observations to
+  the installed IEEE database, without using a capture or writable cache.
+  """
+  alias GaoSense.Configd.{Interfaces, Probe}
+  @contrib "/usr/local/opnsense/contrib/"
+  @files %{
+    dhcp4: {@contrib <> "iana/dhcpv4-options.csv", 262_144},
+    dhcp6: {@contrib <> "iana/dhcpv6-parameters-2.csv", 262_144},
+    geoip: {"/usr/local/share/GeoIP/alias.stats", 65_536},
+    oui: {@contrib <> "ieee/oui.csv", 12_582_912}
+  }
+  @page 100
+  @mac ~r/\A[0-9a-f]{2}(?::[0-9a-f]{2}){5}\z/i
+
+  def invoke(name, args, read \\ &read/1) do
+    with {:ok, data} <- dispatch(name, args, read) do
+      if byte_size(JSON.encode!(data)) <= 524_288, do: {:ok, data}, else: {:error, :too_large}
+    end
+  rescue
+    _ -> {:error, :invalid_response}
+  catch
+    :too_large -> {:error, :too_large}
+  end
+
+  defp read(id) when is_map_key(@files, id) do
+    {path, size} = Map.fetch!(@files, id)
+
+    with {:ok, %{type: :regular, uid: 0, size: actual, mode: mode}} <- File.lstat(path),
+         true <- Bitwise.band(mode, 0o022) == 0 and actual in 1..size,
+         {:ok, data} when is_binary(data) and byte_size(data) == actual <-
+           File.open(path, [:read, :binary], &IO.binread(&1, actual + 1)) do
+      {:ok, data}
+    else
+      _ -> {:error, :unavailable}
+    end
+  end
+
+  defp read(id), do: Probe.run(id)
+
+  # The pinned utility lists the single registered IDPS divert target.
+  # It does not claim that Suricata is running or listening.
+  defp dispatch("filter.list.diverts", args, _) when args in [[], ["json"]],
+    do: {:ok, %{"8000" => "Intrusion Detection"}}
+
+  defp dispatch("filter.geoip.stats", [], read) do
+    with {:ok, data} <- read.(:geoip) do
+      %{"address_count" => addresses, "file_count" => files} = JSON.decode!(data)
+      true = is_integer(addresses) and addresses >= 0 and is_integer(files) and files >= 0
+      {:ok, %{address_count: addresses, file_count: files}}
+    end
+  end
+
+  defp dispatch("dnsmasq.list.dhcp_options", [], read), do: options(:dhcp4, :help4, 255, read)
+  defp dispatch("dnsmasq.list.dhcp_options6", [], read), do: options(:dhcp6, :help6, 65535, read)
+
+  defp dispatch("interface.list.macdb" = name, [], read), do: dispatch(name, ["0"], read)
+
+  defp dispatch("interface.list.macdb", [offset], read) do
+    if Regex.match?(~r/\A(?:0|[1-9][0-9]{0,4})\z/, offset) do
+      start = String.to_integer(offset)
+
+      with {:ok, data} <- read.(:oui) do
+        rows = data |> vendors() |> Stream.drop(start) |> Enum.take(@page + 1)
+        next = if length(rows) > @page, do: start + @page
+        {:ok, %{offset: start, next: next, vendors: Map.new(Enum.take(rows, @page))}}
+      end
+    else
+      {:error, :invalid_parameters}
+    end
+  end
+
+  defp dispatch("interface.capture.macinfo", args, read) when length(args) <= 1 do
+    if args == [] or Regex.match?(@mac, hd(args)) do
+      with {:ok, arp} <- Interfaces.invoke("interface.list.arp", [], nil, nil, read),
+           {:ok, ndp} <- Interfaces.invoke("interface.list.ndp", [], nil, nil, read),
+           {:ok, data} <- read.(:oui) do
+        # A no-argument console preview is limited to 32 observed MACs.
+        macs =
+          if args == [],
+            do: for(row <- arp ++ ndp, Regex.match?(@mac, row.mac), do: row.mac),
+            else: args
+
+        keys = macs |> Enum.map(&String.downcase/1) |> Enum.uniq() |> Enum.take(32)
+        wanted = MapSet.new(keys, &prefix/1)
+
+        names =
+          for {id, org} <- vendors(data), MapSet.member?(wanted, id), into: %{}, do: {id, org}
+
+        matches =
+          for mac <- keys do
+            %{
+              mac: mac,
+              org: names[prefix(mac)],
+              ip: addresses(arp, mac),
+              ip6: addresses(ndp, mac)
+            }
+          end
+
+        {:ok, if(args == [], do: matches, else: hd(matches))}
+      end
+    else
+      {:error, :invalid_parameters}
+    end
+  end
+
+  defp dispatch(_, _, _), do: {:error, :invalid_parameters}
+
+  defp prefix(mac), do: mac |> String.replace(":", "") |> binary_part(0, 6) |> String.upcase()
+
+  defp addresses(rows, mac) do
+    for row <- rows, String.downcase(row.mac) == mac, do: row.ip
+  end
+
+  defp vendors(data) do
+    data
+    |> csv()
+    |> Stream.filter(fn
+      [_, id, org | _] -> Regex.match?(~r/\A[0-9A-F]{6}\z/, id) and byte_size(org) in 1..512
+      _ -> false
+    end)
+    |> Stream.map(fn [_, id, org | _] -> {id, String.trim(org)} end)
+  end
+
+  defp options(file, mode, max, read) do
+    with {:ok, data} <- read.(file), {:ok, help} <- read.(mode) do
+      common =
+        for line <- String.split(help, "\n"),
+            [_, code, label] <- Regex.scan(~r/\A\s*([0-9]{1,5})\s+(\S[^\r\n]{0,191})\s*\z/, line),
+            String.to_integer(code) <= max,
+            into: %{},
+            do: {code, "#{String.trim(label)} [#{code}]"}
+
+      true = map_size(common) > 0
+
+      {assigned, unassigned, _} =
+        Enum.reduce(csv(data), {%{}, %{}, 0}, fn
+          [range, name | _], acc ->
+            case Regex.run(~r/\A([0-9]{1,5})(?:-([0-9]{1,5}))?\z/, range) do
+              [_, n] -> add_codes(n, n, name, max, acc)
+              [_, lo, hi] -> add_codes(lo, hi, name, max, acc)
+              _ -> acc
+            end
+
+          _, acc ->
+            acc
+        end)
+
+      true = map_size(assigned) > 0
+      keys = Map.keys(common)
+
+      {:ok,
+       %{
+         "Common" => common,
+         "Assigned" => Map.drop(assigned, keys),
+         "Unassigned" => Map.drop(unassigned, keys)
+       }}
+    end
+  end
+
+  defp add_codes(lo, hi, name, max, {a, u, cost} = acc) do
+    first = String.to_integer(lo)
+    last = String.to_integer(hi)
+    true = first <= last and last <= max
+    label = name |> String.trim() |> String.downcase() |> String.replace(~r/\r?\n/, " ")
+    unused = label in ["unassigned", "removed/unassigned"]
+
+    cond do
+      label in ["", "pad", "end", "reserved"] or (unused and max == 65535) ->
+        acc
+
+      last - first + 1 + cost > 2048 or byte_size(label) > 256 ->
+        throw(:too_large)
+
+      true ->
+        entries = Map.new(first..last, &{Integer.to_string(&1), "#{label} [#{&1}]"})
+        count = cost + map_size(entries)
+        if unused, do: {a, Map.merge(u, entries), count}, else: {Map.merge(a, entries), u, count}
+    end
+  end
+
+  # Walk one record at a time. IANA descriptions may contain embedded
+  # CRLF and IEEE vendor names can contain quotes or commas.
+  defp csv(data) do
+    true = String.valid?(data)
+
+    Stream.unfold(data, fn
+      "" -> nil
+      rest -> fields(rest, [])
+    end)
+  end
+
+  @field ~r/\A(?:"((?:[^"]++|"")*+)"|([^,"\r\n]*+))(,|\r?\n|\z)/
+  defp fields(data, acc) when length(acc) < 32 do
+    [matched, quoted, plain, separator] = Regex.run(@field, data)
+    value = if quoted == "", do: plain, else: String.replace(quoted, "\"\"", "\"")
+    bytes = byte_size(matched)
+    remaining = binary_part(data, bytes, byte_size(data) - bytes)
+
+    if separator == ",",
+      do: fields(remaining, [value | acc]),
+      else: {Enum.reverse([value | acc]), remaining}
+  end
+end

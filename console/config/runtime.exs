@@ -62,3 +62,13 @@ if allow_restart do
 end
 
 config :gao_sense_web, :allow_restart, allow_restart
+
+edits =
+  case {config_env(), use_configd, System.get_env("GAOSENSE_WEB_EDITS")} do
+    {:test, _, _} -> false
+    {_, true, "1"} -> true
+    {_, _, flag} when flag in [nil, "0"] -> false
+    _ -> raise "GAOSENSE_WEB_EDITS=1 requires the delegated local console"
+  end
+
+config :gao_sense_web, :web_edits, edits

@@ -11,7 +11,7 @@ alias GaoSense.Configd.{ActionRegistry, Client}
 137 = Enum.count(actions, & &1.parameterized)
 
 counts = Enum.frequencies_by(actions, &ActionRegistry.support/1)
-%{native: 19, partial: 17, local: 38, catalog: 292} = counts
+%{native: 23, partial: 19, local: 54, catalog: 270} = counts
 IO.inspect(counts, label: "Pinned 366-action baseline")
 
 for a <- actions do
@@ -65,6 +65,12 @@ checks =
     {"interface.list.arp", ["json"], &is_list/1},
     {"interface.list.ndp", ["json"], &is_list/1},
     {"interface.show.protocol", [], &(map_size(&1) > 0)},
+    {"filter.list.diverts", [], &(&1["8000"] == "Intrusion Detection")},
+    {"filter.geoip.stats", [], &(&1 == %{"address_count" => 30, "file_count" => 2})},
+    {"interface.list.macdb", [], &(&1["vendors"]["001122"] == "Example, Inc.")},
+    {"interface.capture.macinfo", ["00:11:22:33:44:55"], &(&1["org"] == "Example, Inc.")},
+    {"dnsmasq.list.dhcp_options", [], &(&1["Common"]["3"] == "router [3]")},
+    {"dnsmasq.list.dhcp_options6", [], &(&1["Assigned"]["23"] == "dns [23]")},
     {"configd.actions", ["json"], &(length(&1) == 366)},
     {"configd.lookup", ["interface show interfaces"], &(&1 == "OK")},
     {"template.list", [], &(length(&1) == 3)},

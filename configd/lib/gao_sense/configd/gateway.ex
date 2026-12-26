@@ -14,7 +14,8 @@ defmodule GaoSense.Configd.Gateway do
     Import,
     NetworkAdapter,
     NetworkConfig,
-    PFAnchor
+    PFAnchor,
+    PFCheckpoint
   }
 
   @network %{
@@ -47,6 +48,10 @@ defmodule GaoSense.Configd.Gateway do
         record: record,
         adapter: Keyword.get(opts, :adapter, GatewayAdapter),
         network: Keyword.get(opts, :network, NetworkAdapter),
+        checkpoint: opts[:checkpoint],
+        boot_policy: nil,
+        policy_ready: is_nil(opts[:checkpoint]),
+        reconcile_ms: Keyword.get(opts, :reconcile_ms, 15_000),
         firewall: Keyword.get(opts, :firewall, PFAnchor),
         source: Keyword.get_lazy(opts, :source, &NetworkConfig.source/0),
         directory: Keyword.get(opts, :directory, @actions),
@@ -57,6 +62,8 @@ defmodule GaoSense.Configd.Gateway do
         digest: nil,
         draining: false
       }
+
+      if state.checkpoint, do: send(self(), :reconcile)
 
       if record.pending do
         # Allow an orphaned command to reach its 2s deadline plus the
@@ -86,14 +93,57 @@ defmodule GaoSense.Configd.Gateway do
   def handle_info({:timeout, ref, reason}, %{timer: ref} = state) when is_reference(ref),
     do: {:noreply, revert(state, reason)}
 
+  def handle_info(:reconcile, state) do
+    next =
+      if state.record.pending == nil and not state.draining do
+        reconcile(state)
+      else
+        state
+      end
+
+    Process.send_after(
+      self(),
+      :reconcile,
+      if(next.policy_ready, do: next.reconcile_ms, else: next.retry)
+    )
+
+    {:noreply, next}
+  end
+
   def handle_info(_, state), do: {:noreply, state}
+
+  defp active(s), do: s.record[:policy] || s.boot_policy
+
+  # The stock parent may not be loaded yet at startup. Never replay an
+  # unconfirmed candidate, or adopt an unknown nonempty anchor.
+  defp reconcile(s) do
+    last = active(s)
+
+    case PFCheckpoint.load(s.checkpoint) do
+      {:ok, nil} when is_nil(last) ->
+        %{s | policy_ready: true}
+
+      {:ok, {op, _, _} = checkpoint} when op == last or (is_nil(last) and not s.policy_ready) ->
+        with :ok <- allowed(s, "filter.reload"),
+             :ok <- s.firewall.resume(checkpoint) do
+          %{s | boot_policy: op, policy_ready: true}
+        else
+          _ -> %{s | policy_ready: false}
+        end
+
+      _ ->
+        %{s | policy_ready: false}
+    end
+  end
 
   defp dispatch(["status"], s) do
     info = %{
       revision: s.record.revision,
       pending: public(s.record.pending),
       remaining_ms: if(s.deadline, do: max(s.deadline - now(), 0), else: 0),
-      recovery_required: s.record.pending != nil and s.deadline == nil,
+      policy_persistent: not is_nil(s.checkpoint),
+      policy_ready: s.policy_ready,
+      recovery_required: not s.policy_ready or (s.record.pending != nil and s.deadline == nil),
       draining: s.draining
     }
 
@@ -120,6 +170,9 @@ defmodule GaoSense.Configd.Gateway do
       {:reply, {:ok, :draining}, %{s | draining: true}}
     end
   end
+
+  defp dispatch({:web_policy, rev, sha, data}, s),
+    do: begin_trial(s, rev, fn -> prepare_policy(s, {:web, sha, data}) end)
 
   defp dispatch(["firewall", rev, sha], s) when is_binary(sha),
     do: begin_trial(s, rev, fn -> prepare_policy(s, sha) end)
@@ -150,6 +203,9 @@ defmodule GaoSense.Configd.Gateway do
       s.draining ->
         {:reply, {:error, :draining}, s}
 
+      not s.policy_ready ->
+        {:reply, {:error, :recovery_required}, s}
+
       s.record.pending != nil ->
         {:reply, {:error, :busy}, s}
 
@@ -172,7 +228,13 @@ defmodule GaoSense.Configd.Gateway do
   end
 
   defp prepare_policy(s, request) do
-    with :ok <- allowed(s, "filter.reload"), do: s.firewall.prepare(request, s.record[:policy])
+    with :ok <- allowed(s, "filter.reload"),
+         true <- is_nil(s.checkpoint) or PFCheckpoint.matches?(s.checkpoint, active(s)) do
+      s.firewall.prepare(request, active(s))
+    else
+      false -> {:error, :storage}
+      error -> error
+    end
   end
 
   defp prepare(s, "stage", action, target, address) do
@@ -223,7 +285,10 @@ defmodule GaoSense.Configd.Gateway do
   defp expired?(s), do: s.deadline != nil and now() >= s.deadline
 
   defp device(%{record: %{pending: %{"network" => op}}} = s), do: {s.network, op}
-  defp device(%{record: %{pending: %{"action" => "firewall"} = op}} = s), do: {s.firewall, op}
+
+  defp device(%{record: %{pending: %{"action" => "firewall"} = op}} = s),
+    do: {s.firewall, Map.delete(op, "publishing")}
+
   defp device(s), do: {s.adapter, s.record.pending}
 
   defp stage(s) do
@@ -279,6 +344,34 @@ defmodule GaoSense.Configd.Gateway do
     end
   end
 
+  defp confirm(%{record: %{pending: %{"action" => "firewall"} = op}, checkpoint: store} = s)
+       when not is_nil(store) do
+    intent = %{s.record | pending: Map.put(op, "publishing", true)}
+    valid = fn -> not expired?(s) end
+
+    with :after <- s.firewall.state(op),
+         :ok <- allowed(s, "filter.reload"),
+         {:ok, programs} <- s.firewall.programs(op),
+         :ok <- GatewayJournal.write(s.path, s.record, intent, valid) do
+      check = fn -> s.firewall.state(op) == :after and valid.() end
+      next = reset(s, intent)
+
+      case PFCheckpoint.publish(store, active(s), programs, check) do
+        :published ->
+          committed = finish(next)
+          reply_after_recovery(committed, {:ok, %{revision: committed.record.revision}})
+
+        :uncertain ->
+          {:reply, {:error, :recovery_required}, retry(next, :sync)}
+
+        :unpublished ->
+          reply_after_recovery(rollback(next, :publish_failed), {:error, :unconfirmed})
+      end
+    else
+      _ -> reply_after_revert(s, :confirm_failed, {:error, :unconfirmed})
+    end
+  end
+
   defp confirm(s) do
     record = GatewayJournal.commit(s.record)
 
@@ -311,6 +404,14 @@ defmodule GaoSense.Configd.Gateway do
     s = reset(s, s.record)
 
     case s.record.pending do
+      %{"publishing" => true, "action" => "firewall"} = intent ->
+        case s.checkpoint &&
+               PFCheckpoint.committed?(s.checkpoint, Map.delete(intent, "publishing")) do
+          :yes -> finish(s)
+          :no -> rollback(s, reason)
+          _ -> retry(s, reason)
+        end
+
       %{"publishing" => true} = intent ->
         case NetworkConfig.outcome(s.source, intent) do
           :published -> finish(s)

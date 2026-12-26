@@ -1,0 +1,4 @@
+{"version":1,"aliases":[],"rules":[
+  {"interface":"lan","action":"block","family":"inet","protocol":"tcp",
+   "source":"192.0.2.9","destination":"198.51.100.7","port":"12345"}
+],"nat":[],"forwards":[]}

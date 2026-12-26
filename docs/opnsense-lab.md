@@ -15,19 +15,45 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    of `/conf` and `config.xml` before import, after confirmation and on reboot.
 2. Verify the package hash on the host and again in the guest. Install it,
    check that all three services start disabled and import the appliance's
-   own XML and action definitions. Start Configd and the console with
+   own XML and action definitions. Run the native `interface.gateways.list`
+   action on the installed XML. Start Configd and the console with
    separate locked accounts. Check the authenticated delegated page,
    anonymous denial and process UIDs.
-3. Start the local watchdog for this boot only. Trial a LAN address change
-   from `192.168.1.1/24` to `192.168.1.9/24` and compare the unchanged XML
+3. Lint the installed firewall callback. Reload the stock rules with the
+   marker absent and with an invalid mode. Both cases must produce zero
+   GaoSense call sites. With the private marker in place require exactly
+   one filter, one outbound NAT and one redirect hook and an empty anchor.
+4. Start the local watchdog. Trial a LAN address change from
+   `192.168.1.1/24` to `192.168.1.9/24` and compare the unchanged XML
    digest with the updated kernel address. Confirm and verify that the
-   private backup under `/var/db/gaosense-backups` matches the original
-   bytes. Stop the watchdog.
-4. Request a clean guest reboot on the same disk. Require a new boot time,
+   private backup under `/var/db/gaosense-backups` matches the original bytes.
+5. Compile a [TCP block rule](../test/opnsense/policy.json) between two
+   test addresses. Use an [independent client](../test/opnsense/edit.py)
+   under the Configd account to check that the kernel denies access to
+   the edit socket. Under the console account verify login password
+   rejection, then use the separate operator credential to preview the
+   same digest, stage the rule and cancel. Require an empty anchor.
+6. Trial and confirm the same rule with the local CLI. Check the private
+   checkpoint and capture the active rule from PF. Reload the stock parent
+   and verify the same policy and a single set of call sites. Enable the
+   watchdog and disable both Web edit flags for the next boot.
+7. Request a clean guest reboot on the same disk. Require a new boot time,
    the confirmed address in both XML and the kernel, and automatic startup
-   of the two unprivileged services. The watchdog must remain stopped.
-   Remove the package and recheck the LAN configuration, stock configd,
-   PF and the GUI.
+   of all three services. Check the kernel rule against the previous boot
+   before issuing any operator request. Require the edit listener to be
+   offline. Trial and confirm restoration of the previous empty snapshot.
+8. Stop the watchdog, remove the opt-in marker and reload with the stock
+   tool. Verify the hooks are gone. Uninstall the package and recheck the
+   LAN configuration, stock configd, PF and the GUI.
+
+The [fixed plugin callback](../opnsense/sysutils/gaosense/src/etc/inc/plugins.inc.d/gaosense.inc)
+uses [OPNsense discovery](https://github.com/opnsense/core/blob/26.7/src/etc/inc/plugins.inc)
+and [registerAnchor](https://github.com/opnsense/core/blob/26.7/src/opnsense/mvc/app/library/OPNsense/Firewall/Plugin.php).
+It supplies only the three literal call sites. The [stock generator](https://github.com/opnsense/core/blob/26.7/src/etc/inc/filter.inc)
+places them at the head of their respective sections before stock rules.
+This ordering can affect matching traffic. Only enable it on a disposable
+gateway with an independent console. The Elixir watchdog owns the anchor
+contents. OPNsense continues to generate and load the parent policy.
 
 The [26.7 boot script](https://github.com/opnsense/core/blob/26.7/src/etc/rc.subr.d/php)
 assigns these paths to the [core web user](https://github.com/opnsense/core/blob/26.7/Mk/version.mk)
@@ -36,14 +62,16 @@ It checks the numerical user and group IDs, file mode and link count.
 The XML must remain a single-link regular file owned by `wwwonly:wheel`
 with mode 0640.
 
-For traffic and rollback checks, see the separate
-[FreeBSD VNET tests](../test/freebsd/gateway_checks.sh). The QEMU guest
+For live packet tests, see the separate FreeBSD VNET checks for
+[managed PF traffic](../test/freebsd/pf_preview.sh) and
+[network rollback](../test/freebsd/gateway_checks.sh). The QEMU guest
 has one isolated hub per interface. Neither hub has a peer, host network
 connection, port forward or uplink. A read-only CD carries the package and
 [guest checks](../test/opnsense/guest.sh). The [serial driver](../test/opnsense/serial.py)
 uses the factory console and prints progress markers and filtered diagnostics
-only. The guest creates a random console password locally. No guest disk,
-raw transcript, XML, credential or backup is uploaded.
+only. The guest generates separate random login and operator passwords.
+The client receives its test credentials over a pipe. No guest disk, raw
+transcript, XML, credential or backup is uploaded.
 
 ## Reproduce on Ubuntu 24.04
 

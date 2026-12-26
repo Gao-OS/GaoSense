@@ -14,8 +14,13 @@ web=/usr/local/etc/rc.d/gaosense
 backend=/usr/local/etc/rc.d/gaosense_configd
 watchdog=/usr/local/etc/rc.d/gaosense_gateway
 secret=/usr/local/etc/gaosense.password
+operator=/usr/local/etc/gaosense.operator
 xml=/conf/config.xml
 backups=/var/db/gaosense-backups
+hook=/usr/local/etc/inc/plugins.inc.d/gaosense.inc
+marker=/usr/local/etc/gaosense-persist
+checkpoint=/usr/local/etc/gaosense-policy/confirmed
+expected=/root/gaosense-test-policy
 step() {
     printf '\nGS-STEP %s\n' "$1"
 }
@@ -94,6 +99,66 @@ check_pkg() {
 guard_ready() {
     gaosense-gateway status | grep -q '"revision":0'
 }
+reload() {
+    # The appliance alone controls the parent ruleset.
+    /usr/local/etc/rc.filter_configure
+}
+check_hooks() {
+    parent_nat=$(pfctl -P -sn) || return 1
+    parent_filter=$(pfctl -P -sr) || return 1
+    printf '%s\n' "$parent_nat" | awk -v want="$1" '
+        /^nat-anchor "gaosense"( all)?$/ {nat++}
+        /^rdr-anchor "gaosense"( all)?$/ {rdr++}
+        END {exit !(nat+0 == want && rdr+0 == want)}' || return 1
+    printf '%s\n' "$parent_filter" | awk -v want="$1" '
+        /^anchor "gaosense"( all)?$/ {n++}
+        END {exit !(n+0 == want)}'
+}
+policy() {
+    pfctl -P -a gaosense -sr
+}
+empty_anchor() {
+    rules=$(policy) || return 1
+    translations=$(pfctl -P -a gaosense -sn) || return 1
+    test -z "$rules$translations"
+}
+same_policy() {
+    rules=$(policy) || return 1
+    test -n "$rules" && test "$rules" = "$(cat "$expected")"
+}
+trial() {
+    result=$(gaosense-gateway "$@")
+    ticket=$(printf '%s\n' "$result" | sed -n 's/.*"id":"\([a-f0-9]*\)".*/\1/p')
+    test "${#ticket}" = 48
+}
+client() {
+    # The CD is private. Load only the public test code in argv.
+    account=$1
+    shift
+    /usr/sbin/chroot -u "$account" -g _gaosense -G _gaosense / \
+        /usr/local/bin/python3 -I -B -c "$(cat "$media/edit.py")" "$(id -u "$account")" "$@"
+}
+stage_policy() {
+    step "Planning the isolated TCP block rule"
+    summary=$(gaosense-pf plan < "$media/policy.json")
+    sha=$(printf '%s\n' "$summary" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
+    test "$sha" = "$(sha256 -q /var/db/gaosense-pf/filter.preview)"
+    step "Checking socket isolation between Configd and the console"
+    client _gsconfigd denied
+    step "Checking separate operator authentication and cancellation"
+    cat "$operator" "$secret" "$media/policy.json" | client _gaosense trial "$sha"
+    empty_anchor
+    step "Trialling the managed policy on the stock parent"
+    trial firewall 1 "$sha"
+    policy > "$expected"
+    test "$(wc -l < "$expected" | tr -d ' ')" = 1
+    grep -Eq "^block .*in quick on $nic .*proto tcp from 192\.0\.2\.9 to 198\.51\.100\.7 port .*12345" "$expected"
+    step "Confirming and checking the private checkpoint"
+    gaosense-gateway confirm "$ticket"
+    same_policy
+    test -s "$checkpoint"
+    test "$(stat -f '%u/%g/%Lp/%l' "$checkpoint")" = 0/0/600/1
+}
 step "Checking OPNsense release"
 version=$(pkg query '%v' opnsense)
 case "$version" in 26.7|26.7_*) ;; *) exit 1 ;; esac
@@ -110,6 +175,7 @@ first)
     test ! -e "$first"
     test ! -e "$web"
     test ! -e "$secret"
+    test ! -e "$operator"
     test ! -e /conf/.gaosense
     test ! -e "$backups"
     sysctl -n kern.boottime > "$first"
@@ -121,16 +187,35 @@ first)
     step "Importing stock config.xml and $files installed definition files"
     gaosense-import
     test -s /var/db/gaosense-configd/compatibility.json
+    step "Checking native gateway lookup on appliance XML"
+    gaosense-filter interface.gateways.list > /dev/null
     openssl rand -hex 32 > "$secret"
-    chmod 0600 "$secret"
+    openssl rand -hex 32 > "$operator"
+    chmod 0600 "$secret" "$operator"
     mkdir -p /etc/rc.conf.d
     printf '%s\n' 'gaosense_enable="YES"' 'gaosense_use_configd="YES"' > /etc/rc.conf.d/gaosense
+    echo 'gaosense_web_edits="YES"' >> /etc/rc.conf.d/gaosense
+    echo 'gaosense_gateway_web_edits="YES"' > /etc/rc.conf.d/gaosense_gateway
     echo 'gaosense_configd_enable="YES"' > /etc/rc.conf.d/gaosense_configd
     step "Starting Configd and console for the first time"
     "$backend" onestart
     "$web" onestart
     console
 
+    step "Checking the disabled and invalid marker paths"
+    test ! -e "$marker" && test ! -L "$marker" || exit 1
+    test -f "$hook"
+    php -l "$hook"
+    reload
+    check_hooks 0
+    install -o root -g wheel -m 0644 /dev/null "$marker"
+    reload
+    check_hooks 0
+    step "Enabling fixed filter and translation hooks on the stock parent"
+    chmod 0600 "$marker"
+    reload
+    check_hooks 1
+    empty_anchor
     step "Starting local watchdog and identifying LAN"
     nic=$(lan 1)
     case "$nic" in vtnet0|vtnet1) ;; *) exit 1 ;; esac
@@ -139,9 +224,7 @@ first)
     wait_for guard_ready
     step "Staging a static address on $nic"
     before=$(sha256 -q "$xml")
-    result=$(gaosense-gateway persist 0 address-set "$nic" 192.168.1.9/24)
-    ticket=$(printf '%s\n' "$result" | sed -n 's/.*"id":"\([a-f0-9]*\)".*/\1/p')
-    test "${#ticket}" = 48
+    trial persist 0 address-set "$nic" 192.168.1.9/24
     test "$(sha256 -q "$xml")" = "$before"
     test "$(lan 9)" = "$nic"
     step "Confirming the LAN address and checking backup"
@@ -152,6 +235,13 @@ first)
     test "$(stat -f '%u/%Lp' "$backups"/config-*.xml)" = 0/600
     test "$(sha256 -q "$backups"/config-*.xml)" = "$before"
     grep -qF '<ipaddr>192.168.1.9</ipaddr>' "$xml"
+    stage_policy
+    step "Reloading the stock parent and checking the single delegation"
+    reload
+    check_hooks 1
+    wait_for same_policy
+    echo 'gaosense_gateway_enable="YES"' > /etc/rc.conf.d/gaosense_gateway
+    printf '%s\n' 'gaosense_enable="YES"' 'gaosense_use_configd="YES"' > /etc/rc.conf.d/gaosense
     "$watchdog" onestop
     sync
     ;;
@@ -163,12 +253,33 @@ second)
     grep -qF '<ipaddr>192.168.1.9</ipaddr>' "$xml"
     test -z "$(lan 1)"
     case "$(lan 9)" in vtnet0|vtnet1) ;; *) exit 1 ;; esac
-    if "$watchdog" onestatus; then exit 1; fi
+    step "Checking automatic PF recovery before any operator request"
+    "$watchdog" onestatus
+    check_hooks 1
+    wait_for same_policy
+    step "Verified identical managed rule after reboot"
     console
+    step "Verifying disabled edit listener after reboot"
+    client _gaosense disabled
+    step "Restoring the previous empty policy after reboot"
+    state=$(gaosense-gateway status)
+    rev=$(printf '%s\n' "$state" | sed -n 's/.*"revision":\([0-9]*\).*/\1/p')
+    test -n "$rev"
+    trial restore "$rev"
+    empty_anchor
+    gaosense-gateway confirm "$ticket"
+    empty_anchor
+    check_hooks 1
+    "$watchdog" onestop
+    rm "$marker" "$operator" /etc/rc.conf.d/gaosense_gateway
+    reload
+    check_hooks 0
     step "Removing GaoSense and checking recovery paths"
     pkg delete -y os-gaosense
     test ! -e "$web"
     test ! -e "$backend"
+    test ! -e "$hook"
+    test ! -e "$watchdog"
     test ! -e /var/run/gaosense.pid
     test ! -e /var/run/gaosense-configd.pid
     grep -qF '<ipaddr>192.168.1.9</ipaddr>' "$xml"

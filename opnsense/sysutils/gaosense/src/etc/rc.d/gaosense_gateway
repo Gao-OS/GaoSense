@@ -21,12 +21,21 @@ gaosense_gateway_start()
     dir=/var/run/gaosense-gateway
     [ -d "$dir" ] || /bin/mkdir -m 0700 "$dir"
     [ ! -L "$dir" ] && [ "$(/usr/bin/stat -f '%u:%Lp' "$dir")" = 0:700 ] || exit 1
+    edit_uid=
+    if checkyesno gaosense_gateway_web_edits; then
+        /usr/local/libexec/gaosense-launch check-account
+        control=/var/run/gaosense-control
+        [ ! -L "$control" ] || exit 1
+        /usr/bin/install -d -o root -g _gaosense -m 0750 "$control"
+        [ "$(/usr/bin/stat -f '%u:%g:%Lp' "$control")" = "0:$(/usr/bin/id -g _gaosense):750" ] || exit 1
+        edit_uid="GAOSENSE_EDIT_UID=$(/usr/bin/id -u _gaosense)"
+    fi
     cookie=$(/usr/bin/hexdump -v -n 32 -e '1/1 "%02x"' /dev/urandom)
     [ "${#cookie}" -eq 64 ] || exit 1
     exec /usr/bin/env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin HOME=/nonexistent \
         LANG=C.UTF-8 LC_ALL=C.UTF-8 ERL_FLAGS='+S 2:2 +fnu' \
         ERL_CRASH_DUMP_SECONDS=0 ERL_CRASH_DUMP=/dev/null RELEASE_DISTRIBUTION=none \
-        RELEASE_TMP="$dir" RELEASE_COOKIE="$cookie" GAOSENSE_GATEWAY=1 \
+        ${edit_uid:+"$edit_uid"} RELEASE_TMP="$dir" RELEASE_COOKIE="$cookie" GAOSENSE_GATEWAY=1 \
         /usr/sbin/daemon -cf -S -T gaosense-gateway -r -R 2 \
         -P "$pidfile" -p /var/run/gaosense-gateway-child.pid \
         /usr/local/libexec/gaosense-configd/bin/gao_sense_configd start
@@ -42,4 +51,5 @@ gaosense_gateway_stop()
 
 load_rc_config "$name"
 : "${gaosense_gateway_enable:=NO}"
+: "${gaosense_gateway_web_edits:=NO}"
 run_rc_command "$1"

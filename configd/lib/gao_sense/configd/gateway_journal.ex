@@ -26,7 +26,10 @@ defmodule GaoSense.Configd.GatewayJournal do
 
   def commit(%{revision: revision, pending: op, history: history} = record)
       when revision < @max and is_map(op) do
-    op = if Map.has_key?(op, "network"), do: Map.put(op, "publishing", false), else: op
+    op =
+      if Map.has_key?(op, "network"),
+        do: Map.put(op, "publishing", false),
+        else: Map.delete(op, "publishing")
 
     next = %{
       record
@@ -48,6 +51,9 @@ defmodule GaoSense.Configd.GatewayJournal do
       do: NetworkAdapter.validate(op),
       else: {:error, :invalid_parameters}
   end
+
+  def validate(%{"action" => "firewall", "publishing" => true} = op),
+    do: PFAnchor.validate(Map.delete(op, "publishing"))
 
   def validate(%{"action" => "firewall"} = op), do: PFAnchor.validate(op)
   def validate(op), do: GatewayAdapter.validate(op)

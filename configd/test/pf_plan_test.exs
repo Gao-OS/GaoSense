@@ -45,6 +45,11 @@ defmodule GaoSense.Configd.PFPlanTest do
     assert {:ok, ^body} = PFPreviewCLI.verify_candidate(@xml, body, sha)
     assert {:error, :stale_preview} = PFPreviewCLI.verify_candidate(@xml <> "\n", body, sha)
 
+    assert :ok = PFPreviewCLI.revalidate(@xml <> "\n", body)
+
+    assert {:error, :stale_preview} =
+             PFPreviewCLI.revalidate(String.replace(@xml, "igb2", "igb9"), body)
+
     for invalid <- [
           body <> "pass all\n",
           String.replace(body, "igb2", "igb7"),

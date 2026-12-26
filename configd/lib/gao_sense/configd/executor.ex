@@ -38,6 +38,8 @@ defmodule GaoSense.Configd.Executor do
     end
   end
 
+  defp dispatch(:lookup, name, args, _, _), do: fresh(GaoSense.Configd.Lookup.invoke(name, args))
+
   defp dispatch(:metric, name, [], _, _), do: metric(name)
 
   defp dispatch(:system, name, args, catalog, _),

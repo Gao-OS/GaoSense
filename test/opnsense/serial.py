@@ -64,7 +64,10 @@ def diagnostic(output):
     pattern = re.compile(
         r"^(?:qemu-system-x86_64:|OPNsense [0-9]|FreeBSD [0-9]|GS-|"
         r"mount(?:_cd9660)?:|ld-elf\.so\.1:|pkg:|kldload:|vtnet[01]:|"
-        r"Gateway request failed|GaoSense import failed|gaosense:|"
+        r"Gateway request failed|GaoSense import failed|PF preview failed|gaosense:|"
+        r"Fatal error:|Parse error:|PHP (?:Fatal|Parse) error:|pfctl:|"
+        r'  File "<string>", line [0-9]+|RuntimeError: operator check failed|'
+        r"PermissionError:|ConnectionRefusedError:|FileNotFoundError:|chroot:|"
         r"Loading kernel|Mounting filesystems|Launching the init|Starting |"
         r"Enter an option|login:|Login incorrect|No interfaces found|"
         r"panic:|mountroot>|Enter the WAN|Enter the LAN|Press any key|"
@@ -93,7 +96,7 @@ def main(directory):
         vm.close()
         if vm.exitstatus != 0:
             raise RuntimeError("unexpected emulator exit")
-        print("Verified package lifecycle and persistent LAN address across OPNsense reboot")
+        print("Verified package lifecycle, LAN address and managed PF policy across OPNsense reboot")
     except (pexpect.TIMEOUT, pexpect.EOF, RuntimeError) as error:
         print("OPNsense lab stopped", type(error).__name__, file=sys.stderr)
         diagnostic(vm.before or "")

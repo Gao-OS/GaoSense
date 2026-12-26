@@ -1,0 +1,101 @@
+defmodule GaoSenseWeb.EditClient do
+  @moduledoc """
+  One request per explicit approval on the private watchdog socket.
+  Never retry a write on a lost reply. Do not forward raw responses to the page.
+  """
+  alias GaoSenseWeb.Source
+  @socket "/var/run/gaosense-control/edit.sock"
+  @opts [:binary, active: false, packet: 4, packet_size: 150_000, send_timeout: 1_000]
+
+  def request(password, args) do
+    Process.flag(:sensitive, true)
+
+    with true <- Source.edits?(),
+         true <- valid_password?(password),
+         {:ok, socket} <- :gen_tcp.connect({:local, @socket}, 0, @opts, 1_000) do
+      try do
+        exchange(socket, password, args)
+      after
+        :gen_tcp.close(socket)
+      end
+    else
+      false -> {:error, :denied}
+      _ -> {:error, :unavailable}
+    end
+  catch
+    _, _ -> {:error, :unknown}
+  end
+
+  def valid_password?(password) do
+    console = System.get_env("GAOSENSE_CONSOLE_PASSWORD")
+
+    is_binary(console) and byte_size(console) >= 16 and is_binary(password) and
+      byte_size(password) in 24..128 and Regex.match?(~r/\A[ -~]+\z/, password) and
+      not Plug.Crypto.secure_compare(console, password)
+  end
+
+  @doc false
+  def exchange(socket, password, [verb | _] = args) do
+    with data when byte_size(data) <= 150_000 <- JSON.encode!([1, password, args]),
+         :ok <- :gen_tcp.send(socket, data),
+         {:ok, raw} <- :gen_tcp.recv(socket, 0, 35_000) do
+      case JSON.decode!(raw) do
+        [1, "ok", result] ->
+          decode(verb, result)
+
+        [1, "error", "denied"] ->
+          {:error, :denied}
+
+        [1, "error", "invalid_ticket"] ->
+          {:error, :expired}
+
+        [1, "error", reason] when reason in ["stale_preview", "stale_revision"] ->
+          {:error, :stale}
+
+        [1, "error", reason] when reason in ["busy", "draining", "recovery_required"] ->
+          {:error, :busy}
+
+        [1, "error", "missing_anchor"] ->
+          {:error, :anchor}
+
+        [1, "error", "no_snapshot"] ->
+          {:error, :snapshot}
+
+        _ ->
+          {:error, :unknown}
+      end
+    else
+      _ -> {:error, :unknown}
+    end
+  rescue
+    _ -> {:error, :unknown}
+  end
+
+  defp decode("status", %{
+         "revision" => rev,
+         "pending" => pending,
+         "draining" => false,
+         "recovery_required" => false,
+         "policy_persistent" => durable
+       })
+       when is_integer(rev) and rev >= 0 and is_nil(pending) and is_boolean(durable),
+       do: {:ok, %{revision: Integer.to_string(rev), durable: durable}}
+
+  defp decode("status", _), do: {:error, :busy}
+
+  defp decode("plan", %{"sha256" => sha}) when is_binary(sha) do
+    if Regex.match?(~r/\A[0-9a-f]{64}\z/, sha), do: {:ok, sha}, else: {:error, :unknown}
+  end
+
+  defp decode(verb, %{"id" => ticket, "remaining_ms" => ms, "revision" => rev})
+       when verb in ["persist", "firewall", "restore"] and is_binary(ticket) and is_integer(ms) and
+              ms in 1..60_000 and is_integer(rev) and rev >= 0 do
+    if Regex.match?(~r/\A[0-9a-f]{48}\z/, ticket),
+      do: {:ok, %{id: ticket, remaining_ms: ms, revision: Integer.to_string(rev)}},
+      else: {:error, :unknown}
+  end
+
+  defp decode("cancel", "cancelled"), do: :ok
+  defp decode("confirm", %{"revision" => rev}) when is_integer(rev) and rev > 0, do: :ok
+  defp decode(_, _), do: {:error, :unknown}
+end

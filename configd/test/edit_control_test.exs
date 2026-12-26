@@ -1,0 +1,91 @@
+defmodule GaoSense.Configd.EditControlTest do
+  use ExUnit.Case, async: true
+  alias GaoSense.Configd.{EditControl, PFPreviewCLI}
+
+  @secret "one-time-test-secret-for-the-editor"
+  @login "separate-password-for-console-auth"
+  @ticket String.duplicate("a", 48)
+
+  @tag :tmp_dir
+  test "the operator password is distinct, private, reloadable and required for every frame", %{
+    tmp_dir: dir
+  } do
+    file = Path.join(dir, "operator")
+    login = Path.join(dir, "login")
+    uid = File.stat!(dir).uid
+    authorized = fn value -> EditControl.verify(value, file, login, uid) end
+
+    for {path, data} <- [{login, @login}, {file, @secret}] do
+      File.write!(path, data <> "\n")
+      File.chmod!(path, 0o600)
+    end
+
+    assert authorized.(@secret)
+    refute authorized.(@login)
+    refute authorized.("")
+    refute authorized.(@secret <> "\n")
+    refute EditControl.verify(@secret, file, login, uid + 1)
+    File.chmod!(file, 0o640)
+    refute authorized.(@secret)
+    File.chmod!(file, 0o600)
+    File.write!(file, @login)
+    refute authorized.(@login)
+    refute authorized.(@secret)
+    File.rm!(file)
+    File.ln_s!(login, file)
+    refute authorized.(@secret)
+  end
+
+  defp send_request(args, password \\ @secret) do
+    request = fn data ->
+      send(self(), {:request, data})
+      {:ok, :accepted}
+    end
+
+    compile = fn "plan" -> {:ok, %{content: "private", rules: 4}} end
+
+    JSON.encode!([1, password, args])
+    |> EditControl.handle(&(&1 == @secret), request, compile)
+    |> JSON.decode!()
+  end
+
+  test "allow only reviewed verbs with explicit authentication" do
+    for args <- [
+          ["status"],
+          ~w(persist 0 vlan-add igb0 11),
+          ["restore", "0"],
+          ["confirm", @ticket],
+          ["cancel", @ticket]
+        ] do
+      assert [1, "error", "denied"] = send_request(args, @login)
+      refute_received {:request, _}
+      assert [1, "ok", "accepted"] = send_request(args)
+      assert_received {:request, ^args}
+    end
+
+    for args <- [
+          ["drain"],
+          ["history"],
+          ["firewall", "0", String.duplicate("a", 64)],
+          ["status", nil],
+          ["confirm", "bad"],
+          ~w(stage 0 alias-add igb0 192.168.0.2/32),
+          ~w(persist 0 arbitrary igb0 argument),
+          ["plan", String.duplicate("a", 65_537)],
+          ["status", "extra"],
+          ["run", "id"]
+        ] do
+      assert [1, "error", "invalid_request"] = send_request(args)
+      refute_received {:request, _}
+    end
+  end
+
+  test "only a digest and counts leave the privileged compiler and trials re-submit the exact draft" do
+    sha = PFPreviewCLI.digest("private")
+    assert [1, "ok", %{"sha256" => ^sha, "rules" => 4} = preview] = send_request(["plan", "plan"])
+    refute Map.has_key?(preview, "content")
+    refute_received {:request, _}
+    assert [1, "ok", "accepted"] = send_request(["firewall", "0", sha, "plan"])
+    assert_received {:request, {:web_policy, "0", ^sha, "plan"}}
+  end
+end

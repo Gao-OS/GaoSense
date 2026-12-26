@@ -1,5 +1,5 @@
 defmodule GaoSenseWeb.DashboardLive do
-  use Phoenix.LiveView
+  use Phoenix.LiveView, log: false
 
   import DuskmoonPhoenix.Component.Action.Button, only: [dm_btn: 1]
   import DuskmoonPhoenix.Component.DataDisplay.Badge, only: [dm_badge: 1]
@@ -9,6 +9,7 @@ defmodule GaoSenseWeb.DashboardLive do
   @impl true
   def mount(_, _, socket) do
     if connected?(socket), do: Poller.subscribe()
+    if Source.edits?(), do: Process.flag(:sensitive, true)
 
     mode = Source.mode()
     delegated = Source.configd?()
@@ -438,6 +439,9 @@ defmodule GaoSenseWeb.DashboardLive do
           {cond do
             @mode == :demo ->
               "Sample data only. No gateway connected."
+
+            @page == "changes" and Source.edits?() ->
+              "The local watchdog checks each request. Keep a separate recovery console open."
 
             @page == "changes" ->
               "Drafts live in this session. Only a local operator can apply a change."

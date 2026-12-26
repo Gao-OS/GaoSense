@@ -102,8 +102,13 @@ from the web process. The service scripts themselves can affect live traffic.
 
 The root-only gateway service runs a third BEAM process with distribution
 disabled. Its private socket is separate from the Configd listener. It
-accepts one operation and one expected revision at a time. Browser sessions
-and ordinary service accounts cannot submit a trial or confirm one.
+accepts one operation and one expected revision at a time. A separate
+[edit listener](../configd/lib/gao_sense/configd/edit_control.ex) can be
+enabled for the console UID. The root-owned parent directory prevents
+socket replacement. The root process authenticates a distinct operator
+password on every request. A web session retains the opaque trial ID
+server-side and must supply a fresh approval to confirm or cancel.
+Ordinary Configd, remote API and demo sessions have no edit capability.
 
 The [writer](../configd/lib/gao_sense/configd/gateway.ex) saves an
 [undo record](../configd/lib/gao_sense/configd/gateway_journal.ex) before
@@ -156,9 +161,23 @@ must agree. Unknown live changes block further work until recovery is safe.
 A timeout, cancellation or watchdog crash restores the old anchor if the
 observed state matches the trial. Confirmation retains the previous
 snapshot even when 16 later network edits roll the visible history.
-Restoring it starts another trial. No root rules, PF state entries or
-appliance boot policy are replaced. Existing connections may survive
-a policy change. Always verify with fresh connections.
+Restoring it starts another trial. Existing connections may survive a
+policy change. Always verify with fresh connections.
+
+With persistence enabled, the stock plugin callback registers the three
+fixed anchor call sites. The watchdog journals confirmation intent, syncs
+a private checkpoint containing the current and previous programs, and
+publishes it by rename. On restart a matching checkpoint completes the
+interrupted confirmation. An older one triggers rollback. Unreadable or
+inconsistent state blocks admission. The journal and revision are still
+boot-local. Only confirmed policy programs cross a reboot.
+
+After startup and periodically the watchdog checks the installed action,
+recompiles the approved input with the current interface assignments and
+compares the numeric PF dry run. It can refill an empty anchor under the
+current hooks. It leaves unknown nonempty rules untouched. There may be
+an interval before the policy returns after boot or reload. The stock
+parent policy must be safe on its own throughout that interval.
 
 ## OTP supervision
 

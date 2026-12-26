@@ -1,0 +1,130 @@
+defmodule GaoSense.Configd.EditControl do
+  @moduledoc """
+  Optional second listener inside the watchdog. Accept only operations that
+  have an interactive review screen. Neither the diagnostic socket nor this
+  listener can submit raw PF text, file names, executable names or rc actions.
+  """
+  alias GaoSense.Configd.{Gateway, PFPreviewCLI, Socket}
+  import Bitwise, only: [band: 2]
+
+  @directory "/var/run/gaosense-control"
+  @credential "/usr/local/etc/gaosense.operator"
+  @console "/usr/local/etc/gaosense.password"
+  @max 150_000
+
+  def children do
+    case System.get_env("GAOSENSE_EDIT_UID") do
+      nil ->
+        []
+
+      value ->
+        uid = String.to_integer(value)
+        true = uid > 0
+
+        child =
+          {Socket,
+           path: @directory <> "/edit.sock",
+           uid: uid,
+           mode: 0o600,
+           request_limit: @max,
+           handler_timeout: 32_000,
+           handler: &handle/1}
+
+        [Supervisor.child_spec(child, id: __MODULE__)]
+    end
+  end
+
+  def handle(data) do
+    handle(data, &authorized?/1, &Gateway.request(Gateway, &1), &PFPreviewCLI.web_plan/1)
+  end
+
+  defp authorized?(password) do
+    case verify(password, @credential, @console, 0) do
+      true ->
+        true
+
+      false ->
+        Process.sleep(500)
+        false
+    end
+  end
+
+  @doc false
+  def verify(password, file, login, uid) do
+    with true <- is_binary(password) and byte_size(password) in 24..128,
+         true <- Regex.match?(~r/\A[ -~]+\z/, password),
+         {:ok, expected} <- secret(file, uid),
+         {:ok, basic} <- secret(login, uid),
+         false <- equal?(expected, basic) do
+      equal?(expected, password)
+    else
+      _ -> false
+    end
+  end
+
+  defp equal?(a, b), do: :crypto.hash_equals(:crypto.hash(:sha256, a), :crypto.hash(:sha256, b))
+
+  defp secret(path, uid) do
+    with {:ok, %{type: :regular, uid: ^uid, links: 1, mode: m, size: n}} <- File.lstat(path),
+         true <- band(m, 0o7777) == 0o600 and n in 1..1024,
+         {:ok, value} when byte_size(value) == n <- File.read(path),
+         value = String.replace_suffix(value, "\n", ""),
+         false <- String.contains?(value, ["\r", "\n", <<0>>]) do
+      {:ok, value}
+    else
+      _ -> :error
+    end
+  end
+
+  @doc false
+  def handle(data, auth, request, compile) do
+    with true <- byte_size(data) in 1..@max,
+         [1, password, args] when is_binary(password) and is_list(args) <- JSON.decode!(data),
+         true <- auth.(password) do
+      result =
+        if Enum.all?(args, &is_binary/1),
+          do: dispatch(args, request, compile),
+          else: {:error, :invalid_request}
+
+      case result do
+        {:ok, payload} -> JSON.encode!([1, "ok", payload])
+        {:error, reason} when is_atom(reason) -> JSON.encode!([1, "error", reason])
+        _ -> JSON.encode!([1, "error", "unconfirmed"])
+      end
+    else
+      _ -> JSON.encode!([1, "error", "denied"])
+    end
+  rescue
+    _ -> JSON.encode!([1, "error", "invalid_request"])
+  catch
+    :exit, _ -> JSON.encode!([1, "error", "unconfirmed"])
+  end
+
+  defp dispatch(["status"] = args, request, _), do: request.(args)
+
+  defp dispatch([action, id] = args, request, _)
+       when action in ~w(confirm cancel) and byte_size(id) == 48,
+       do: request.(args)
+
+  defp dispatch(["restore", rev] = args, request, _) when byte_size(rev) in 1..19,
+    do: request.(args)
+
+  defp dispatch(["persist", rev, action, target, value] = args, request, _)
+       when action in ~w(address-set vlan-add vlan-delete route-add route-delete) and
+              byte_size(rev) in 1..19 and byte_size(target) in 1..80 and byte_size(value) in 1..80,
+       do: request.(args)
+
+  defp dispatch(["plan", data], _, compile) when byte_size(data) in 1..65_536 do
+    with {:ok, %{content: body} = plan} <- compile.(data) do
+      {:ok,
+       Map.take(plan, [:rules, :aliases, :nat, :forwards])
+       |> Map.put(:sha256, PFPreviewCLI.digest(body))}
+    end
+  end
+
+  defp dispatch(["firewall", rev, sha, data], request, _)
+       when byte_size(rev) in 1..19 and byte_size(sha) == 64 and byte_size(data) in 1..65_536,
+       do: request.({:web_policy, rev, sha, data})
+
+  defp dispatch(_, _, _), do: {:error, :invalid_request}
+end

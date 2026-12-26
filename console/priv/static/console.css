@@ -280,3 +280,11 @@ body {
   .gs nav {gap:7px}
   .gs nav button {font-size:12px}
 }
+
+.gs .edit-bar {margin-bottom:18px}
+.gs .edit-bar p[role=status] {padding:12px 15px;border-radius:8px;background:#e5ebef;color:var(--ink);margin-bottom:15px}
+.gs .edit-active {padding:22px;overflow-wrap:anywhere}
+.gs .edit-approval {display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin-top:16px}
+.gs .edit-approval label {display:grid;flex:1 1 180px;max-width:340px;gap:6px;min-width:0;font-size:13px;font-weight:580}
+.gs .edit-approval .plan-buttons {gap:8px}
+.gs .edit-approval button[value=cancel] {background:#7a4034}

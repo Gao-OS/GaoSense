@@ -19,8 +19,13 @@ gaosense_start()
     if checkyesno gaosense_use_configd; then
         gaosense_configd_mode=1
     fi
+    web_edits=0
+    if checkyesno gaosense_web_edits && [ "$gaosense_configd_mode" = 1 ]; then
+        web_edits=1
+    fi
     # Never inherit demo mode, API credentials, VM flags or a release cookie.
     /usr/bin/env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin \
+        GAOSENSE_WEB_EDITS="$web_edits" \
         GAOSENSE_PORT="$gaosense_port" GAOSENSE_CONFIGD="$gaosense_configd_mode" \
         /usr/local/libexec/gaosense-launch start
 }
@@ -38,4 +43,5 @@ load_rc_config "$name"
 : "${gaosense_enable:=NO}"
 : "${gaosense_port:=4080}"
 : "${gaosense_use_configd:=NO}"
+: "${gaosense_web_edits:=NO}"
 run_rc_command "$1"

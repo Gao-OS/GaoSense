@@ -1,7 +1,7 @@
 defmodule GaoSense.Configd.Filter do
   @moduledoc """
-  One-shot PF diagnostics for a local root operator. Only fixed pfctl reads
-  are available. Imported commands never contribute to the argument vector.
+  One-shot firewall, interface and DNS diagnostics for a local root
+  operator. Imported commands never contribute to the argument vector.
   """
   alias GaoSense.Configd.{ActionRegistry, Actions, FilterData, Import, Limited}
 
@@ -22,7 +22,7 @@ defmodule GaoSense.Configd.Filter do
       IO.puts(JSON.encode!(value))
     else
       {:error, code} ->
-        IO.puts(:stderr, "PF diagnostic failed (#{code})")
+        IO.puts(:stderr, "Diagnostic failed (#{code})")
         System.halt(if code in [:denied, :invalid_parameters], do: 64, else: 1)
     end
   end
@@ -113,13 +113,15 @@ defmodule GaoSense.Configd.Filter do
     %{total: length(rows), details: Enum.take(rows, 20)}
   end
 
-  defp dispatch(_, _, _), do: throw(:invalid_parameters)
+  defp dispatch(name, args, probe), do: GaoSense.Configd.Inspection.dispatch(name, args, probe)
 
   defp info(probe), do: FilterData.info(probe.(~w(-v -s info)))
   defp limits(probe), do: FilterData.limits(probe.(~w(-s memory)))
   defp tables(probe), do: FilterData.tables(probe.(~w(-s Tables)))
   defp states(probe), do: FilterData.states(probe.(~w(-v -s states)))
   defp rules(probe), do: FilterData.rules(probe.(~w(-v -s rules)))
+
+  defp run(source) when not is_list(source), do: GaoSense.Configd.Inspection.read(source)
 
   defp run(argv) do
     env = for {key, _} <- System.get_env(), do: {key, nil}

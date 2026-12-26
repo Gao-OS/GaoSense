@@ -3,7 +3,7 @@ defmodule GaoSense.Configd.GatewayCLI do
   The gateway supervisor runs in a separate release process, never inside
   Configd's normal socket service. Only the local root operator can connect.
   """
-  alias GaoSense.Configd.{Gateway, Socket}
+  alias GaoSense.Configd.{EditControl, Gateway, PFCheckpoint, Socket}
   import Bitwise, only: [band: 2]
   @root "/var/run/gaosense-gateway"
   @socket @root <> "/guard.sock"
@@ -13,9 +13,9 @@ defmodule GaoSense.Configd.GatewayCLI do
 
     [
       # A stale or unusable socket must never prevent journal recovery.
-      {Gateway, path: @root <> "/journal", name: Gateway},
+      {Gateway, path: @root <> "/journal", name: Gateway, checkpoint: PFCheckpoint.config()},
       {Socket, path: @socket, mode: 0o600, handler_timeout: 31_000, handler: &handle/1}
-    ]
+    ] ++ EditControl.children()
   end
 
   defp private? do

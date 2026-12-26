@@ -45,6 +45,7 @@ mix local.rebar --force
   make check
   make GAOSENSE_RELEASE="$release" GAOSENSE_CONFIGD_RELEASE="$daemon_release" package
 )
+pf_mode=${2:-}
 set -- "$plugin"/work/pkg/os-gaosense-*.pkg
 test "$#" -eq 1
 test -s "$1"
@@ -177,7 +178,7 @@ configd_eval _gsconfigd '
 '
 if "$importer" /tmp/untrusted; then exit 1; fi
 "$importer"
-if [ "${2:-}" != --parallel-pf ]; then sh test/freebsd/pf_preview.sh --ephemeral-ci; fi
+if [ "$pf_mode" != --parallel-pf ]; then sh test/freebsd/pf_preview.sh --ephemeral-ci; fi
 test "$(stat -f '%u:%g:%Lp' "$snapshot")" = "$cfg_uid:$gid:600"
 cmp "$fixture/etc/config.xml.sample" /conf/config.xml
 candidate=/usr/local/sbin/gaosense-config
@@ -212,7 +213,39 @@ if "$operator" other start || "$operator" monit arbitrary; then exit 1; fi
 "$operator" monit reload
 "$operator" monit restart
 test "$(wc -l < /var/run/gaosense-test-events | tr -d ' ')" = 2
+# Stand-ins for the OPNsense IANA/IEEE datasets and the two DNS tools.
+# The installed release must have no dependency on PHP or Python.
+(
+  umask 022
+  for p in /usr/local/sbin/dnsmasq /usr/local/sbin/unbound-control \
+           /usr/local/share/GeoIP/alias.stats /usr/local/opnsense/contrib; do
+    [ ! -e "$p" ] && [ ! -L "$p" ] || exit 1
+  done
+  mkdir -p /usr/local/share/GeoIP /usr/local/opnsense/contrib/iana /usr/local/opnsense/contrib/ieee
+  echo '{"file_count":2,"address_count":30,"private":"omit"}' > /usr/local/share/GeoIP/alias.stats
+  echo 'MA-L,001122,"Example, Inc.",Example Street' > /usr/local/opnsense/contrib/ieee/oui.csv
+  echo '3,Router' > /usr/local/opnsense/contrib/iana/dhcpv4-options.csv
+  echo '23,DNS' > /usr/local/opnsense/contrib/iana/dhcpv6-parameters-2.csv
+  cat > /usr/local/sbin/dnsmasq <<'OPTIONS'
+#!/bin/sh
+case "$*" in
+  '--help dhcp') echo '    3 router' ;;
+  '--help dhcp6') echo '    24 domain-search' ;;
+  *) exit 1 ;;
+esac
+OPTIONS
+  cat > /usr/local/sbin/unbound-control <<'CONTROL'
+#!/bin/sh
+[ "$*" = '-c /var/unbound/unbound.conf stats_noreset' ] || exit 1
+echo 'total.num.queries=73'
+CONTROL
+  chmod 0755 /usr/local/sbin/dnsmasq /usr/local/sbin/unbound-control
+  /usr/local/sbin/gaosense-filter unbound.stats | grep -qF '"total.num.queries":"73"'
+  if /usr/local/sbin/gaosense-filter unbound.stats reset; then exit 1; fi
+  /usr/local/sbin/gaosense-filter filter.list.legacy_rules | grep -qF '[]'
+)
 configd_eval _gaosense "$(cat "$root/test/freebsd/actions.exs")"
+rm /usr/local/sbin/dnsmasq /usr/local/sbin/unbound-control
 # Gather results from every independent probe even if a check fails.
 failed=0
 configd_eval _gaosense "$(cat "$root/test/freebsd/interface_checks.exs")" || failed=1

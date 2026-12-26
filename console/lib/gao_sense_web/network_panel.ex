@@ -1,10 +1,11 @@
 defmodule GaoSenseWeb.NetworkPanel do
-  @moduledoc "Operator handoff only. Drafts and generated files belong to one LiveView."
+  @moduledoc "Each LiveView owns its drafts and any active watchdog ticket."
   use Phoenix.LiveComponent
 
   import DuskmoonPhoenix.Component.Action.Button, only: [dm_btn: 1]
   import DuskmoonPhoenix.Component.DataDisplay.Badge, only: [dm_badge: 1]
   alias GaoSenseWeb.NetworkPlan, as: Plan
+  alias GaoSenseWeb.{EditTrial, Source}
 
   @operations [
     {"address-set", "Change IPv4 address"},
@@ -26,6 +27,8 @@ defmodule GaoSenseWeb.NetworkPanel do
     {:ok,
      assign(socket,
        section: "network",
+       gate: EditTrial.new(),
+       live: false,
        op: "address-set",
        kind: "rules",
        trial: "firewall",
@@ -43,27 +46,51 @@ defmodule GaoSenseWeb.NetworkPanel do
   end
 
   @impl true
+  def update(%{expired: deadline}, %{assigns: %{gate: gate}} = socket) do
+    if is_binary(gate.ticket) and gate.deadline == deadline and is_nil(gate.working) do
+      {:ok, socket |> assign(:gate, EditTrial.finish(gate, {:error, :expired})) |> reset()}
+    else
+      {:ok, socket}
+    end
+  end
+
   def update(assigns, socket) do
+    live = assigns.mode == :local and Source.edits?()
+    was_live = socket.assigns.live
     context = Plan.context(assigns.mode, assigns.snapshot)
     previous = socket.assigns.context
-    changed = previous != context or socket.assigns[:error] != assigns.error
+    changed = previous != context or socket.assigns[:error] != assigns.error or was_live != live
+    gate = socket.assigns.gate
+
+    gate =
+      cond do
+        was_live != live -> EditTrial.new()
+        gate.ticket || gate.working -> gate
+        changed -> EditTrial.new()
+        not assigns.active -> EditTrial.invalidate(gate)
+        true -> gate
+      end
 
     socket =
       assign(socket,
         active: assigns.active,
+        live: live,
+        gate: gate,
+        trial: if(live, do: "restore", else: socket.assigns.trial),
         mode: assigns.mode,
         error: assigns.error,
         context: context,
         nics: Plan.physical(context.assignments)
       )
 
-    {:ok, if(changed, do: reset(socket), else: socket)}
+    {:ok,
+     if(changed and is_nil(gate.working) and is_nil(gate.ticket), do: reset(socket), else: socket)}
   end
 
   defp reset(socket) do
     a = socket.assigns
     demo = a.mode == :demo
-    rev = if demo, do: "0", else: ""
+    rev = if demo, do: "0", else: a.gate.revision || ""
 
     fields =
       case a.section do
@@ -84,7 +111,14 @@ defmodule GaoSenseWeb.NetworkPanel do
           initial(a.kind, a.context.assignments, demo)
       end
 
-    assign(socket, fields: fields, editing: nil, command: nil, review: nil, notice: nil)
+    assign(socket,
+      gate: EditTrial.invalidate(a.gate),
+      fields: fields,
+      editing: nil,
+      command: nil,
+      review: nil,
+      notice: nil
+    )
   end
 
   defp initial("aliases", _, demo),
@@ -132,6 +166,28 @@ defmodule GaoSenseWeb.NetworkPanel do
   @impl true
   def handle_event(_, _, %{assigns: %{active: false}} = socket), do: {:noreply, socket}
 
+  def handle_event(_, _, %{assigns: %{gate: %{working: op}}} = socket) when not is_nil(op),
+    do: {:noreply, socket}
+
+  def handle_event("approve", params, %{assigns: %{live: true} = a} = socket) do
+    case EditTrial.prepare(a, params) do
+      {:ok, gate, fun} ->
+        {:noreply, socket |> assign(:gate, gate) |> start_async(:approval, fun)}
+
+      :ignore ->
+        gate = %{
+          a.gate
+          | nonce: EditTrial.new().nonce,
+            feedback: "Check the separate change password and review the current action."
+        }
+
+        {:noreply, assign(socket, :gate, gate)}
+    end
+  end
+
+  def handle_event(_, _, %{assigns: %{gate: %{ticket: id}}} = socket) when is_binary(id),
+    do: {:noreply, socket}
+
   def handle_event("section", %{"section" => section}, socket)
       when section in ~w(network policy trial),
       do: {:noreply, socket |> assign(:section, section) |> reset()}
@@ -144,7 +200,11 @@ defmodule GaoSenseWeb.NetworkPanel do
       when op in ~w(address-set vlan-add vlan-delete route-add route-delete),
       do: {:noreply, socket |> assign(:op, op) |> reset()}
 
-  def handle_event("operation", %{"operation" => op}, %{assigns: %{section: "trial"}} = socket)
+  def handle_event(
+        "operation",
+        %{"operation" => op},
+        %{assigns: %{section: "trial", live: false}} = socket
+      )
       when op in ~w(firewall restore),
       do: {:noreply, socket |> assign(:trial, op) |> reset()}
 
@@ -159,7 +219,9 @@ defmodule GaoSenseWeb.NetworkPanel do
   def handle_event(event, %{"fields" => input}, socket)
       when event in ~w(change submit) and is_map(input) do
     fields = Map.take(input, Map.keys(socket.assigns.fields))
-    socket = assign(socket, command: nil, notice: nil, review: nil)
+    gate = EditTrial.invalidate(socket.assigns.gate)
+    fields = if socket.assigns.live, do: Map.delete(fields, "revision"), else: fields
+    socket = assign(socket, gate: gate, command: nil, notice: nil, review: nil)
 
     if Enum.all?(fields, fn {k, v} ->
          is_binary(v) and byte_size(v) <= if(k == "values", do: 2100, else: 64)
@@ -173,6 +235,8 @@ defmodule GaoSenseWeb.NetworkPanel do
 
   def handle_event("review", _, %{assigns: %{section: "policy"}} = socket) do
     a = socket.assigns
+
+    socket = assign(socket, :gate, EditTrial.invalidate(a.gate))
 
     case Plan.export(a.plan, a.context.assignments) do
       {:ok, json} -> {:noreply, assign(socket, review: json, notice: nil)}
@@ -199,6 +263,36 @@ defmodule GaoSenseWeb.NetworkPanel do
   end
 
   def handle_event(_, _, socket), do: {:noreply, socket}
+
+  @impl true
+  def handle_async(:approval, result, socket) do
+    previous = socket.assigns.gate
+
+    reply =
+      case result do
+        {:ok, value} -> value
+        _ -> {:error, :unknown}
+      end
+
+    gate = EditTrial.finish(previous, reply)
+    socket = assign(socket, :gate, gate)
+
+    cond do
+      is_binary(gate.ticket) ->
+        ms = max(gate.deadline - EditTrial.now(), 0)
+
+        if connected?(socket),
+          do: send_update_after(socket.assigns.myself, [expired: gate.deadline], ms)
+
+        {:noreply, socket}
+
+      gate.digest && socket.assigns.active && !socket.assigns.error ->
+        {:noreply, socket}
+
+      true ->
+        {:noreply, reset(socket)}
+    end
+  end
 
   defp row_event("edit", socket, kind, i, rows) do
     fields = Enum.at(rows, i)
@@ -302,7 +396,13 @@ defmodule GaoSenseWeb.NetworkPanel do
           </div>
           <span class="plan-mode">
             <span class="dot"></span>
-            {if @mode == :demo, do: "Sample draft", else: "Session draft"} · Local approval
+            <%= if @live do %>
+              Watchdog · {if @gate.revision,
+                do: "Revision " <> @gate.revision,
+                else: "Approval required"}
+            <% else %>
+              {if @mode == :demo, do: "Sample draft", else: "Session draft"} · Local approval
+            <% end %>
           </span>
         </div>
 
@@ -310,7 +410,49 @@ defmodule GaoSenseWeb.NetworkPanel do
           No enabled assignments match an active interface. Run <code>gaosense-import</code>
           locally and refresh.
         </div>
-        <div :if={is_nil(@error) and @context.assignments != []} class="plan-grid">
+        <div :if={@live} class="edit-bar">
+          <p :if={@gate.feedback} role="status">{@gate.feedback}</p>
+          <p :if={@gate.working} role="status">Waiting for the watchdog. Keep this window open.</p>
+          <div :if={@gate.ticket} class="panel edit-active" id="active-trial">
+            <h2>Trial in progress</h2>
+            <p><code>{@gate.summary}</code></p>
+            <p>
+              Check reachability in a second session before confirming. Closing this view loses the approval. The watchdog rolls back after 60 seconds.
+            </p>
+            <.approval
+              :if={!@gate.working}
+              gate={@gate}
+              target={@myself}
+              actions={
+                if @error,
+                  do: [{"cancel", "Roll back"}],
+                  else: [{"cancel", "Roll back"}, {"confirm", "Confirm change"}]
+              }
+            />
+          </div>
+          <section
+            :if={!@gate.working and !@gate.revision and is_nil(@error) and @context.assignments != []}
+            class="panel edit-active"
+          >
+            <h2>Check gateway status</h2>
+            <p>
+              Read the current revision before reviewing a change. Each action requires your separate change password.
+            </p>
+            <.approval gate={@gate} target={@myself} actions={[{"status", "Check status"}]} />
+          </section>
+          <p :if={@gate.revision && !@gate.ticket && @section != "network"}>
+            {if @gate.durable,
+              do: "Confirmed firewall changes persist across reboot.",
+              else: "Firewall changes last until reboot."}
+          </p>
+        </div>
+        <div
+          :if={
+            is_nil(@error) and @context.assignments != [] and
+              (!@live or (!!@gate.revision and !@gate.ticket and !@gate.working))
+          }
+          class="plan-grid"
+        >
           <section class="panel plan-edit">
             <h2>
               {case @section do
@@ -328,7 +470,7 @@ defmodule GaoSenseWeb.NetworkPanel do
               <.choice name="operation" title="Operation" options={@operations} value={@op} />
             </form>
             <form
-              :if={@section == "trial"}
+              :if={@section == "trial" and !@live}
               id="firewall-operation"
               phx-change="operation"
               phx-target={@myself}
@@ -401,6 +543,7 @@ defmodule GaoSenseWeb.NetworkPanel do
                   <p>{hint(@kind)}</p>
                   <.policy_fields kind={@kind} fields={@fields} interfaces={@context.assignments} />
                 <% "trial" -> %>
+                  <input :if={@live} type="hidden" name="fields[revision]" value={@gate.revision} />
                   <p :if={@trial == "firewall"}>
                     Run <code>gaosense-pf preview</code>
                     for installed XML or compile the exported policy locally. Use the SHA-256 from that command.
@@ -416,7 +559,7 @@ defmodule GaoSenseWeb.NetworkPanel do
                     Start a timed trial of the previous managed ruleset.
                   </p>
               <% end %>
-              <div :if={@section != "policy"}>
+              <div :if={@section != "policy" and !@live}>
                 <.field
                   name="revision"
                   title="Gateway revision"
@@ -452,10 +595,12 @@ defmodule GaoSenseWeb.NetworkPanel do
               </div>
             </div>
             <p :if={is_nil(@command)}>
-              Review the change to prepare a command for the local root console.
+              {if @live,
+                do: "Review the change before starting a timed trial.",
+                else: "Review the change to prepare a command for the local root console."}
             </p>
             <div :if={@command} role="status">
-              <h3>Trial command</h3>
+              <h3>{if @live, do: "Proposed change", else: "Trial command"}</h3>
               <.copy id="trial-command" text={@command} />
             </div>
             <div class="plan-steps">
@@ -466,7 +611,15 @@ defmodule GaoSenseWeb.NetworkPanel do
                     "Check that the target, prefix and installed configuration agree. XML changes only on confirmation.",
                   else: "Review the full managed policy. A trial replaces the current managed anchor."}
               </p>
-              <p>
+              <.approval
+                :if={@live and !!@command}
+                gate={@gate}
+                target={@myself}
+                actions={[
+                  {if(@section == "network", do: "persist", else: "restore"), "Start 60s trial"}
+                ]}
+              />
+              <p :if={!@live}>
                 Verify connectivity from a second session. Use
                 <code>gaosense-gateway confirm ID</code>
                 within 60 seconds or <code>gaosense-gateway cancel ID</code> to revert.
@@ -523,15 +676,29 @@ defmodule GaoSenseWeb.NetworkPanel do
               Review policy
             </.dm_btn>
             <div :if={@review} class="plan-steps">
-              <h3>Local compilation</h3>
-              <p>Review the JSON and transfer <code>policy.json</code> to the root console.</p>
+              <h3>{if @live, do: "Review and compile", else: "Local compilation"}</h3>
+              <p :if={!@live}>
+                Review the JSON and transfer <code>policy.json</code> to the root console.
+              </p>
               <pre id="policy-json">{@review}</pre>
               <div class="plan-buttons">
                 <button type="button" data-save-plan>Download policy.json</button>
                 <button type="button" data-copy="policy-json">Copy JSON</button>
               </div>
-              <.copy id="policy-check" text="gaosense-pf plan < policy.json" />
+              <p :if={@gate.digest}>Compiled SHA-256 <code>{@gate.digest}</code></p>
+              <.approval
+                :if={@live}
+                gate={@gate}
+                target={@myself}
+                actions={
+                  if @gate.digest,
+                    do: [{"firewall", "Start 60s trial"}],
+                    else: [{"plan", "Check policy"}]
+                }
+              />
+              <.copy :if={!@live} id="policy-check" text="gaosense-pf plan < policy.json" />
               <button
+                :if={!@live}
                 class="plan-next"
                 phx-click="section"
                 phx-target={@myself}
@@ -543,6 +710,41 @@ defmodule GaoSenseWeb.NetworkPanel do
         <span class="plan-clipboard" aria-live="polite"></span>
       </div>
     </div>
+    """
+  end
+
+  defp approval(assigns) do
+    ~H"""
+    <form
+      method="post"
+      id={"approval-#{@gate.nonce}"}
+      class="edit-approval"
+      phx-submit="approve"
+      phx-target={@target}
+      autocomplete="off"
+    >
+      <input type="hidden" name="nonce" value={@gate.nonce} />
+      <label>
+        Change password
+        <input
+          type="password"
+          name="_operator_password"
+          minlength="24"
+          maxlength="128"
+          autocomplete="off"
+          required
+        />
+      </label>
+      <div class="plan-buttons">
+        <button
+          :for={{verb, label} <- @actions}
+          type="submit"
+          name="decision"
+          value={verb}
+          class="btn"
+        >{label}</button>
+      </div>
+    </form>
     """
   end
 

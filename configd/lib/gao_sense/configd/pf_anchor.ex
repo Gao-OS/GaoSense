@@ -19,6 +19,7 @@ defmodule GaoSense.Configd.PFAnchor do
       dir: @dir,
       uid: 0,
       candidate: &PFPreviewCLI.candidate/1,
+      verify: &PFPreviewCLI.revalidate/1,
       run: fn args -> GatewayAdapter.run("/sbin/pfctl", args) end
     }
   end
@@ -84,7 +85,20 @@ defmodule GaoSense.Configd.PFAnchor do
   defp owned(_, _, _), do: {:error, :drift}
 
   defp candidate(_, :restore, nil), do: {:error, :no_snapshot}
-  defp candidate(ctx, :restore, last), do: read(ctx, last["previous"])
+
+  defp candidate(ctx, :restore, last) do
+    with {:ok, bytes} <- read(ctx, last["previous"]), :ok <- verify(ctx, bytes), do: {:ok, bytes}
+  end
+
+  defp candidate(_ctx, {:web, sha, data}, _) do
+    with true <- sha?(sha),
+         {:ok, %{content: bytes}} <- PFPreviewCLI.web_plan(data),
+         true <- digest(bytes) == sha do
+      {:ok, bytes}
+    else
+      _ -> {:error, :stale_preview}
+    end
+  end
 
   defp candidate(ctx, sha, _) do
     with true <- sha?(sha),
@@ -93,6 +107,47 @@ defmodule GaoSense.Configd.PFAnchor do
       {:ok, bytes}
     else
       _ -> {:error, :stale_preview}
+    end
+  end
+
+  defp verify(_, @empty), do: :ok
+  defp verify(%{verify: check}, bytes), do: check.(bytes)
+  defp verify(_, _), do: :ok
+
+  def programs(op), do: programs(op, context())
+  @doc false
+  def programs(op, ctx) do
+    with :ok <- validate(op),
+         {:ok, active} <- read(ctx, op["address"]),
+         {:ok, previous} <- read(ctx, op["previous"]),
+         :ok <- verify(ctx, active),
+         do: {:ok, {op, active, previous}}
+  end
+
+  # At boot the surrounding OPNsense policy may differ. Check the current
+  # parent and compare canonical rules. Never overwrite another writer's
+  # nonempty anchor. Rehydrate both snapshots before any pfctl load.
+  def resume(checkpoint), do: resume(checkpoint, context())
+  @doc false
+  def resume({op, body, prior}, ctx) do
+    with :ok <- validate(op),
+         true <- digest(body) == op["address"] and digest(prior) == op["previous"],
+         :ok <- verify(ctx, body),
+         {:ok, parent} <- hooks(ctx),
+         {:ok, current} <- live(ctx),
+         true <- current == digest("") or current == op["expected"],
+         :ok <- snapshot(ctx, op["address"], body),
+         :ok <- snapshot(ctx, op["previous"], prior),
+         {:ok, expected} <- predict(ctx, op["address"]),
+         true <- expected == op["expected"] do
+      if current == expected do
+        :ok
+      else
+        change(%{op | "parent" => parent, "baseline" => current}, :after, ctx)
+      end
+    else
+      false -> {:error, :drift}
+      error -> error
     end
   end
 

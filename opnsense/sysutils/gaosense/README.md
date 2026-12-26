@@ -1,6 +1,6 @@
 # os-gaosense
 
-Version 0.7.0 ships two independently supervised Elixir releases for an
+Version 0.8.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. All services are disabled on first install.
 
 | rc.d service | Runs as | Role |
@@ -13,7 +13,7 @@ The console reads the host directly by default. Opting into
 `GaoSense.Configd` moves observation and interval management into a separate
 BEAM process. Neither path needs an API key, ACL plugin, PHP call or stock
 configd action. Keep the original OPNsense configd, UI and console available.
-The web and ordinary Configd services leave PF, routing and live `config.xml` untouched.
+The privileged watchdog owns all PF, routing and live XML changes.
 Only a local root operator can request a service change through the plugin.
 
 Local mode reads the product version and network interface flags. Process
@@ -168,6 +168,11 @@ configd. The FreeBSD account needs access to PF or BPF kernel data.
 | `filter.list.rule_ids`, `filter.rule.stats` | Recognized rule labels and counters grouped by ID |
 | `filter.list.pfsync` | Host and state creator IDs |
 | `interface.show.bpf` | BPF counters with process identities omitted |
+| `interface.gateways.list`, `dnsmasq.list.leases` | Configured gateway and local lease information |
+| `filter.list.osfp`, `filter.list.legacy_rules`, `filter.list.legacy_outbound_nat` | OS fingerprint, legacy filter and NAT projections |
+| `filter.list.automatic_source_nat`, `filter.list.automatic_destination_nat`, `filter.list.non_mvc_rules` | Generated rule projections |
+| `unbound.status`, `unbound.check`, `unbound.stats` | Status, configuration validation and counters without reset |
+| `unbound.dumpinfra`, `unbound.dumpcache`, `unbound.listinsecure`, `unbound.listlocaldata`, `unbound.listlocalzones` | Bounded resolver diagnostics without cache or record payloads |
 
 **Service lifecycle** · `gaosense-service NAME OPERATION` checks the original
 installed definitions independently of the imported snapshot. The rc.d
@@ -217,8 +222,8 @@ Use **Changes → Firewall** in delegated mode with an imported snapshot.
 The draft starts empty and represents a **complete replacement of the
 managed anchor**. It does not import running rules. Filter order matters.
 Use **Review policy** and export `policy.json` before closing the session.
-The browser has no privileged connection. Operator commands run on the
-appliance from a separate, trusted console.
+By default, run operator commands from a separate, trusted console.
+Opted-in delegated sessions can use [Web approvals](#web-approvals).
 
 | Local root command | Effect |
 | --- | --- |
@@ -247,16 +252,67 @@ automatic NAT, policy routing, reflection and plugins are outside scope.
 **Lab prerequisite** · PF must already be enabled with exactly one
 unconditional `nat-anchor "gaosense"`, `rdr-anchor "gaosense"` and
 `anchor "gaosense"` at operator-reviewed points in the parent policy.
-The first trial requires an empty reserved anchor. The plugin never
-adds these hooks on a stock appliance. See the [isolated fixture](../../../test/freebsd/pf_preview.sh)
-for a controlled example. Never replace a live parent policy with that fixture.
+The first trial requires an empty reserved anchor. The [isolated fixture](../../../test/freebsd/pf_preview.sh)
+shows a lab policy. Never replace a live parent policy with that fixture.
+To register the call sites through OPNsense, use the option below.
 
-Use the watchdog below to stage a change and confirm or cancel its ticket.
-Verify the result with fresh management and transit connections. The
-watchdog does not flush PF states. Trials and confirmed snapshots are
-boot-local, and a stock reload may invalidate them. A failed readback or
-unexpected change blocks further trials. Check `status` from the local
-console before retrying.
+### Persistent managed policy
+
+This is an isolated lab feature. Keep an independent recovery console.
+The stock policy must provide safe defaults by itself during startup and
+reload. Review the placement of all three hooks before approving a rule.
+Earlier quick rules can affect access to the appliance.
+
+1. Before starting the watchdog, create an empty regular file at
+   `/usr/local/etc/gaosense-persist` owned by root:wheel, mode 0600.
+   Enable `gaosense_gateway_enable="YES"` in
+   `/etc/rc.conf.d/gaosense_gateway` for startup.
+2. Reload the parent with OPNsense's own `/usr/local/etc/rc.filter_configure`.
+   Check `pfctl -P -sn` and `pfctl -P -sr` for exactly one call of each
+   kind. The [plugin](src/etc/inc/plugins.inc.d/gaosense.inc) contributes
+   fixed hooks only. Start the watchdog and check `gaosense-gateway status`
+   for `policy_persistent` and `policy_ready`.
+3. Confirm only after testing **fresh** management and transit connections.
+   PF states are preserved. Confirmation retains the active and previous
+   programs in `/usr/local/etc/gaosense-policy/confirmed` (root, 0600).
+   Keep this private file out of logs. The revision can reset on reboot.
+4. The watchdog rechecks the checkpoint on startup and every 15 seconds
+   while idle. If the parent is not ready it retries after five seconds.
+   A changed compilation, unknown nonempty policy or unreadable checkpoint
+   blocks new trials. Inspect the local status and PF before proceeding.
+5. To disable, restore and confirm the intended previous policy, stop
+   the watchdog, disable its automatic startup, remove the opt-in marker
+   and reload the stock parent. Check recovery access and the absence of
+   the three hooks. Preserve or securely retire the private checkpoint
+   before re-enabling. Package removal does not erase operator data.
+
+Without the marker, snapshots are boot-local and an operator supplies
+the parent hooks. See the [reboot lab](../../../docs/opnsense-lab.md).
+
+### Web approvals
+
+Enable only on a trusted loopback console with an authenticated delegated
+session, for example over a private SSH tunnel. Require a different
+random password for changes, stored as one printable ASCII line of
+24–128 characters in `/usr/local/etc/gaosense.operator`, root:wheel mode
+0600. Keep the normal console password separate. Both files must be
+regular single-link files. The web account cannot read the operator file.
+
+Set `gaosense_gateway_web_edits="YES"` in `/etc/rc.conf.d/gaosense_gateway`
+and both `gaosense_use_configd="YES"` and `gaosense_web_edits="YES"` in
+`/etc/rc.conf.d/gaosense`. Restart both services with no trial pending.
+The gateway opens `/var/run/gaosense-control/edit.sock` for the web UID
+only. Its other socket remains private to root. The ordinary Configd
+listener has no write route to the watchdog.
+
+In **Changes**, check status and review the target revision. For firewall
+changes, obtain a digest of the draft before starting a trial. The
+watchdog recompiles against live XML. The CLI preview stays separate.
+Each request requires the change password. Reconnect through the expected
+management path, then confirm or cancel in the originating LiveView
+within 60 seconds. Losing the session leaves the watchdog to roll back
+the trial. Do not retry an uncertain submission automatically. Disable
+both flags and restart both services to return to local approvals.
 
 ### Gateway trials
 
@@ -271,7 +327,7 @@ Start `service gaosense_gateway onestart` as root and wait for
 runs in a separate non-distributed BEAM VM under `daemon(8)` with restart
 enabled. Its directory `/var/run/gaosense-gateway` is root-owned (0700).
 Its socket and journal use mode 0600. Keep this service disabled outside
-the lab. Neither Phoenix nor the ordinary Configd listener can issue edits.
+the lab. The ordinary Configd listener cannot issue edits.
 
 | Arguments to `gaosense-gateway` | Effect |
 | --- | --- |

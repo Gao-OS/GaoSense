@@ -71,11 +71,16 @@ defmodule GaoSenseWeb.NetworkPlan do
     end)
   end
 
-  def network(ctx, op, fields) when is_map_key(@actions, op) do
+  def network(ctx, op, fields) do
+    with {:ok, args} <- network_args(ctx, op, fields),
+         do: {:ok, Enum.join(["gaosense-gateway" | args], " ")}
+  end
+
+  def network_args(ctx, op, fields) when is_map_key(@actions, op) do
     with true <- @actions[op] in ctx.actions,
          {:ok, rev} <- revision(fields["revision"]),
          {:ok, target, value} <- operands(physical(ctx.assignments), op, fields) do
-      {:ok, "gaosense-gateway persist #{rev} #{op} #{target} #{value}"}
+      {:ok, ["persist", rev, op, target, value]}
     else
       false ->
         {:error, "Reimport the matching local action definition before planning this change."}

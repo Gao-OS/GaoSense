@@ -14,7 +14,7 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/media"
 cp "$package" "$work/media/gaosense.pkg"
-cp test/opnsense/guest.sh "$work/media/guest.sh"
+cp test/opnsense/{guest.sh,edit.py,policy.json} "$work/media/"
 printf '%s\n' "$expected" > "$work/media/digest"
 genisoimage -quiet -R -V GSLAB -o "$work/trial.iso" "$work/media"
 

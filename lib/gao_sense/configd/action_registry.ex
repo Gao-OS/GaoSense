@@ -145,7 +145,8 @@ defmodule GaoSense.Configd.ActionRegistry do
             end)
 
   @additional GaoSense.Configd.InterfaceRegistry.definitions() ++
-                GaoSense.Configd.FilterRegistry.definitions() ++ @changes ++ @network
+                GaoSense.Configd.FilterRegistry.definitions() ++
+                GaoSense.Configd.InspectionRegistry.definitions() ++ @changes ++ @network
   @definitions Enum.reduce(@additional, @standard, fn {name, mode, handler, options}, acc ->
                  [topic, _] = String.split(name, ".", parts: 2)
                  if Map.has_key?(acc, name), do: raise("Duplicate action #{name}")
@@ -166,8 +167,17 @@ defmodule GaoSense.Configd.ActionRegistry do
     options = fields |> Map.drop(["description", "message"]) |> Map.put_new("parameters", "")
 
     case lookup(name) do
-      %{source: ^source, options: ^options, mode: mode} -> mode
-      _ -> :catalog
+      %{source: ^source, options: ^options, mode: mode} ->
+        mode
+
+      # The official 26.7 release has the same dnsmasq read signatures
+      # as the migration baseline except for the original one-day TTL.
+      %{source: ^source, options: expected, mode: :native, handler: :lookup}
+      when name in ["dnsmasq.list.dhcp_options", "dnsmasq.list.dhcp_options6"] ->
+        if options == %{expected | "cache_ttl" => "86400"}, do: :native, else: :catalog
+
+      _ ->
+        :catalog
     end
   end
 

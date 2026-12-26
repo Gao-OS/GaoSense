@@ -55,11 +55,13 @@ All screenshots use sample data.
 
 ## OPNsense compatibility
 
-Version 0.7.0 adds the **Changes** workspace. Plan a static IPv4 address,
-VLAN or route change, or edit an ordered policy with static aliases, filter
-rules, outbound NAT and port forwards. Export the policy and use the
-[local operator](opnsense/sysutils/gaosense#pf-preview) to preview and
-trial the complete replacement of the reserved `gaosense` anchor.
+Version 0.8.0 adds optional [Web approvals](opnsense/sysutils/gaosense#web-approvals)
+to **Changes**. Review a static IPv4 address, VLAN, route, or managed firewall
+policy. Submit a trial and confirm or cancel from the same LiveView.
+The [persistent policy mode](opnsense/sysutils/gaosense#persistent-managed-policy)
+registers the three PF hooks with OPNsense and restores the last confirmed
+anchor across reboot. These features are disabled by default. The
+[local operator](opnsense/sysutils/gaosense#pf-preview) remains available.
 
 ![Duskmoon firewall policy editor with demo data](docs/images/policy.png)
 
@@ -70,10 +72,10 @@ Rerun the import after upgrading to classify existing definitions.
 
 | [Pinned baseline](docs/action-migration.md) | Count | Scope |
 | --- | ---: | --- |
-| Native | 19 | Normalized diagnostics, service status and lookup |
-| Partial | 17 | Restricted arguments, single samples, catalog projection and EEx previews |
-| Local CLI | 38 | 19 service operations, 12 PF/BPF reads, 2 PF table trials, 4 network actions and a managed anchor reload |
-| Catalog only | 292 | Browse definitions without execution |
+| Native | 23 | Diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
+| Partial | 19 | Restricted arguments, single samples, catalog projection and EEx previews |
+| Local CLI | 54 | 19 service operations, 28 local reads, 2 PF table trials, 4 network actions and a managed anchor reload |
+| Catalog only | 270 | Browse definitions without execution |
 
 CI checks all 366 definitions and the [migration report](docs/action-migration.md).
 The [local operator tools](opnsense/sysutils/gaosense#local-operator-commands)
@@ -82,8 +84,7 @@ The gateway watchdog rolls unconfirmed changes back after 60 seconds,
 independently of the console. Secondary address and PF table trials affect
 only the running kernel. A `persist` trial writes `config.xml` only on
 confirmation. A firewall trial changes only the reserved anchor in running
-PF. It requires pre-existing call sites and leaves the parent policy and
-state table under OPNsense control. See [execution limits](configd#migration-boundary).
+PF. The parent policy and state table stay under OPNsense control. See [execution limits](configd#migration-boundary).
 
 ![Imported OPNsense sample and native actions](docs/images/native.png)
 
