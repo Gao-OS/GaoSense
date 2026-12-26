@@ -185,7 +185,10 @@ first)
     if "$web" enabled || "$backend" enabled || "$watchdog" enabled; then exit 1; fi
     files=$(find /usr/local/opnsense/service/conf -name 'actions_*.conf' | wc -l | tr -d ' ')
     step "Importing stock config.xml and $files installed definition files"
-    gaosense-import
+    summary=$(gaosense-import)
+    counts=$(printf '%s\n' "$summary" | sed -nE 's/^Imported [0-9]+ sections and ([0-9]+) actions \(([0-9]+) native, ([0-9]+) partial, ([0-9]+) local, ([0-9]+) catalog\)$/\1 total \2 native \3 partial \4 local \5 catalog/p')
+    test -n "$counts"
+    step "Installed actions - $counts"
     test -s /var/db/gaosense-configd/compatibility.json
     step "Checking native gateway lookup on appliance XML"
     gaosense-filter interface.gateways.list > /dev/null

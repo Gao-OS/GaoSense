@@ -54,6 +54,28 @@ defmodule GaoSense.Configd.InspectionTest do
     end
   end
 
+  test "stock read variants admit no additional flags, groups or unreviewed sources" do
+    alias GaoSense.Configd.ActionRegistry
+
+    for {name, field, value, mode} <- [
+          {"interface.list.assign-opts", "cache_ttl", "30", :partial},
+          {"interface.routes.list", "parameters", "%s %s", :partial},
+          {"system.diag.disk", "command", "/bin/df -ahT --libxo json", :native}
+        ] do
+      %{options: opts, source: file} = ActionRegistry.lookup(name)
+      variant = Map.replace!(opts, field, value)
+      assert ActionRegistry.match_definition(name, file, variant) == mode
+      assert ActionRegistry.match_definition(name, "actions_other.conf", variant) == :catalog
+
+      for changed <- [
+            Map.put(variant, "allowed_groups", "wheel"),
+            Map.put(variant, field, value <> " extra")
+          ] do
+        assert ActionRegistry.match_definition(name, file, changed) == :catalog
+      end
+    end
+  end
+
   test "only the two exact 26.7 DHCP help variants share the baseline handlers", %{defs: defs} do
     for name <- ~w(dnsmasq.list.dhcp_options dnsmasq.list.dhcp_options6) do
       old = put_in(defs[name].options["cache_ttl"], "86400")

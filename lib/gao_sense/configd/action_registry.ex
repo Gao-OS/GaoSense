@@ -163,6 +163,16 @@ defmodule GaoSense.Configd.ActionRegistry do
   def names, do: Map.keys(@definitions) |> Enum.sort()
   def lookup(name), do: Map.get(@definitions, name)
 
+  # Only these five read handlers have a second reviewed definition in
+  # stock 26.7. Compare all other fields exactly, including allowed_groups.
+  @release_reads %{
+    "dnsmasq.list.dhcp_options" => {"cache_ttl", "86400"},
+    "dnsmasq.list.dhcp_options6" => {"cache_ttl", "86400"},
+    "interface.list.assign-opts" => {"cache_ttl", "30"},
+    "interface.routes.list" => {"parameters", "%s %s"},
+    "system.diag.disk" => {"command", "/bin/df -ahT --libxo json"}
+  }
+
   def match_definition(name, source, fields) do
     options = fields |> Map.drop(["description", "message"]) |> Map.put_new("parameters", "")
 
@@ -170,11 +180,10 @@ defmodule GaoSense.Configd.ActionRegistry do
       %{source: ^source, options: ^options, mode: mode} ->
         mode
 
-      # The official 26.7 release has the same dnsmasq read signatures
-      # as the migration baseline except for the original one-day TTL.
-      %{source: ^source, options: expected, mode: :native, handler: :lookup}
-      when name in ["dnsmasq.list.dhcp_options", "dnsmasq.list.dhcp_options6"] ->
-        if options == %{expected | "cache_ttl" => "86400"}, do: :native, else: :catalog
+      %{source: ^source, options: expected, mode: mode}
+      when is_map_key(@release_reads, name) and mode in [:native, :partial] ->
+        {key, value} = Map.fetch!(@release_reads, name)
+        if options == Map.replace!(expected, key, value), do: mode, else: :catalog
 
       _ ->
         :catalog
