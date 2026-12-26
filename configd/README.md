@@ -71,8 +71,30 @@ The [publisher](lib/gao_sense/configd/network_config.ex) rechecks both
 digests and saves the preimage. See [crash recovery](../docs/architecture.md#network-transactions)
 and the [operator guide](../opnsense/sysutils/gaosense#gateway-trials).
 
-[PFPreview](lib/gao_sense/configd/pf_preview.ex) compiles a supported subset of
-MVC filter rules into a private fragment. PF reload remains catalog-only.
+### Managed firewall policy
+
+`filter.reload` has one local implementation for the reserved `gaosense`
+anchor. It requires a matching installed action. The normal Configd socket
+and web process have no load or restore capability.
+
+- [PFPolicy](lib/gao_sense/configd/pf_policy.ex) compiles explicit OPNsense
+  user rules. It accepts static host, network and port aliases, quick IPv4 and
+  IPv6 filters, manual or hybrid source translations and manual destination
+  translations. Unsupported active rules fail the complete build.
+- [PFPlan](lib/gao_sense/configd/pf_plan.ex) binds a portable JSON policy to
+  current XML interface assignments. The browser uses the same [input
+  validator](../lib/gao_sense/firewall_plan.ex). The compiler independently
+  checks the result, including rule expansion limits.
+- [PFAnchor](lib/gao_sense/configd/pf_anchor.ex) checks the parent hooks,
+  compares a numeric dry run with the active policy and replaces only the
+  reserved anchor. [Gateway](lib/gao_sense/configd/gateway.ex) owns one
+  pending change across all adapters, including previous-snapshot restores.
+
+See the [operator contract](../opnsense/sysutils/gaosense#pf-preview) and
+[three-VNET test](../test/freebsd/pf_preview.sh). Automatic rules, generated
+NAT, advanced routing options, dynamic aliases, plugins and service hooks
+remain outside the compiler. The original filter-only `PFPreview.compile/1`
+API remains available for existing callers.
 
 ### Template previews
 
@@ -202,4 +224,5 @@ MIX_ENV=prod mix release
 Tests use temporary private directories and injected probes. The
 [FreeBSD package test](../test/freebsd/appliance.sh) uses real kernel
 counters, pinned core files, disposable rc.d fixtures and a fixture product version. It runs only in a disposable
-FreeBSD guest. A full OPNsense boot and upgrade test is still pending.
+FreeBSD guest. The [separate boot lab](../docs/opnsense-lab.md) uses a
+pinned OPNsense 26.7 Nano image. Firmware upgrade testing remains pending.

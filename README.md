@@ -16,8 +16,7 @@ and recovery. A separate local watchdog supports timed network changes.
 | [Remote console](docs/console.md) | On a management host | Uses the HTTPS API for firmware and service status, with optional NTP restart |
 | Demo | On a development machine | Exercises the UI using sample data only |
 
-The target is OPNsense 26.7. **Experimental, pending validation on an
-OPNsense appliance.** All native services start disabled. Live web consoles
+The target is OPNsense 26.7. **Experimental, for an isolated lab.** All native services start disabled. Live web consoles
 require authentication and listen on loopback. Keep the stock GUI and
 recovery console available.
 
@@ -56,8 +55,16 @@ All screenshots use sample data.
 
 ## OPNsense compatibility
 
-Version 0.6.0 adds [guarded XML commits](opnsense/sysutils/gaosense#gateway-trials)
-for static IPv4 addresses, VLANs and static routes, plus [offline PF rule generation](opnsense/sysutils/gaosense#pf-preview).
+Version 0.7.0 adds the **Changes** workspace. Plan a static IPv4 address,
+VLAN or route change, or edit an ordered policy with static aliases, filter
+rules, outbound NAT and port forwards. Export the policy and use the
+[local operator](opnsense/sysutils/gaosense#pf-preview) to preview and
+trial the complete replacement of the reserved `gaosense` anchor.
+
+![Duskmoon firewall policy editor with demo data](docs/images/policy.png)
+
+[Mobile network planner](docs/images/network-mobile.png) · [Managed policy fixture](test/freebsd/policy.json) and the
+[OPNsense 26.7 boot lab](docs/opnsense-lab.md).
 Search and filter the imported actions, then read supported results in the console.
 Rerun the import after upgrading to classify existing definitions.
 
@@ -65,8 +72,8 @@ Rerun the import after upgrading to classify existing definitions.
 | --- | ---: | --- |
 | Native | 19 | Normalized diagnostics, service status and lookup |
 | Partial | 17 | Restricted arguments, single samples, catalog projection and EEx previews |
-| Local CLI | 37 | 19 service operations, 12 PF/BPF reads, 2 PF table trials and 4 restricted network actions |
-| Catalog only | 293 | Browse definitions without execution |
+| Local CLI | 38 | 19 service operations, 12 PF/BPF reads, 2 PF table trials, 4 network actions and a managed anchor reload |
+| Catalog only | 292 | Browse definitions without execution |
 
 CI checks all 366 definitions and the [migration report](docs/action-migration.md).
 The [local operator tools](opnsense/sysutils/gaosense#local-operator-commands)
@@ -74,8 +81,9 @@ can manage selected services or prepare offline hostname and domain changes.
 The gateway watchdog rolls unconfirmed changes back after 60 seconds,
 independently of the console. Secondary address and PF table trials affect
 only the running kernel. A `persist` trial writes `config.xml` only on
-confirmation. The PF preview validates a user rule fragment without loading
-it. See [execution limits](configd#migration-boundary).
+confirmation. A firewall trial changes only the reserved anchor in running
+PF. It requires pre-existing call sites and leaves the parent policy and
+state table under OPNsense control. See [execution limits](configd#migration-boundary).
 
 ![Imported OPNsense sample and native actions](docs/images/native.png)
 

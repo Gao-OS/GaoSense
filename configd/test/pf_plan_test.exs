@@ -1,0 +1,101 @@
+defmodule GaoSense.Configd.PFPlanTest do
+  use ExUnit.Case, async: true
+  alias GaoSense.Configd.{PFPlan, PFPreviewCLI}
+  alias GaoSense.FirewallPlan
+  import PFPreviewCLI, only: [digest: 1]
+
+  @xml """
+  <opnsense>
+    <system><secret>not exported</secret></system>
+    <interfaces>
+      <lan><enable>1</enable><if>igb2</if><ipaddr>192.168.1.1</ipaddr></lan>
+      <wan><enable/><if>igb3</if><ipaddr>dhcp</ipaddr></wan>
+    </interfaces>
+  </opnsense>
+  """
+  @external_resource Path.expand("../../test/freebsd/policy.json", __DIR__)
+  @data File.read!(@external_resource)
+  @plan JSON.decode!(@data)
+
+  test "the same operator transfer used by VNET resolves devices from the appliance" do
+    assert :ok = FirewallPlan.validate(@plan)
+
+    assert {:ok, %{rules: 3, aliases: 3, nat: 1, forwards: 1, content: pf}} =
+             PFPlan.compile(@xml, @data)
+
+    assert pf =~ "nat on igb3 inet from 192.168.1.0/24 to any -> (igb3:0)"
+
+    assert pf =~
+             "rdr on igb3 inet proto tcp from any to (igb3) port 9443 -> 192.168.1.2 port 8443"
+
+    assert pf =~ "block drop in quick on igb2 inet proto tcp from 192.168.1.2 to (igb2) port 443"
+    assert pf =~ "pass in quick on igb3 inet proto tcp from 192.0.2.9 to 192.168.1.2 port 8443"
+    refute pf =~ "not exported"
+
+    assert {:error, :invalid_interface} =
+             PFPlan.compile(String.replace(@xml, "<enable/>", ""), @data)
+  end
+
+  @tag :tmp_dir
+  test "approval binds the exact XML and requires a byte-identical rebuild", %{tmp_dir: dir} do
+    assert {:ok, %{sha256: sha}} = PFPreviewCLI.publish(@xml, dir, fn _ -> :ok end, @data)
+    body = File.read!(Path.join(dir, "filter.preview"))
+    assert sha == digest(body)
+    refute body =~ "not exported"
+    assert {:ok, ^body} = PFPreviewCLI.verify_candidate(@xml, body, sha)
+    assert {:error, :stale_preview} = PFPreviewCLI.verify_candidate(@xml <> "\n", body, sha)
+
+    for invalid <- [
+          body <> "pass all\n",
+          String.replace(body, "igb2", "igb7"),
+          String.replace(body, "# plan ", "# plan !", global: false)
+        ] do
+      assert {:error, :stale_preview} =
+               PFPreviewCLI.verify_candidate(@xml, invalid, digest(invalid))
+    end
+
+    assert {:error, :invalid_plan} = PFPreviewCLI.publish(@xml, dir, fn _ -> :ok end, "[]")
+    assert File.read!(Path.join(dir, "filter.preview")) == body
+  end
+
+  test "reject duplicate JSON fields, ambiguous plans, unknown keys and excessive sizes" do
+    for bad <- [
+          ~s({"version":1,"version":1,"aliases":[],"rules":[],"nat":[],"forwards":[]}),
+          String.replace(
+            @data,
+            ~s("interface": "lan"),
+            ~s("interface": "wan","interface": "lan")
+          ),
+          @data <> "[]",
+          String.duplicate(" ", 65_537),
+          "{",
+          "false",
+          ~s({"version":2}),
+          JSON.encode!(Map.put(@plan, "extra", "not allowed"))
+        ] do
+      assert {:error, :invalid_plan} = PFPlan.compile(@xml, bad)
+    end
+
+    assert {:error, :too_large} =
+             FirewallPlan.validate(%{@plan | "rules" => List.duplicate(hd(@plan["rules"]), 65)})
+
+    assert {:error, :invalid_rule} = FirewallPlan.validate(%{@plan | "rules" => []})
+  end
+
+  test "portable operands are typed, bounded and canonical" do
+    for {kind, key, invalid, reason} <- [
+          {"aliases", "name", ["__hidden", "wan", "wanip", "any", "a\nb"], :invalid_alias},
+          {"aliases", "values", [[], ["192.0.2.1/24"], ["192.0.2.0/24", "192.0.2.0/24"]],
+           :invalid_alias},
+          {"rules", "port", ["0", "01", "65536", "inside", "1:5"], :invalid_rule},
+          {"rules", "protocol", ["any", "sctp"], :invalid_rule},
+          {"rules", "source", ["not_found", "mgmt", "::1", "wan\n"], :invalid_rule},
+          {"nat", "target", ["wan", "lanip", "igb0", "0.0.0.0/0"], :invalid_nat},
+          {"forwards", "target_port", ["any", "70000", "mgmt"], :invalid_forward}
+        ],
+        value <- invalid do
+      plan = put_in(@plan, [kind, Access.at(0), key], value)
+      assert {:error, ^reason} = FirewallPlan.validate(plan)
+    end
+  end
+end

@@ -1,13 +1,13 @@
 # os-gaosense
 
-Version 0.6.0 ships two independently supervised Elixir releases for an
+Version 0.7.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. All services are disabled on first install.
 
 | rc.d service | Runs as | Role |
 | --- | --- | --- |
 | `gaosense` | `_gaosense` | Phoenix and Duskmoon on IPv4 loopback, port 4080 |
 | `gaosense_configd` | `_gsconfigd` | Diagnostics, EEx previews and versioned monitor settings |
-| `gaosense_gateway` | root | Optional separate watchdog for network trials and selected XML commits |
+| `gaosense_gateway` | root | Optional watchdog for network trials, XML commits and the managed PF anchor |
 
 The console reads the host directly by default. Opting into
 `GaoSense.Configd` moves observation and interval management into a separate
@@ -120,13 +120,15 @@ persistent on your appliance before relying on them across reboots.
 Once the separate daemon is selected, run `/usr/local/sbin/gaosense-import`
 as root on the lab appliance. The command takes no arguments. It reads
 `/conf/config.xml` and the installed action definitions under
-`/usr/local/opnsense/service/conf`. The launcher requires a regular,
-root-owned XML file with mode 0400, 0440, 0600 or 0640. Keep its original
-permissions. If a check fails, inspect the source and installation locally.
-Do not grant either service account direct read access.
+`/usr/local/opnsense/service/conf`. Use a regular, single-link XML file. On
+stock OPNsense 26.7 the importer verifies the installed `wwwonly` identity,
+UID 789, and `wwwonly:wheel` ownership of both `/conf` and `config.xml`.
+An owner-privileged reader pipes the private XML to the importer. The
+root-owned FreeBSD fixture uses a read-only descriptor. Preserve the
+appliance ownership and permissions. Neither service account needs
+direct access to the source XML.
 
-The launcher passes an open read-only descriptor to a short-lived importer
-running as `_gsconfigd`. That process needs read access to the action files.
+The short-lived importer runs as `_gsconfigd`. That process needs read access to the action files.
 Only the [selected fields](../../../configd#native-import) are published to
 `/var/db/gaosense-configd/compatibility.json` with mode 0600. The entire
 operation is local and can run with both services stopped.
@@ -211,18 +213,50 @@ separately. They survive package removal. Never upload them to CI.
 
 ### PF preview
 
-Run `gaosense-pf preview` as root in the lab. It reads `/conf/config.xml`,
-compiles enabled MVC user rules and checks the fragment with `pfctl -nf`.
-Only a successful check replaces `/var/db/gaosense-pf/filter.preview`
-(mode 0600). The result reports active and disabled rule counts.
+Use **Changes → Firewall** in delegated mode with an imported snapshot.
+The draft starts empty and represents a **complete replacement of the
+managed anchor**. It does not import running rules. Filter order matters.
+Use **Review policy** and export `policy.json` before closing the session.
+The browser has no privileged connection. Operator commands run on the
+appliance from a separate, trusted console.
 
-The generator accepts ordered inbound quick pass and block rules on
-assigned interfaces, IPv4 or IPv6, literal networks, assigned interface
-networks, any, TCP and UDP with optional single numeric ports. Unsupported
-active rules or ambiguous order fail the whole preview. Automatic rules,
-NAT, aliases, anchors and plugin contributions are outside this fragment.
-**Never load the fragment as a gateway ruleset.** The installed command
-does not apply rules. CI loads a combined test policy only in an isolated VNET.
+| Local root command | Effect |
+| --- | --- |
+| `gaosense-pf preview` | Compile explicit supported user rules from the current `/conf/config.xml` |
+| `gaosense-pf plan < policy.json` | Validate the exported JSON using local interface assignments |
+| `gaosense-gateway firewall REV SHA256` | Trial the reviewed preview using the returned digest |
+| `gaosense-gateway restore REV` | Trial the previous confirmed anchor snapshot |
+
+The first two commands perform an offline syntax check with `pfctl -nf`.
+Both report counts and a digest, replacing `/var/db/gaosense-pf/filter.preview`
+(mode 0600) only on success. Inspect the file and verify its digest. It
+includes private draft data in comments. **Never load this file as a
+complete gateway ruleset.** The source XML digest and a fresh compilation
+must still match on admission.
+
+The [portable format](../../../test/freebsd/policy.json) supports up to 64
+entries per list, 32 values per alias and 64 KiB per file. Rules are
+inbound quick passes or blocks. TCP and UDP can match destination ports.
+A forward translates the address and port only. Include a separate permit
+for the translated destination. The XML compiler also accepts supported
+outbound filters, dual-stack rules and rejects. It limits the generated
+policy to 256 KiB and 16,384 estimated expansions. Unsupported active
+entries fail the build. Dynamic aliases, automatic service rules,
+automatic NAT, policy routing, reflection and plugins are outside scope.
+
+**Lab prerequisite** · PF must already be enabled with exactly one
+unconditional `nat-anchor "gaosense"`, `rdr-anchor "gaosense"` and
+`anchor "gaosense"` at operator-reviewed points in the parent policy.
+The first trial requires an empty reserved anchor. The plugin never
+adds these hooks on a stock appliance. See the [isolated fixture](../../../test/freebsd/pf_preview.sh)
+for a controlled example. Never replace a live parent policy with that fixture.
+
+Use the watchdog below to stage a change and confirm or cancel its ticket.
+Verify the result with fresh management and transit connections. The
+watchdog does not flush PF states. Trials and confirmed snapshots are
+boot-local, and a stock reload may invalidate them. A failed readback or
+unexpected change blocks further trials. Check `status` from the local
+console before retrying.
 
 ### Gateway trials
 
@@ -248,6 +282,7 @@ the lab. Neither Phoenix nor the ordinary Configd listener can issue edits.
 | `persist REV address-set NIC IP/PREFIX` | Replace the only primary static IPv4 address on an enabled Ethernet assignment within the same subnet |
 | `persist REV vlan-add PARENT TAG` or `persist REV vlan-delete PARENT TAG` | Create or remove one managed, down, unassigned `vlan0.TAG` device |
 | `persist REV route-add PREFIX IP` or `persist REV route-delete PREFIX IP` | Add or remove a managed IPv4 network route via an existing enabled on-link gateway |
+| `firewall REV SHA256` or `restore REV` | Trial the reviewed managed policy or the previous snapshot |
 | `confirm ID` or `cancel ID` | Confirm the operation or verify restoration of the original kernel state |
 
 Only one operation may be pending. The watchdog journals the precondition
@@ -270,8 +305,8 @@ until a ruleset reload, network reconfiguration or reboot discards it.
 Revision numbers and history assume a boot-local `/var/run` cleared at startup.
 
 **Persistent trials** use `persist`. The watchdog requires matching installed
-[network definitions](../../../configd#local-network-operations). Start from a
-private, root-owned `/conf` directory and regular single-link `config.xml`
+[network definitions](../../../configd#local-network-operations). Use the
+stock or root-owned profile described above and a regular single-link `config.xml`
 with mode 0600 or 0640. Symlinked paths are rejected. Keep a separate
 working backup and close other configuration writers, including GUI
 sessions. An open PHP file handle can refer to the old inode after rename.
@@ -288,7 +323,9 @@ sessions. An open PHP file handle can refer to the old inode after rename.
 The live XML stays unchanged during the 60-second trial. Confirmation
 rechecks the source bytes under flock, syncs a backup, and atomically
 replaces the file while retaining ownership and mode. The last 16 backup
-copies under `/conf/.gaosense` contain **complete XML including credentials**.
+copies contain **complete XML including credentials**. Stock appliances use
+`/var/db/gaosense-backups` and private staging in `/.gaosense-stage` on the
+same filesystem as `/conf`. The root-owned fixture uses `/conf/.gaosense`.
 They are independent of native OPNsense backup history, can include failed
 commit attempts, and survive package removal. Secure them accordingly.
 
@@ -331,7 +368,8 @@ the FreeBSD lifecycle test passes on a main push. Choose the run for the
 desired commit and download `os-gaosense-freebsd-15.1-amd64`. Compare the
 package hash with the checksum in the successful job log before a lab test.
 
-These are unsigned, short-lived CI builds. The test OS is FreeBSD 15.1 with
-a fixture core version file and real interfaces. Production deployment,
-OPNsense boot integration and updates still require appliance validation.
+These are unsigned, short-lived CI builds. Check that the FreeBSD 15.1
+package, managed PF traffic and [OPNsense reboot](../../../docs/opnsense-lab.md)
+jobs all passed for the same commit before using one in a lab. Hardware
+deployment and in-place firmware upgrades remain untested.
 Bundled component notices are under `/usr/local/libexec/gaosense/licenses`.

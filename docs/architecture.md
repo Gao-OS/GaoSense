@@ -8,7 +8,9 @@ OPNsense UI and console remain independent recovery paths.
 
 | Area | Owner |
 | --- | --- |
-| FreeBSD, boot configuration, network reconciliation, PF rulesets and NAT | OPNsense |
+| FreeBSD, boot configuration, network reconciliation, parent PF rules and automatic NAT | OPNsense |
+| Draft filter, alias, outbound NAT and port forward sets | Phoenix Changes workspace, one draft per LiveView |
+| Reserved `gaosense` PF anchor, snapshots and timed restore | Local root operator and gateway watchdog |
 | Confirmed static IPv4, VLAN and route XML edits in the lab | [Gateway transactions](#network-transactions) |
 | Timed runtime changes to secondary IPv4 addresses and dedicated PF host tables | [Optional gateway watchdog](../opnsense/sysutils/gaosense#gateway-trials) |
 | General config.xml management, installed service scripts and stock configd | OPNsense |
@@ -116,8 +118,8 @@ For a `persist` trial, the journal contains the operation and two SHA-256
 digests of the source and intended XML. Both XML documents stay out of the
 journal, history API and console. On confirmation, the watchdog takes the
 native file lock, regenerates the edit, syncs a private backup and a
-same-directory temporary file, verifies the kernel and definition again,
-then journals publication intent. Rename is the commit point. After
+private temporary file on the same filesystem, verifies the kernel and
+definition again, then journals publication intent. Rename is the commit point. After
 syncing the directory it finalizes the boot-local revision.
 
 | Pending state when the watchdog restarts | Recovery |
@@ -133,6 +135,30 @@ recovery from host failure or a lost journal. OPNsense can keep open
 descriptors to an older inode across atomic rename. Exclude concurrent
 writers, reload configuration consumers and verify the result in a
 disposable appliance before using this path elsewhere.
+
+## Managed PF transactions
+
+A draft contains logical interface IDs and typed values. Phoenix can export
+a complete replacement for the managed anchor. The local compiler binds it
+to current XML, expands static aliases without mutable tables, bounds the
+expansion and checks the generated policy with `pfctl -nf`. The operator
+reviews the file and submits its SHA-256 along with the gateway revision.
+
+The [adapter](../configd/lib/gao_sense/configd/pf_anchor.ex) rebuilds the
+candidate and compares bytes, verifies the three parent call sites and
+requires an empty anchor on first use. Every later admission compares the
+active filter and translation rules to the last confirmed canonical digest.
+Both the previous and next programs reside in private, content-addressed
+files. The journal records their hashes before one anchor-specific pfctl
+load. Numeric dry-run output and the filter and translation readbacks
+must agree. Unknown live changes block further work until recovery is safe.
+
+A timeout, cancellation or watchdog crash restores the old anchor if the
+observed state matches the trial. Confirmation retains the previous
+snapshot even when 16 later network edits roll the visible history.
+Restoring it starts another trial. No root rules, PF state entries or
+appliance boot policy are replaced. Existing connections may survive
+a policy change. Always verify with fresh connections.
 
 ## OTP supervision
 
@@ -162,8 +188,9 @@ on a clean guest and packages them with the OPNsense plugin framework.
 The test uses fixture product metadata, real FreeBSD interfaces and a
 local process table. It removes the builder's Erlang and Elixir packages
 before starting either service. This checks both bundled runtimes on stock
-FreeBSD. OPNsense library availability, boot and upgrades need separate
-appliance validation.
+FreeBSD. The [OPNsense boot lab](opnsense-lab.md) uses the exact same
+package in a fresh QEMU guest. Firmware upgrades and hardware drivers
+need separate validation.
 
 The [remote deployment](console.md) can remain on a separate host. Its
 optional ACL extension provides API privileges only. The native plugin
@@ -176,7 +203,7 @@ The [VNET management test](../test/freebsd/gateway_checks.sh) uses
 a separate peer and a real TCP listener to check management reachability
 before and after loss of the confirmation channel. It also verifies VLAN
 and routed traffic changes. A [second VNET test](../test/freebsd/pf_preview.sh)
-checks user filter rules against on-subnet and off-subnet traffic. The [local trial](policy-lab.md) is an experiment
+checks user filters, outbound NAT and port forwarding using isolated peers. The [local trial](policy-lab.md) is an experiment
 and has no authority over the appliance.
 
 See the [OPNsense API guide](https://docs.opnsense.org/development/how-tos/api.html),

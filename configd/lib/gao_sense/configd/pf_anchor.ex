@@ -42,12 +42,10 @@ defmodule GaoSense.Configd.PFAnchor do
          {:ok, previous} <- owned(ctx, last, baseline),
          {:ok, body} <- candidate(ctx, request, last),
          sha = digest(body),
+         :ok <- prune(ctx, [previous, sha, last && last["previous"]]),
          :ok <- snapshot(ctx, sha, body),
          {:ok, expected} <- predict(ctx, sha),
          false <- baseline == expected do
-      keep = [previous, sha, last && last["previous"]]
-      prune(ctx, keep)
-
       {:ok,
        %{
          "action" => "firewall",
@@ -226,8 +224,9 @@ defmodule GaoSense.Configd.PFAnchor do
   end
 
   defp prune(ctx, keep) do
-    for "policy-" <> id <- File.ls!(ctx.dir), sha?(id), id not in keep do
-      File.rm(path(ctx, id))
+    with {:ok, names} <- File.ls(ctx.dir) do
+      stale = for "policy-" <> id <- names, sha?(id), id not in keep, do: id
+      if Enum.all?(stale, &(File.rm(path(ctx, &1)) == :ok)), do: :ok, else: {:error, :storage}
     end
   end
 end
