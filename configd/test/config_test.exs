@@ -142,6 +142,27 @@ defmodule GaoSense.Configd.ConfigTest do
     end
   end
 
+  test "a parser heap limit returns a sanitized error without killing the caller or leaking a reply" do
+    xml = "<opnsense><password>" <> String.duplicate("PRIVATE", 4096) <> "</password></opnsense>"
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, :too_large} = Config.parse_bounded(xml, 8_192, 5_000)
+      end)
+
+    refute log =~ "PRIVATE"
+    refute_received {:DOWN, _, :process, _, _}
+    refute_received {_, {:ok, %Config{}}}
+    assert {:ok, %Config{}} = Config.parse(xml)
+  end
+
+  test "the parser deadline is independent of the heap and can only be tightened" do
+    xml = "<opnsense>" <> String.duplicate("<a/>", 25_000) <> "</opnsense>"
+    assert {:error, :too_large} = Config.parse_bounded(xml, 8_388_608, 1)
+    assert {:error, :invalid_config} = Config.parse_bounded(xml, 8_388_609, 1)
+    assert {:ok, %Config{}} = Config.parse(xml)
+  end
+
   test "bounds source bytes, nesting and element count independently" do
     assert Config.parse(String.duplicate(" ", Config.max_bytes() + 1)) == {:error, :too_large}
     nested = String.duplicate("<a>", 64) <> String.duplicate("</a>", 64)

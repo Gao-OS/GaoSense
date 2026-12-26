@@ -7,6 +7,7 @@ set -eu
   [ ! -e /usr/local/opnsense ] && [ ! -e /usr/local/etc/gaosense.password ] &&
   [ ! -e /usr/local/libexec/gaosense ] && [ ! -e /usr/local/libexec/gaosense-configd ] &&
   [ ! -e /etc/rc.conf.d/gaosense ] && [ ! -e /var/db/gaosense-configd ] &&
+  [ ! -e /var/db/gaosense-candidates ] && [ ! -e /usr/local/sbin/gaosense-config ] &&
   [ ! -e /usr/local/sbin/gaosense-service ] && [ ! -e /usr/local/sbin/gaosense-import ] && [ ! -e /var/run/gaosense-configd ] || exit 64
 
 export LANG=C.UTF-8 LC_ALL=C.UTF-8 MIX_ENV=prod
@@ -50,6 +51,8 @@ grep '/libexec/gaosense-configd/erts-.*bin/beam.smp' /tmp/gaosense-files
 grep '/etc/rc.d/gaosense$' /tmp/gaosense-files
 grep '/etc/rc.d/gaosense_configd$' /tmp/gaosense-files
 grep '/sbin/gaosense-import$' /tmp/gaosense-files
+grep '/sbin/gaosense-service$' /tmp/gaosense-files
+grep '/sbin/gaosense-config$' /tmp/gaosense-files
 grep '/gaosense-configd/lib/xmerl-.*ebin/xmerl_sax_parser.beam$' /tmp/gaosense-files
 grep '/licenses/duskmoon_icons/LICENSE$' /tmp/gaosense-files
 grep '/licenses/Apache-2.0.txt$' /tmp/gaosense-files
@@ -169,6 +172,24 @@ if "$importer" /tmp/untrusted; then exit 1; fi
 "$importer"
 test "$(stat -f '%u:%g:%Lp' "$snapshot")" = "$cfg_uid:$gid:600"
 cmp "$fixture/etc/config.xml.sample" /conf/config.xml
+candidate=/usr/local/sbin/gaosense-config
+test -x "$candidate"
+"$candidate" history
+id=$("$candidate" stage 0 edge-1 example.org | sed -n 's/.*"id":"\([a-f0-9]*\)".*/\1/p')
+test "${#id}" -eq 32
+if "$candidate" export 1; then exit 1; fi
+"$candidate" confirm "$id"
+"$candidate" export 1
+exported=/var/db/gaosense-candidates/candidate-1.xml
+test "$(stat -f '%u:%Lp' "$exported")" = 0:600
+sed 's|<hostname>OPNsense</hostname>|<hostname>edge-1</hostname>|;s|<domain>internal</domain>|<domain>example.org</domain>|' /conf/config.xml | cmp - "$exported"
+id=$("$candidate" restore 1 0 | sed -n 's/.*"id":"\([a-f0-9]*\)".*/\1/p')
+"$candidate" confirm "$id"
+"$candidate" export 2
+cmp /conf/config.xml /var/db/gaosense-candidates/candidate-2.xml
+cmp /conf/config.xml "$fixture/etc/config.xml.sample"
+echo "Verified offline XML edit, confirmation, private export and byte-exact restoration"
+
 # All rc scripts below are fresh fixtures in an isolated FreeBSD guest.
 operator=/usr/local/sbin/gaosense-service
 test -x "$operator"
@@ -306,6 +327,7 @@ test ! -f "$rc"
 test ! -f "$cfg_rc"
 test ! -f "$importer"
 test ! -f "$operator"
+test ! -f "$candidate"
 test -f "$snapshot"
 test ! -e /var/run/gaosense.pid
 test ! -e /var/run/gaosense-child.pid

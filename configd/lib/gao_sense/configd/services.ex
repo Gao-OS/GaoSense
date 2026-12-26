@@ -109,7 +109,11 @@ defmodule GaoSense.Configd.Services do
     env = for {key, _} <- System.get_env(), key != "PATH", do: {key, nil}
     seconds = if operation == "status", do: "3", else: "30"
 
-    case System.cmd("/bin/timeout", ["-k", "2", seconds, program, operation],
+    # By default FreeBSD timeout(1) reaps and eventually kills the daemon
+    # started by rc.d. For mutations only bound the foreground script.
+    flags = if operation == "status", do: [], else: ["--foreground"]
+
+    case System.cmd("/bin/timeout", flags ++ ["-k", "2", seconds, program, operation],
            cd: "/",
            env: [{"PATH", "/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin"} | env],
            stderr_to_stdout: true,

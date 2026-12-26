@@ -1,0 +1,25 @@
+#!/bin/sh
+# Arguments are data. The release expression is fixed.
+set -eu
+if [ "$(/usr/bin/id -u)" != 0 ]; then exit 64; fi
+case "$#:${1:-}" in
+    1:history|4:stage|2:cancel|2:confirm|3:restore|2:export) ;;
+    *)
+        echo 'Usage: gaosense-config history | stage REV HOST DOMAIN | confirm ID | cancel ID | restore REV TARGET | export REV' >&2
+        exit 64
+        ;;
+esac
+cd /
+umask 077
+ulimit -c 0
+temp=$(/usr/bin/mktemp -d /var/run/gaosense-candidate.XXXXXXXX)
+trap '/bin/rm -rf "$temp"' EXIT
+cookie=$(/usr/bin/hexdump -v -n 32 -e '1/1 "%02x"' /dev/urandom)
+[ "${#cookie}" -eq 64 ] || exit 1
+/usr/bin/env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin HOME=/nonexistent \
+    LANG=C.UTF-8 LC_ALL=C.UTF-8 ERL_FLAGS='+S 2:2 +fnu' \
+    ERL_CRASH_DUMP_SECONDS=0 ERL_CRASH_DUMP=/dev/null RELEASE_DISTRIBUTION=none \
+    RELEASE_TMP="$temp" RELEASE_COOKIE="$cookie" GAOSENSE_ARG1="$1" \
+    GAOSENSE_ARG2="${2-}" GAOSENSE_ARG3="${3-}" GAOSENSE_ARG4="${4-}" GAOSENSE_COUNT="$#" \
+    /usr/bin/lockf -k -T -t 0 /var/run/gaosense-candidate.lock \
+    /usr/local/libexec/gaosense-configd/bin/gao_sense_configd eval 'GaoSense.Configd.CandidateCLI.run()'

@@ -10,6 +10,8 @@ defmodule GaoSense.Configd.Config do
   @max_bytes 8 * 1024 * 1024
   @max_depth 64
   @max_nodes 100_000
+  @max_heap_words 8_388_608
+  @timeout_ms 10_000
 
   @derive {Inspect, only: []}
   defstruct [:tag, :attrs, content: []]
@@ -23,9 +25,54 @@ defmodule GaoSense.Configd.Config do
   def max_bytes, do: @max_bytes
 
   @spec parse(binary()) :: {:ok, t()} | {:error, :invalid_config | :too_large}
-  def parse(xml) when is_binary(xml) and byte_size(xml) > @max_bytes, do: {:error, :too_large}
+  def parse(xml), do: parse_bounded(xml, @max_heap_words, @timeout_ms)
 
-  def parse(xml) when is_binary(xml) do
+  # Even one large text node can consume much more memory than its UTF-8
+  # source before SAX emits an event. Bound the parser independently of
+  # the caller and disable heap-limit crash reports for private inputs.
+  @doc false
+  def parse_bounded(xml, _, _) when is_binary(xml) and byte_size(xml) > @max_bytes,
+    do: {:error, :too_large}
+
+  def parse_bounded(xml, words, timeout)
+      when is_binary(xml) and words in 1_024..@max_heap_words and timeout in 1..@timeout_ms do
+    reply = Process.alias()
+    limit = %{size: words, kill: true, error_logger: false, include_shared_binaries: true}
+
+    {pid, monitor} =
+      :erlang.spawn_opt(
+        fn ->
+          Process.flag(:sensitive, true)
+          send(reply, {reply, parse_tree(xml)})
+        end,
+        [:monitor, max_heap_size: limit]
+      )
+
+    try do
+      receive do
+        {^reply, result} -> result
+        {:DOWN, ^monitor, :process, ^pid, :killed} -> {:error, :too_large}
+        {:DOWN, ^monitor, :process, ^pid, _} -> {:error, :invalid_config}
+      after
+        timeout ->
+          Process.exit(pid, :kill)
+          {:error, :too_large}
+      end
+    after
+      Process.unalias(reply)
+      Process.demonitor(monitor, [:flush])
+      # A completed result may have crossed the timeout before unalias.
+      receive do
+        {^reply, _} -> :ok
+      after
+        0 -> :ok
+      end
+    end
+  end
+
+  def parse_bounded(_, _, _), do: {:error, :invalid_config}
+
+  defp parse_tree(xml) do
     xml = String.replace_prefix(xml, "\uFEFF", "")
     # SAX keeps XML names out of the atom table. Reject DTD events as well
     # as preventing the parser from loading or expanding external content.
@@ -48,8 +95,6 @@ defmodule GaoSense.Configd.Config do
   catch
     _, _ -> {:error, :invalid_config}
   end
-
-  def parse(_), do: {:error, :invalid_config}
 
   # An explicit XML encoding otherwise overrides xmerl's UTF-8 default.
   defp utf8?("<?xml" <> xml) do

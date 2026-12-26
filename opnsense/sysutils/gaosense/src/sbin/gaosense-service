@@ -16,5 +16,5 @@ cookie=$(/usr/bin/hexdump -v -n 32 -e '1/1 "%02x"' /dev/urandom)
     LANG=C.UTF-8 LC_ALL=C.UTF-8 ERL_FLAGS='+S 2:2 +fnu' \
     ERL_CRASH_DUMP_SECONDS=0 ERL_CRASH_DUMP=/dev/null RELEASE_DISTRIBUTION=none \
     RELEASE_TMP="$temp" RELEASE_COOKIE="$cookie" GAOSENSE_SERVICE="$1" GAOSENSE_OPERATION="$2" \
-    /usr/bin/lockf -t 0 /var/run/gaosense-operator.lock \
+    /usr/bin/lockf -k -T -t 0 /var/run/gaosense-operator.lock \
     /usr/local/libexec/gaosense-configd/bin/gao_sense_configd eval 'GaoSense.Configd.Services.operator()'
