@@ -55,7 +55,8 @@ defmodule GaoSense.Configd.Import do
          {:ok, actions} <- inventory(directory),
          projection = %{
            imported_at: System.system_time(:millisecond),
-           config: Config.summary(tree),
+           config:
+             Map.put(Config.summary(tree), :templates, GaoSense.Configd.Templates.inputs(tree)),
            actions: Actions.summary(actions)
          },
          {:ok, bytes} <- encode(projection),
@@ -64,7 +65,8 @@ defmodule GaoSense.Configd.Import do
     end
   end
 
-  defp inventory(directory) do
+  @doc false
+  def inventory(directory) do
     with {:ok, legacy} <- filenames(directory, false),
          {:ok, current} <- filenames(Path.join(directory, "actions.d"), true),
          files when length(files) in 1..256 <- legacy ++ current do

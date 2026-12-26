@@ -5,7 +5,7 @@ defmodule GaoSense.Configd.Catalog do
   """
 
   @types ~w(none script script_output stream_output inline)
-  @native ~w(interface.show.interfaces interface.show.memory system.show.mbuf)
+  alias GaoSense.Configd.ActionRegistry
   @max_bytes 393_216
 
   def max_bytes, do: @max_bytes
@@ -14,12 +14,13 @@ defmodule GaoSense.Configd.Catalog do
   # from disk. Reconstruct all keys instead of forwarding arbitrary JSON.
   def decode(%{
         "imported_at" => time,
-        "config" => %{
-          "hostname" => hostname,
-          "domain" => domain,
-          "interfaces" => interfaces,
-          "sections" => count
-        },
+        "config" =>
+          %{
+            "hostname" => hostname,
+            "domain" => domain,
+            "interfaces" => interfaces,
+            "sections" => count
+          } = raw,
         "actions" => actions
       })
       when is_integer(time) and time >= 0 and is_list(interfaces) and length(interfaces) <= 512 and
@@ -33,12 +34,13 @@ defmodule GaoSense.Configd.Catalog do
     {:ok,
      %{
        imported_at: time,
-       config: %{
-         hostname: optional(hostname, 253),
-         domain: optional(domain, 253),
-         sections: count,
-         interfaces: Enum.map(interfaces, &interface/1)
-       },
+       config:
+         template_fields(raw, %{
+           hostname: optional(hostname, 253),
+           domain: optional(domain, 253),
+           sections: count,
+           interfaces: Enum.map(interfaces, &interface/1)
+         }),
        actions: rows
      }}
   rescue
@@ -46,6 +48,12 @@ defmodule GaoSense.Configd.Catalog do
   end
 
   def decode(_), do: {:error, :invalid_import}
+
+  defp template_fields(%{"templates" => %{"dnsmasq" => d, "monit" => m, "netflow" => n}}, config)
+       when is_boolean(d) and is_boolean(m) and is_boolean(n),
+       do: Map.put(config, :templates, %{dnsmasq: d, monit: m, netflow: n})
+
+  defp template_fields(raw, config) when not is_map_key(raw, "templates"), do: config
 
   defp optional(nil, _), do: nil
   defp optional(value, limit), do: identifier(value, limit)
@@ -60,11 +68,24 @@ defmodule GaoSense.Configd.Catalog do
     %{id: identifier(id, 64), device: optional(device, 64), enabled: enabled}
   end
 
-  defp action(%{"name" => name, "type" => type, "parameterized" => params, "native" => native})
+  defp action(
+         %{"name" => name, "type" => type, "parameterized" => params, "native" => native} = fields
+       )
        when is_binary(name) and byte_size(name) in 1..192 and type in @types and
               is_boolean(params) and is_boolean(native) do
     true = Regex.match?(~r/\A[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+\z/, name)
-    true = not native or (name in @native and type == "script_output" and not params)
-    %{name: name, type: type, parameterized: params, native: native}
+    row = %{name: name, type: type, parameterized: params, native: native}
+
+    row =
+      case fields do
+        %{"support" => scope} when scope in ["partial", "local"] and not native ->
+          Map.put(row, :support, scope)
+
+        _ when not is_map_key(fields, "support") ->
+          row
+      end
+
+    true = ActionRegistry.valid?(row)
+    row
   end
 end

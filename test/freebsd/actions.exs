@@ -1,0 +1,104 @@
+# Run with the installed Client as _gaosense in the disposable appliance VM.
+alias GaoSense.Configd.{ActionRegistry, Client}
+
+{:error, :eacces} = File.read("/conf/config.xml")
+{:error, :eacces} = File.read("/var/db/gaosense-configd/compatibility.json")
+{:ok, %{config: config, actions: actions} = imported} = Client.compatibility()
+{:ok, %{compat: ^imported}} = Client.snapshot()
+%{hostname: "OPNsense", domain: "internal", sections: 11} = config
+[{"wan", "mismatch1"}, {"lan", "mismatch0"}] = for i <- config.interfaces, do: {i.id, i.device}
+366 = length(actions)
+137 = Enum.count(actions, & &1.parameterized)
+
+counts = Enum.frequencies_by(actions, &ActionRegistry.support/1)
+%{native: 15, partial: 11, local: 19, catalog: 321} = counts
+IO.inspect(counts, label: "Pinned 366-action baseline")
+
+for a <- actions do
+  case ActionRegistry.support(a) do
+    :catalog -> {:error, :catalog_only} = Client.invoke(a.name)
+    :local -> {:error, :local_only} = Client.invoke(a.name)
+    _ -> :ok
+  end
+end
+
+{:error, :unknown_action} = Client.invoke("settings.status")
+{:error, :invalid_parameters} = Client.invoke("system.sysctl.values", ["kern.hostname"])
+{:error, :invalid_parameters} = Client.invoke("template.reload", ["../etc"])
+{:ok, services} = Client.services()
+true = Enum.any?(services, &(&1["name"] == "monit"))
+
+# Report every broken projection in one run. Never log raw probe data.
+checks =
+  [
+    {"system.overview", [],
+     fn data ->
+       %{
+         "os" => "FreeBSD",
+         "cpu_count" => n,
+         "memory_bytes" => mem,
+         "cpu_percent" => pct,
+         "uptime_seconds" => uptime
+       } = data
+
+       n > 0 and mem > 0 and pct >= 0 and pct <= 100 and uptime >= 0
+     end},
+    {"system.cpu.stream", ["1"], fn %{"total" => n} -> n >= 0 and n <= 100 end},
+    {"system.sysctl.values", ["hw.ncpu,kern.ostype"], &(&1["kern.ostype"] == "FreeBSD")},
+    {"system.diag.disk", [],
+     fn %{"devices" => devices} ->
+       Enum.any?(devices, &(&1["mountpoint"] == "/" and &1["total_bytes"] > 0))
+     end},
+    {"system.show.vmstat_mem", [], &match?(%{"malloc" => [_ | _], "zones" => [_ | _]}, &1)},
+    {"system.show.swapinfo", [], &is_list(&1["swap"])},
+    {"system.show.mbuf", [], &is_integer(&1.total)},
+    {"interface.show.memory", [], &is_integer(&1.total)},
+    {"interface.show.interfaces", [], &Enum.any?(&1, fn row -> row.name == "lo0" end)},
+    {"interface.list.ifconfig", ["lo0"], &match?([%{"name" => "lo0"}], &1)},
+    {"interface.address", ["lo0"],
+     fn data ->
+       Enum.any?(data["lo0"], &(&1["address"] == "127.0.0.1"))
+     end},
+    {"interface.list.stats", ["lo0"], &match?([%{"rx" => _, "tx" => _}], &1)},
+    {"interface.show.traffic", [], &is_map(&1["interfaces"])},
+    {"interface.routes.list", ["-n"], &Enum.any?(&1, fn row -> row["netif"] == "lo0" end)},
+    {"interface.list.arp", ["json"], &is_list/1},
+    {"interface.list.ndp", ["json"], &is_list/1},
+    {"interface.show.protocol", [], &(map_size(&1) > 0)},
+    {"configd.actions", ["json"], &(length(&1) == 366)},
+    {"configd.lookup", ["interface show interfaces"], &(&1 == "OK")},
+    {"template.list", [], &(length(&1) == 3)},
+    {"template.reload", ["OPNsense/Dnsmasq"],
+     &(&1["content"] == "dnsmasq_enable=\"YES\"\ndnsmasq_skip=\"YES\"\n")}
+  ] ++
+    for name <-
+          ~w(monit.status ids.status netflow.status netflow.collect.status syslog.status dnsmasq.status) do
+      {name, [], &(&1["status"] == "running")}
+    end
+
+registered = for a <- actions, ActionRegistry.support(a) in [:partial, :native], do: a.name
+true = Enum.sort(registered) == Enum.sort(for {n, _, _} <- tl(checks), do: n)
+
+results =
+  for {name, args, check} <- checks do
+    result = if name == "system.overview", do: Client.overview(), else: Client.invoke(name, args)
+
+    tested =
+      case result do
+        {:ok, value} ->
+          try do
+            check.(if name == "system.overview", do: value, else: value.value)
+          rescue
+            _ -> false
+          end
+
+        {:error, reason} ->
+          reason
+      end
+
+    IO.puts("#{name} -> #{inspect(tested)}")
+    tested == true
+  end
+
+true = Enum.all?(results)
+IO.puts("Verified all 366 actions including native reads, restricted variants and socket denials")

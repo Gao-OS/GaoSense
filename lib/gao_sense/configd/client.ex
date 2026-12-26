@@ -8,7 +8,8 @@ defmodule GaoSense.Configd.Client do
   @path "/var/run/gaosense-configd/control.sock"
   @errors ~w(invalid_request unavailable starting timeout unsupported invalid_response
              invalid_ticket invalid_interval busy stale_revision unchanged storage not_imported
-             invalid_import unknown_action catalog_only)a
+             invalid_import unknown_action catalog_only local_only too_large invalid_settings
+             invalid_parameters unknown_revision)a
   @errors_by_name Map.new(@errors, &{Atom.to_string(&1), &1})
   @states %{"running" => :running, "stopped" => :stopped, "unknown" => :unknown}
   @intervals [5, 10, 15, 30, 60]
@@ -19,12 +20,25 @@ defmodule GaoSense.Configd.Client do
 
   def compatibility(path \\ @path), do: call(path, ["compat.snapshot"], &compatibility_reply/1)
 
-  def invoke(name, path \\ @path)
-
-  def invoke(name, path) when is_binary(name) and byte_size(name) in 1..192,
-    do: call(path, ["compat.invoke", name], &diagnostic(name, &1))
-
+  def invoke(name), do: invoke(name, [], @path)
+  def invoke(name, args) when is_list(args), do: invoke(name, args, @path)
+  def invoke(name, path) when is_binary(path), do: invoke(name, [], path)
   def invoke(_, _), do: {:error, :invalid_request}
+
+  def invoke(name, args, path)
+      when is_binary(name) and byte_size(name) in 1..192 and is_list(args) do
+    request = if args == [], do: ["compat.invoke", name], else: ["compat.invoke", name, args]
+    call(path, request, &diagnostic(name, &1))
+  end
+
+  def invoke(_, _, _), do: {:error, :invalid_request}
+
+  def overview(path \\ @path), do: call(path, ["system.overview"], &object/1)
+  def services(path \\ @path), do: call(path, ["services.list"], &rows/1)
+  def history(path \\ @path), do: call(path, ["settings.history"], &revisions/1)
+
+  def restore(revision, target, path \\ @path),
+    do: call(path, ["settings.restore", revision, target], &ticket/1)
 
   def stage(revision, interval, path \\ @path),
     do: call(path, ["settings.stage", revision, interval], &ticket/1)
@@ -35,11 +49,13 @@ defmodule GaoSense.Configd.Client do
   defp call(path, args, decode) do
     opts = [:binary, active: false, packet: 4, packet_size: 1_048_576, send_timeout: 1000]
 
+    timeout = if hd(args) in ["compat.invoke", "system.overview"], do: 8_500, else: 2_000
+
     case :gen_tcp.connect({:local, path}, 0, opts, 500) do
       {:ok, socket} ->
         try do
           with :ok <- :gen_tcp.send(socket, JSON.encode!([1 | args])),
-               {:ok, response} <- :gen_tcp.recv(socket, 0, 2000) do
+               {:ok, response} <- :gen_tcp.recv(socket, 0, timeout) do
             decode_reply(response, decode)
           else
             _ -> {:error, :unconfirmed}
@@ -65,20 +81,47 @@ defmodule GaoSense.Configd.Client do
     _ -> {:error, :invalid_response}
   end
 
+  defp object(value) when is_map(value), do: {:ok, value}
+  defp rows(value) when is_list(value), do: {:ok, value}
+
+  defp revisions(items) when is_list(items) and length(items) <= 16 do
+    {:ok,
+     Enum.map(items, fn
+       %{"revision" => r, "interval" => s, "counters" => c}
+       when is_integer(r) and r >= 0 and s in @intervals and is_boolean(c) ->
+         %{revision: r, interval: s, counters: c}
+     end)}
+  end
+
   defp ack(true), do: :ok
   defp ticket(value) when is_binary(value) and byte_size(value) == 43, do: {:ok, value}
 
-  defp settings(%{
-         "revision" => rev,
-         "interval" => sec,
-         "confirmed" => saved,
-         "pending" => pending,
-         "remaining_ms" => remaining
-       })
+  defp settings(
+         %{
+           "revision" => rev,
+           "interval" => sec,
+           "confirmed" => saved,
+           "pending" => pending,
+           "remaining_ms" => remaining
+         } = raw
+       )
        when is_integer(rev) and rev >= 0 and sec in @intervals and saved in @intervals and
               is_boolean(pending) and is_integer(remaining) and remaining >= 0 do
-    {:ok,
-     %{revision: rev, interval: sec, confirmed: saved, pending: pending, remaining_ms: remaining}}
+    settings = %{
+      revision: rev,
+      interval: sec,
+      confirmed: saved,
+      pending: pending,
+      remaining_ms: remaining
+    }
+
+    case raw do
+      %{"counters" => c, "confirmed_counters" => cc} when is_boolean(c) and is_boolean(cc) ->
+        {:ok, Map.merge(settings, %{counters: c, confirmed_counters: cc})}
+
+      _ ->
+        {:ok, settings}
+    end
   end
 
   defp sample(
@@ -96,6 +139,7 @@ defmodule GaoSense.Configd.Client do
        when is_binary(version) and
               is_list(interfaces) and is_list(processes) and visibility in ["restricted", "full"] do
     {:ok, settings} = settings(config)
+    {:ok, history} = revisions(Map.get(payload, "history", []))
 
     {:ok,
      %{
@@ -106,6 +150,7 @@ defmodule GaoSense.Configd.Client do
        sampled_at: DateTime.from_unix!(time, :millisecond),
        compat: compatibility_field(payload["compat"]),
        settings: settings,
+       history: history,
        traffic: counters(traffic),
        mbuf: buffers(mbuf)
      }}
@@ -131,6 +176,7 @@ defmodule GaoSense.Configd.Client do
       case name do
         "interface.show.interfaces" -> counters(value)
         n when n in ["interface.show.memory", "system.show.mbuf"] -> buffers(value)
+        _ -> value
       end
 
     {:ok, %{value: data, sampled_at: DateTime.from_unix!(time, :millisecond)}}

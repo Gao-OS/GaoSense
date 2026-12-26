@@ -1,0 +1,99 @@
+defmodule GaoSense.Configd.Executor do
+  @moduledoc """
+  Closed native dispatch. Imported definitions can select a previously
+  compiled read or a private preview. The service mutation CLI is separate.
+  """
+  alias GaoSense.Configd.{
+    ActionRegistry,
+    Import,
+    Interfaces,
+    Monitor,
+    Services,
+    Settings,
+    SystemInfo,
+    Templates
+  }
+
+  def invoke(path, name, args) do
+    with true <-
+           length(args) <= 3 and Enum.all?(args, &(is_binary(&1) and byte_size(&1) in 1..256)),
+         {:ok, catalog} <- Import.load(path),
+         row when not is_nil(row) <- Enum.find(catalog.actions, &(&1.name == name)) do
+      case ActionRegistry.support(row) do
+        :catalog ->
+          {:error, :catalog_only}
+
+        :local ->
+          {:error, :local_only}
+
+        scope ->
+          %{mode: ^scope, handler: handler} = ActionRegistry.lookup(name)
+          dispatch(handler, name, args, catalog, Path.dirname(path))
+      end
+    else
+      nil -> {:error, :unknown_action}
+      false -> {:error, :invalid_parameters}
+      error -> error
+    end
+  end
+
+  defp dispatch(:metric, name, [], _, _), do: metric(name)
+
+  defp dispatch(:system, name, args, catalog, _),
+    do: fresh(SystemInfo.invoke(name, args, nil, catalog.config))
+
+  defp dispatch(:interface, name, args, catalog, _) do
+    with {:ok, sample} <- sample() do
+      fresh(Interfaces.invoke(name, args, sample, catalog.config))
+    end
+  end
+
+  defp dispatch(:service, name, [], _, _) do
+    with {:ok, sample} <- sample() do
+      fresh(Services.status(String.replace_suffix(name, ".status", ""), sample.visibility))
+    end
+  end
+
+  defp dispatch(:inventory, "configd.lookup", [query], catalog, _) do
+    name = String.replace(query, " ", ".")
+    found = Enum.any?(catalog.actions, &(&1.name == name))
+    metric_reply(if(found, do: "OK", else: "ERR"), catalog.imported_at)
+  end
+
+  defp dispatch(:inventory, "configd.actions", args, catalog, _) when args in [[], ["json"]],
+    do: metric_reply(catalog.actions, catalog.imported_at)
+
+  defp dispatch(:templates, name, args, catalog, dir),
+    do: fresh(Templates.invoke(name, args, catalog.config, dir))
+
+  defp dispatch(_, _, _, _, _), do: {:error, :invalid_parameters}
+
+  # Suppress cached counters immediately when the collection switch is off,
+  # even if a previous collection has not finished yet.
+  defp sample do
+    with {:ok, sample} <- Monitor.current(), do: {:ok, mask(sample, Settings.status(Settings))}
+  end
+
+  def mask(sample, %{counters: true}), do: sample
+  def mask(sample, %{counters: false}), do: Map.merge(sample, %{traffic: nil, mbuf: nil})
+
+  def metric(name) do
+    with {:ok, sample} <- sample() do
+      case name do
+        "interface.show.interfaces" ->
+          metric_reply(sample.traffic, sample.sampled_at)
+
+        n when n in ["interface.show.memory", "system.show.mbuf"] ->
+          metric_reply(sample.mbuf, sample.sampled_at)
+
+        _ ->
+          {:error, :unknown_action}
+      end
+    end
+  end
+
+  defp fresh({:ok, value}), do: metric_reply(value, System.system_time(:millisecond))
+  defp fresh(error), do: error
+  defp metric_reply(nil, _), do: {:error, :unavailable}
+  defp metric_reply(value, time), do: {:ok, %{value: value, sampled_at: time}}
+end

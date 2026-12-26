@@ -1,0 +1,43 @@
+defmodule GaoSense.Configd.Probe do
+  @moduledoc """
+  Bounded FreeBSD reads. Probe ids are compile-time atoms. No arguments
+  from requests, imported commands or credentials reach a child.
+  """
+
+  @commands %{
+    system_stats:
+      ~w(/sbin/sysctl hw.ncpu hw.physmem hw.pagesize kern.ostype kern.osrelease kern.boottime kern.cp_time vm.stats.vm.v_free_count vm.stats.vm.v_active_count vm.stats.vm.v_inactive_count vm.stats.vm.v_wire_count),
+    disk: ~w(/bin/df -abT --libxo json),
+    swap: ~w(/usr/sbin/swapinfo -k),
+    vmstat_mem: ~w(/usr/bin/vmstat -m -z --libxo json),
+    routes: ~w(/usr/bin/netstat -rWn --libxo json),
+    arp: ~w(/usr/sbin/arp -an --libxo json),
+    ndp: ~w(/usr/sbin/ndp -an --libxo json),
+    ifstats: ~w(/usr/bin/netstat -i -n -W -b --libxo json),
+    protocol: ~w(/usr/bin/netstat -s --libxo json),
+    mbuf: ~w(/usr/bin/netstat -m --libxo json)
+  }
+
+  def run(id) when is_map_key(@commands, id) do
+    if :os.type() == {:unix, :freebsd} do
+      env = for {key, _} <- System.get_env(), do: {key, nil}
+      args = ["-k", "1", "2" | Map.fetch!(@commands, id)]
+
+      case System.cmd("/bin/timeout", args,
+             env: env,
+             stderr_to_stdout: true,
+             into: %GaoSense.Configd.Limited{}
+           ) do
+        {data, 0} -> {:ok, data}
+        _ -> {:error, :unavailable}
+      end
+    else
+      {:error, :unsupported}
+    end
+  catch
+    :throw, :too_large -> {:error, :too_large}
+    _, _ -> {:error, :unavailable}
+  end
+
+  def run(_), do: {:error, :unsupported}
+end

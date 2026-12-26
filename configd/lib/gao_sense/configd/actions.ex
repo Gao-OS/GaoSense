@@ -30,15 +30,7 @@ defmodule GaoSense.Configd.Actions do
   @section ~r/\A\[([A-Za-z0-9_.-]{1,192})\]\s*(?:[#;].*)?\z/
   @option ~r/\A([a-zA-Z0-9_.-]{1,128})\s*[:=]\s*(.*)\z/
 
-  # Match the installed definition. The dispatcher uses its own fixed
-  # probes and never obtains an executable or arguments from this table.
-  @interfaces "/usr/bin/netstat -i -n -W -b -d --libxo json"
-  @buffers "/usr/bin/netstat -m --libxo json"
-  @native %{
-    "interface.show.interfaces" => {"actions_interface.conf", @interfaces},
-    "interface.show.memory" => {"actions_interface.conf", @buffers},
-    "system.show.mbuf" => {"actions_system.conf", @buffers}
-  }
+  alias GaoSense.Configd.ActionRegistry
 
   @spec parse(binary(), binary()) :: result()
   def parse(_filename, data) when is_binary(data) and byte_size(data) > @max_bytes,
@@ -92,26 +84,27 @@ defmodule GaoSense.Configd.Actions do
     end)
   end
 
-  @doc "Only unchanged, unrestricted definitions can map to a native read."
-  @spec native?(binary(), definition()) :: boolean()
-  def native?(name, %__MODULE__{name: name, type: "script_output", source: source, options: opts}) do
-    Map.get(@native, name) == {source, opts["command"]} and
-      Map.get(opts, "parameters", "") == "" and
-      Enum.all?(Map.keys(opts), &(&1 in ~w(command type parameters message description)))
-  end
+  def mode(name, %__MODULE__{name: name, source: source, options: options}),
+    do: ActionRegistry.match_definition(name, source, options)
 
-  def native?(_, _), do: false
+  def mode(_, _), do: :catalog
+
+  def native?(name, definition), do: mode(name, definition) == :native
 
   @spec summary(catalog()) :: [map()]
   def summary(actions) do
     actions
     |> Enum.map(fn {name, definition} ->
-      %{
+      scope = mode(name, definition)
+
+      row = %{
         name: name,
         type: definition.type,
         parameterized: String.contains?(Map.get(definition.options, "parameters", ""), "%s"),
-        native: native?(name, definition)
+        native: scope == :native
       }
+
+      if scope in [:partial, :local], do: Map.put(row, :support, Atom.to_string(scope)), else: row
     end)
     |> Enum.sort_by(& &1.name)
   end

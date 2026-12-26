@@ -14,6 +14,7 @@ defmodule GaoSense.Configd.Monitor do
       read: Keyword.fetch!(opts, :read),
       timer: nil,
       task: nil,
+      resample: false,
       deadline: nil,
       result: {:error, :starting}
     }
@@ -28,6 +29,9 @@ defmodule GaoSense.Configd.Monitor do
   @impl true
   def handle_info({:timeout, ref, :poll}, %{timer: ref} = state) when is_reference(ref),
     do: {:noreply, collect(%{state | timer: nil})}
+
+  def handle_info(:settings_changed, %{task: %Task{}} = state),
+    do: {:noreply, %{state | resample: true}}
 
   def handle_info(:settings_changed, state), do: {:noreply, collect(state)}
 
@@ -71,6 +75,12 @@ defmodule GaoSense.Configd.Monitor do
       end)
 
     %{state | task: task, timer: nil, deadline: :erlang.start_timer(10_000, self(), :deadline)}
+  end
+
+  # A policy change during collection invalidates the in-flight sample.
+  defp finish(%{resample: true} = state, _) do
+    Process.cancel_timer(state.deadline)
+    collect(%{state | task: nil, deadline: nil, resample: false})
   end
 
   defp finish(state, result) do

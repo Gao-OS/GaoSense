@@ -1,5 +1,5 @@
 defmodule GaoSenseWeb.NativePanelTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
   alias GaoSenseWeb.{NativePanel, ConfigdPanel}
 
   @config %{
@@ -21,6 +21,15 @@ defmodule GaoSenseWeb.NativePanelTest do
   }
 
   setup do
+    previous = Application.get_all_env(:gao_sense_web)
+    Application.put_env(:gao_sense_web, :mode, :local)
+    Application.put_env(:gao_sense_web, :use_configd, true)
+
+    on_exit(fn ->
+      for key <- [:mode, :use_configd],
+          do: Application.put_env(:gao_sense_web, key, previous[key])
+    end)
+
     {:ok, socket} = NativePanel.mount(%Phoenix.LiveView.Socket{})
     {:ok, socket} = NativePanel.update(%{compat: @snapshot}, socket)
     %{socket: socket}
@@ -113,6 +122,119 @@ defmodule GaoSenseWeb.NativePanelTest do
     assert render_panel.(sample) =~ "gaosense-import"
     assert render_panel.(Map.put(sample, :compat, :invalid)) =~ "could not be read"
     refute render_panel.(nil) =~ "gaosense-import"
+  end
+
+  test "support filters separate native, partial, CLI and reference actions", %{socket: socket} do
+    partial = %{
+      name: "interface.routes.list",
+      type: "script_output",
+      parameterized: true,
+      native: false,
+      support: "partial"
+    }
+
+    local = %{
+      name: "monit.stop",
+      type: "script",
+      parameterized: false,
+      native: false,
+      support: "local"
+    }
+
+    template = %{partial | name: "template.reload", type: "inline"}
+    reference = hd(@catalog)
+    compat = %{@snapshot | actions: [@native, partial, local, reference, template]}
+    {:ok, socket} = NativePanel.update(%{compat: compat, active: true, error: nil}, socket)
+
+    assert socket.assigns.filters == [
+             {"all", "All", 5},
+             {"native", "Native", 1},
+             {"partial", "Partial", 2},
+             {"local", "Local CLI", 1},
+             {"catalog", "Catalog only", 1}
+           ]
+
+    assert event(socket, "scope", %{"scope" => "partial"}).assigns.rows == [partial, template]
+    assert event(socket, "scope", %{"scope" => "local"}).assigns.rows == [local]
+    assert event(socket, "scope", %{"scope" => "catalog"}).assigns.rows == [reference]
+    html = render(socket)
+    assert html =~ "Read interface.routes.list"
+    assert html =~ "Read system.show.mbuf"
+
+    for name <- [local.name, reference.name, template.name, "unknown"] do
+      refute html =~ "Read #{name}"
+      assert event(socket, "read", %{"name" => name}) == socket
+    end
+
+    assert event(socket, "read", %{"name" => partial.name}).assigns.pending.name == partial.name
+  end
+
+  test "reads require a healthy active Configd view and a visible action", %{socket: socket} do
+    request = %{"name" => @native.name}
+    assert event(socket, "read", request) == socket
+
+    for {active, error} <- [{false, nil}, {true, :unavailable}] do
+      {:ok, disabled} =
+        NativePanel.update(%{compat: @snapshot, active: active, error: error}, socket)
+
+      assert event(disabled, "read", request) == disabled
+    end
+
+    {:ok, ready} = NativePanel.update(%{compat: @snapshot, active: true, error: nil}, socket)
+    next_page = event(ready, "next")
+    assert event(next_page, "read", request) == next_page
+    pending = event(ready, "read", request)
+    assert pending.assigns.pending.name == @native.name
+    assert event(pending, "read", request) == pending
+    assert render(pending) =~ "Reading…"
+    Application.put_env(:gao_sense_web, :use_configd, false)
+    assert event(ready, "read", request) == ready
+  end
+
+  test "discard late results after navigation, clear, new import or failure", %{socket: socket} do
+    {:ok, ready} = NativePanel.update(%{compat: @snapshot, active: true}, socket)
+    pending = event(ready, "read", %{"name" => @native.name})
+    ref = pending.assigns.pending.ref
+    assert {:ok, ^pending} = NativePanel.update(%{compat: @snapshot, active: true}, pending)
+
+    {:ok, offline} =
+      NativePanel.update(%{compat: @snapshot, active: true, error: :unavailable}, pending)
+
+    {:ok, replaced} =
+      NativePanel.update(
+        %{compat: %{@snapshot | imported_at: ~U[2026-12-26 10:00:00Z]}, active: true},
+        pending
+      )
+
+    late = {:ok, {:ok, %{value: "outdated", sampled_at: @snapshot.imported_at}}}
+
+    for state <- [offline, replaced, event(pending, "next"), event(pending, "clear-result")] do
+      assert is_nil(state.assigns.pending)
+      assert {:noreply, ^state} = NativePanel.handle_async({:read, ref}, late, state)
+    end
+
+    again = event(event(pending, "clear-result"), "read", %{"name" => @native.name})
+    assert {:noreply, ^again} = NativePanel.handle_async({:read, ref}, late, again)
+  end
+
+  test "result previews bound UTF-8 text, escape it, clear it and hide raw errors", %{
+    socket: socket
+  } do
+    {:ok, ready} = NativePanel.update(%{compat: @snapshot, active: true}, socket)
+    pending = event(ready, "read", %{"name" => @native.name})
+    ref = pending.assigns.pending.ref
+    value = "<tag>" <> String.duplicate("界", 4000)
+    reply = {:ok, {:ok, %{value: value, sampled_at: @snapshot.imported_at}}}
+    {:noreply, done} = NativePanel.handle_async({:read, ref}, reply, pending)
+    assert byte_size(done.assigns.result.body) <= 8192
+    assert String.valid?(done.assigns.result.body)
+    assert render(done) =~ "&lt;tag&gt;"
+    assert render(done) =~ "Showing the first 8 KiB"
+    assert render(done) =~ "Sampled 2026-12-26 09:00:00 UTC"
+    assert is_nil(event(done, "clear-result").assigns.result)
+    {:noreply, failed} = NativePanel.handle_async({:read, ref}, {:exit, "private data"}, pending)
+    assert render(failed) =~ "Could not read this action."
+    refute render(failed) =~ "private data"
   end
 
   defp event(socket, name, params \\ %{}) do

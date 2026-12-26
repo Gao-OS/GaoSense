@@ -1,0 +1,20 @@
+#!/bin/sh
+# Local-only. No setuid, sudoers, long-running root process or socket.
+set -eu
+if [ "$#" -ne 2 ] || [ "$(/usr/bin/id -u)" != 0 ]; then
+    echo 'Usage as root: gaosense-service SERVICE OPERATION' >&2
+    exit 64
+fi
+cd /
+umask 077
+ulimit -c 0
+temp=$(/usr/bin/mktemp -d /var/run/gaosense-operator.XXXXXXXX)
+trap '/bin/rm -rf "$temp"' EXIT
+cookie=$(/usr/bin/hexdump -v -n 32 -e '1/1 "%02x"' /dev/urandom)
+[ "${#cookie}" -eq 64 ] || exit 1
+/usr/bin/env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin HOME=/nonexistent \
+    LANG=C.UTF-8 LC_ALL=C.UTF-8 ERL_FLAGS='+S 2:2 +fnu' \
+    ERL_CRASH_DUMP_SECONDS=0 ERL_CRASH_DUMP=/dev/null RELEASE_DISTRIBUTION=none \
+    RELEASE_TMP="$temp" RELEASE_COOKIE="$cookie" GAOSENSE_SERVICE="$1" GAOSENSE_OPERATION="$2" \
+    /usr/bin/lockf -t 0 /var/run/gaosense-operator.lock \
+    /usr/local/libexec/gaosense-configd/bin/gao_sense_configd eval 'GaoSense.Configd.Services.operator()'

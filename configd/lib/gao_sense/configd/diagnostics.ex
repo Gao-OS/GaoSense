@@ -4,41 +4,29 @@ defmodule GaoSense.Configd.Diagnostics do
   executable, argument, environment variable, interface name or output path.
   """
 
+  alias GaoSense.Configd.{Settings, Probe}
+
   def sample do
     with {:ok, snapshot} <- GaoSense.Local.snapshot() do
-      {:ok, Map.merge(snapshot, %{traffic: traffic(), mbuf: mbuf()})}
+      if Settings.status(Settings).counters do
+        {:ok,
+         Map.merge(snapshot, %{
+           traffic: read(:ifstats, &interfaces/1),
+           mbuf: read(:mbuf, &buffers/1)
+         })}
+      else
+        {:ok, Map.merge(snapshot, %{traffic: nil, mbuf: nil})}
+      end
     end
   end
 
-  defp traffic do
-    case read(~w(-i -n -W -b --libxo json)) do
-      {:ok, doc} -> interfaces(doc)
+  defp read(probe, project) do
+    case Probe.run(probe) do
+      {:ok, data} -> project.(:json.decode(data))
       _ -> nil
     end
-  end
-
-  defp mbuf do
-    case read(~w(-m --libxo json)) do
-      {:ok, doc} -> buffers(doc)
-      _ -> nil
-    end
-  end
-
-  # Bound runtime and the amount of data accumulated per probe. Throwing
-  # from the collectable closes the port. timeout also caps the OS child.
-  defp read(args) do
-    env = for {key, _} <- System.get_env(), do: {key, nil}
-
-    case System.cmd("/bin/timeout", ["-k", "1", "2", "/usr/bin/netstat" | args],
-           env: env,
-           stderr_to_stdout: true,
-           into: %GaoSense.Configd.Limited{}
-         ) do
-      {data, 0} -> {:ok, :json.decode(data)}
-      _ -> :error
-    end
-  catch
-    _, _ -> :error
+  rescue
+    _ -> nil
   end
 
   @doc false

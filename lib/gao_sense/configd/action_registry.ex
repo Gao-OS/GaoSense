@@ -1,0 +1,136 @@
+defmodule GaoSense.Configd.ActionRegistry do
+  @moduledoc """
+  Closed inventory shared by the reader, dispatcher and UI. Command text
+  is used for matching only. Neither argv nor a module comes from a file.
+  """
+  @reads [
+    {"interface.show.interfaces", :native, :metric,
+     "/usr/bin/netstat -i -n -W -b -d --libxo json", ""},
+    {"interface.show.memory", :native, :metric, "/usr/bin/netstat -m --libxo json", ""},
+    {"system.show.mbuf", :native, :metric, "/usr/bin/netstat -m --libxo json", ""},
+    {"system.diag.disk", :native, :system, "/usr/local/opnsense/scripts/system/disk_info.py", ""},
+    {"system.show.swapinfo", :native, :system, "/usr/local/opnsense/scripts/system/swapinfo.py",
+     ""},
+    {"system.show.vmstat_mem", :native, :system, "/usr/bin/vmstat", "-m -z --libxo json"},
+    {"system.sysctl.values", :partial, :system, "/usr/local/opnsense/scripts/system/sysctl.py",
+     "--values %s"},
+    {"system.cpu.stream", :partial, :system, "/usr/local/opnsense/scripts/system/cpu.py",
+     "--interval %s"},
+    {"interface.show.protocol", :native, :interface, "/usr/bin/netstat -s --libxo json", ""},
+    {"interface.show.traffic", :native, :interface,
+     "/usr/local/opnsense/scripts/interfaces/traffic_stats.php", ""},
+    {"interface.address", :partial, :interface, "/usr/local/sbin/pluginctl -46", "%s"},
+    {"interface.list.ifconfig", :partial, :interface, "/usr/local/sbin/pluginctl -D", "%s"},
+    {"interface.list.stats", :partial, :interface, "/usr/local/sbin/pluginctl -I", "%s"},
+    {"interface.routes.list", :partial, :interface,
+     "/usr/local/opnsense/scripts/routes/show_routes.py", "%s"},
+    {"interface.list.arp", :partial, :interface,
+     "/usr/local/opnsense/scripts/interfaces/list_arp.py", "%s %s"},
+    {"interface.list.ndp", :partial, :interface,
+     "/usr/local/opnsense/scripts/interfaces/list_ndp.py", "%s"},
+    {"configd.actions", :partial, :inventory, "configd.actions", "%s"},
+    {"configd.lookup", :native, :inventory, "configd.lookup", "%s"},
+    {"template.list", :partial, :templates, "template.list", ""},
+    {"template.reload", :partial, :templates, "template.reload", "%s"}
+  ]
+
+  @services %{
+    "monit" => {"monit", ~w(status start stop restart reload)},
+    "ids" => {"suricata", ~w(status start stop restart)},
+    "netflow" => {"netflow", ~w(status start stop restart)},
+    "netflow.collect" => {"flowd", ~w(status start stop restart)},
+    "hostwatch" => {"hostwatch", ~w(start stop restart)},
+    "kea" => {"kea", ~w(start stop restart)},
+    "syslog" => {"syslog-ng", ~w(status)},
+    "dnsmasq" => {"dnsmasq", ~w(status)}
+  }
+
+  @service_actions (for {topic, {rc, verbs}} <- @services, verb <- verbs do
+                      mode = if verb == "status", do: :native, else: :local
+
+                      {topic <> "." <> verb, mode, :service,
+                       "/usr/local/etc/rc.d/" <> rc <> " " <> verb, ""}
+                    end)
+
+  @definitions Map.new(@reads ++ @service_actions, fn {name, mode, handler, command, parameters} ->
+                 type =
+                   cond do
+                     handler in [:inventory, :templates] -> "inline"
+                     name == "system.cpu.stream" -> "stream_output"
+                     mode == :local -> "script"
+                     true -> "script_output"
+                   end
+
+                 extra =
+                   cond do
+                     handler == :service and mode == :native ->
+                       %{"errors" => "no"}
+
+                     handler == :service and String.ends_with?(name, ".stop") ->
+                       %{"allowed_groups" => "wheel,wwwonly"}
+
+                     name in ["interface.list.arp", "interface.list.ndp"] ->
+                       %{"cache_ttl" => "30"}
+
+                     name == "template.reload" ->
+                       %{"root_dir" => "/", "config" => "/conf/config.xml"}
+
+                     name == "template.list" ->
+                       %{"root_dir" => "/"}
+
+                     true ->
+                       %{}
+                   end
+
+                 expected =
+                   Map.merge(extra, %{
+                     "command" => command,
+                     "parameters" => parameters,
+                     "type" => type
+                   })
+
+                 topic = hd(String.split(name, ".", parts: 2))
+
+                 {name,
+                  %{
+                    handler: handler,
+                    mode: mode,
+                    source: "actions_" <> topic <> ".conf",
+                    options: expected
+                  }}
+               end)
+
+  def services, do: @services
+  def names, do: Map.keys(@definitions) |> Enum.sort()
+  def lookup(name), do: Map.get(@definitions, name)
+
+  def match_definition(name, source, fields) do
+    options = fields |> Map.drop(["description", "message"]) |> Map.put_new("parameters", "")
+
+    case lookup(name) do
+      %{source: ^source, options: ^options, mode: mode} -> mode
+      _ -> :catalog
+    end
+  end
+
+  def support(%{native: true}), do: :native
+  def support(%{support: "partial"}), do: :partial
+  def support(%{support: "local"}), do: :local
+  def support(_), do: :catalog
+
+  def valid?(row) do
+    mode = support(row)
+
+    case lookup(row.name) do
+      _ when mode == :catalog ->
+        true
+
+      %{mode: ^mode, options: opts} ->
+        row.type == opts["type"] and
+          row.parameterized == String.contains?(opts["parameters"], "%s")
+
+      _ ->
+        false
+    end
+  end
+end

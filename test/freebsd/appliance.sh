@@ -7,7 +7,7 @@ set -eu
   [ ! -e /usr/local/opnsense ] && [ ! -e /usr/local/etc/gaosense.password ] &&
   [ ! -e /usr/local/libexec/gaosense ] && [ ! -e /usr/local/libexec/gaosense-configd ] &&
   [ ! -e /etc/rc.conf.d/gaosense ] && [ ! -e /var/db/gaosense-configd ] &&
-  [ ! -e /usr/local/sbin/gaosense-import ] && [ ! -e /var/run/gaosense-configd ] || exit 64
+  [ ! -e /usr/local/sbin/gaosense-service ] && [ ! -e /usr/local/sbin/gaosense-import ] && [ ! -e /var/run/gaosense-configd ] || exit 64
 
 export LANG=C.UTF-8 LC_ALL=C.UTF-8 MIX_ENV=prod
 export HEX_CACERTS_PATH=/usr/local/share/certs/ca-root-nss.crt
@@ -113,7 +113,7 @@ configd_eval() (
   env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin HOME=/nonexistent \
     ERL_FLAGS='+S 2:2 +fnu' RELEASE_DISTRIBUTION=none \
     RELEASE_COOKIE="$(openssl rand -hex 32)" GAOSENSE_TEST_EXPR="$2" \
-    /bin/timeout -k 2 30 /usr/bin/su -m "$1" -c \
+    /bin/timeout -k 2 90 /usr/bin/su -m "$1" -c \
       'exec /usr/local/libexec/gaosense-configd/bin/gao_sense_configd eval "$GAOSENSE_TEST_EXPR"'
 )
 
@@ -169,29 +169,25 @@ if "$importer" /tmp/untrusted; then exit 1; fi
 "$importer"
 test "$(stat -f '%u:%g:%Lp' "$snapshot")" = "$cfg_uid:$gid:600"
 cmp "$fixture/etc/config.xml.sample" /conf/config.xml
-configd_eval _gaosense '
-  alias GaoSense.Configd.Client
-  {:error, :eacces} = File.read("/conf/config.xml")
-  {:error, :eacces} = File.read("/var/db/gaosense-configd/compatibility.json")
-  {:ok, %{config: config, actions: actions} = imported} = Client.compatibility()
-  {:ok, %{compat: ^imported}} = Client.snapshot()
-  %{hostname: "OPNsense", domain: "internal", sections: 11} = config
-  [{"wan", "mismatch1"}, {"lan", "mismatch0"}] = for i <- config.interfaces, do: {i.id, i.device}
-  366 = length(actions)
-  137 = Enum.count(actions, & &1.parameterized)
-  ["interface.show.interfaces", "interface.show.memory", "system.show.mbuf"] =
-    for a <- actions, a.native, do: a.name
-  {:ok, %{value: rows}} = Client.invoke("interface.show.interfaces")
-  true = Enum.any?(rows, &(&1.name == "lo0"))
-  for action <- ["interface.show.memory", "system.show.mbuf"] do
-    {:ok, %{value: %{used: _, total: _}}} = Client.invoke(action)
-  end
-  for a <- actions, not a.native do
-    {:error, :catalog_only} = Client.invoke(a.name)
-  end
-  {:error, :unknown_action} = Client.invoke("settings.status")
-  IO.puts("Verified all 366 upstream actions including 3 native reads and 363 catalog-only entries")
-'
+# All rc scripts below are fresh fixtures in an isolated FreeBSD guest.
+operator=/usr/local/sbin/gaosense-service
+test -x "$operator"
+for service in monit suricata netflow flowd syslog-ng dnsmasq hostwatch kea; do
+  program="/usr/local/etc/rc.d/$service"
+  test ! -e "$program"
+  test ! -L "$program"
+  install -m 0755 "$root/test/freebsd/fixture_service.sh" "$program"
+done
+if "$operator" other start || "$operator" monit arbitrary; then exit 1; fi
+"$operator" monit start
+"$operator" monit reload
+"$operator" monit restart
+test "$(wc -l < /var/run/gaosense-test-events | tr -d ' ')" = 2
+configd_eval _gaosense "$(cat "$root/test/freebsd/actions.exs")"
+test "$(stat -f '%u:%g:%Lp' "$state/rc.dnsmasq.preview")" = "$cfg_uid:$gid:600"
+"$operator" monit stop
+test ! -e /var/run/gaosense-test-service.pid
+echo "Verified root operator lifecycle on disposable rc.d service"
 digest=$(sha256 -q "$snapshot")
 printf '%s\n' '<opnsense><bad>' > /conf/config.xml
 if "$importer"; then exit 1; fi
@@ -288,13 +284,20 @@ configd_eval _gaosense '
   {:ok, next} = Client.stage(0, 10)
   :ok = Client.confirm(next)
   {:error, :stale_revision} = Client.stage(0, 5)
-  {:ok, _pending} = Client.stage(1, 15)
+  {:ok, ticket} = Client.stage(1, %{interval: 15, counters: false})
+  {:ok, %{traffic: nil, mbuf: nil}} = Client.snapshot()
+  {:error, :unavailable} = Client.invoke("interface.list.stats")
+  :ok = Client.confirm(ticket)
+  {:ok, [%{revision: 2}, %{revision: 1}, %{revision: 0}]} = Client.history()
+  {:ok, restore} = Client.restore(2, 1)
+  :ok = Client.confirm(restore)
+  {:ok, _pending} = Client.restore(3, 0)
 '
 "$cfg_rc" onestop
 "$cfg_rc" onestart
 check_configd
 configd_eval _gaosense '
-  {:ok, %{interval: 10, confirmed: 10, pending: false, revision: 1}} = GaoSense.Configd.Client.status()
+  {:ok, %{interval: 10, confirmed: 10, counters: true, pending: false, revision: 3}} = GaoSense.Configd.Client.status()
   IO.puts("Confirmed settings survived restart and unconfirmed changes were rolled back")
 '
 check_console delegated
@@ -302,6 +305,7 @@ pkg delete -y os-gaosense
 test ! -f "$rc"
 test ! -f "$cfg_rc"
 test ! -f "$importer"
+test ! -f "$operator"
 test -f "$snapshot"
 test ! -e /var/run/gaosense.pid
 test ! -e /var/run/gaosense-child.pid

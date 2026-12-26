@@ -169,3 +169,22 @@ body {
   .gs #native-actions td:nth-child(3):before {display:inline; content:"Parameters · "}
   .gs #native-actions td:last-child {grid-column:2; grid-row:2/4; align-self:center}
 }
+
+.gs .native .filters {flex-wrap:wrap}
+.gs .native .native-read, .gs .native-result button {padding:5px 10px; margin-left:6px; font-weight:600; font-size:13px; border-radius:6px; color:var(--accent); background:#e1f5f0}
+.gs .native .native-read:disabled {opacity:.55;cursor:default}
+.gs .native-result {min-width:0; margin-bottom:16px}
+.gs .native-result pre {white-space:pre;overflow:auto;max-height:22rem;border-radius:8px;background:#11283b;color:#e6f5fa;padding:14px 16px;font:13px/1.6 ui-monospace,monospace}
+.gs .native-result .panel-foot {display:flex;align-items:center;gap:6px;margin-bottom:8px}
+.gs .cfg-history {margin-top:16px;font-size:14px}
+.gs .cfg-history summary {cursor:pointer;font-weight:600}
+.gs .cfg-history li {padding:6px 0; border-top:1px solid var(--line);margin-top:6px;justify-content:space-between}
+.gs .cfg-buttons .cfg-switch[aria-checked=false] {background:#e5edf3;color:#384e64}
+.gs .cfg-overview dl {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:12px 0}
+.gs .cfg-overview dd {margin:0;font-variant-numeric:tabular-nums}
+.gs .cfg-overview li {grid-template-columns:1fr 2fr}
+@media(max-width:700px) {
+  .gs .native .native-read {margin:5px 0 0;display:block;width:100%}
+  .gs .cfg-overview dl {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .gs .native .filters {gap:4px}
+}
