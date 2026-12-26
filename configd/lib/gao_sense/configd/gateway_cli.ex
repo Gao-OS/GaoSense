@@ -12,8 +12,9 @@ defmodule GaoSense.Configd.GatewayCLI do
     true = private?()
 
     [
-      {Socket, path: @socket, mode: 0o600, handler_timeout: 31_000, handler: &handle/1},
-      {Gateway, path: @root <> "/journal", name: Gateway}
+      # A stale or unusable socket must never prevent journal recovery.
+      {Gateway, path: @root <> "/journal", name: Gateway},
+      {Socket, path: @socket, mode: 0o600, handler_timeout: 31_000, handler: &handle/1}
     ]
   end
 

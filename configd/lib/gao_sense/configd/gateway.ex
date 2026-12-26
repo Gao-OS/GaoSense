@@ -12,6 +12,10 @@ defmodule GaoSense.Configd.Gateway do
   @actions "/usr/local/opnsense/service/conf"
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
+
+  def request(pid, [verb, ticket]) when verb in ["confirm", "cancel"] and is_binary(ticket),
+    do: GenServer.call(pid, {{verb, :crypto.hash(:sha256, ticket)}, now()}, 30_000)
+
   def request(pid, args), do: GenServer.call(pid, {args, now()}, 30_000)
   defp now, do: System.monotonic_time(:millisecond)
 
@@ -33,7 +37,14 @@ defmodule GaoSense.Configd.Gateway do
         draining: false
       }
 
-      {:ok, if(record.pending, do: revert(state, :restart), else: state)}
+      if record.pending do
+        # Allow an orphaned command to reach its 2s deadline plus the
+        # 1s kill grace. The adapter also takes a process-external lock.
+        Keyword.get(opts, :settle, fn -> Process.sleep(4_000) end).()
+        {:ok, revert(state, :restart)}
+      else
+        {:ok, state}
+      end
     else
       {:error, reason} -> {:stop, reason}
     end
@@ -116,9 +127,9 @@ defmodule GaoSense.Configd.Gateway do
     end
   end
 
-  defp dispatch([verb, ticket], s) when verb in ["confirm", "cancel"] and is_binary(ticket) do
+  defp dispatch({verb, digest}, s) when verb in ["confirm", "cancel"] do
     cond do
-      s.digest == nil or :crypto.hash(:sha256, ticket) != s.digest ->
+      s.digest == nil or digest != s.digest ->
         {:reply, {:error, :invalid_ticket}, s}
 
       verb == "cancel" ->

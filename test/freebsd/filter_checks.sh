@@ -19,12 +19,15 @@ table <gs_diag> persist { 192.0.2.0/24 }
 pass in from <gs_diag> to any label "123456789abcdef0123456789abcdef0"
 RULES
 jexec "$name" /sbin/pfctl -e
+failures=0
 check() {
     expect=$1
     shift
     echo "Checking $1"
-    result=$(jexec "$name" "$operator" "$@")
-    printf '%s\n' "$result" | grep -qF "$expect"
+    if ! result=$(jexec "$name" "$operator" "$@") || ! printf '%s\n' "$result" | grep -qF "$expect"; then
+        echo "Failed to verify $1 on the isolated fixture" >&2
+        failures=1
+    fi
 }
 deny() {
     if jexec "$name" "$operator" "$@"; then exit 1; else test "$?" = 64; fi
@@ -49,4 +52,10 @@ deny filter.delete.table gs_diag
 deny filter.flush.states
 deny monit.stop
 jexec "$name" /sbin/pfctl -t gs_diag -T show | grep -qF 192.0.2.0/24
+if [ "$failures" -ne 0 ]; then
+    # These tables and rules were created above in a fresh isolated VNET.
+    jexec "$name" /sbin/pfctl -q -P -S -vv -s Tables
+    jexec "$name" /sbin/pfctl -q -P -S -v -s rules
+    exit 1
+fi
 echo "Verified 11 local PF diagnostics and mutation denials inside a disconnected VNET"

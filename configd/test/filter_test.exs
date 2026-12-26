@@ -66,6 +66,15 @@ defmodule GaoSense.Configd.FilterTest do
     """
   end
 
+  test "a missing ALTQ module advisory does not change verbose table counts" do
+    alias GaoSense.Configd.FilterData
+    tables = "-pa-r--\tgs_diag\n\tAddresses:   1\n\tCleared:     Sat Dec 26\n"
+    message = "No ALTQ support in kernel\nALTQ related functions disabled\n"
+    assert FilterData.table_counts(FilterData.verbose(message <> tables)) == %{"gs_diag" => 1}
+    assert FilterData.verbose(tables) == tables
+    assert FilterData.verbose("unexpected\n" <> tables) == "unexpected\n" <> tables
+  end
+
   test "state statistics distinguish source tracking and report creators", %{defs: defs} do
     assert {:ok, %{enabled: true, counters: %{"match" => 21}}} = invoke(defs, "diag.info")
     assert {:ok, %{used: 71, size: 4000}} = invoke(defs, "diag.state_size")

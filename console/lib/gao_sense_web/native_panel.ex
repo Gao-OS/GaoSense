@@ -21,7 +21,9 @@ defmodule GaoSenseWeb.NativePanel do
 
   @impl true
   def mount(socket),
-    do: {:ok, assign(socket, query: "", scope: "all", page: 1, pending: nil, result: nil)}
+    do:
+      {:ok,
+       assign(socket, query: "", topic: "", scope: "all", page: 1, pending: nil, result: nil)}
 
   @impl true
   def update(%{compat: compat} = assigns, socket) do
@@ -32,19 +34,25 @@ defmodule GaoSenseWeb.NativePanel do
     if socket.assigns[:compat] == compat do
       {:ok, socket}
     else
-      counts = Enum.frequencies_by(compat.actions, &ActionRegistry.support/1)
+      topics = compat.actions |> Enum.frequencies_by(&topic/1) |> Enum.sort()
 
-      scopes =
-        for {mode, label} <- @labels, do: {to_string(mode), label, Map.get(counts, mode, 0)}
+      selected =
+        if List.keymember?(topics, socket.assigns.topic, 0), do: socket.assigns.topic, else: ""
 
-      filters = [{"all", "All", length(compat.actions)} | scopes]
-      {:ok, socket |> assign(compat: compat, filters: filters) |> select_page(1)}
+      {:ok, socket |> assign(compat: compat, topics: topics, topic: selected) |> select_page(1)}
     end
   end
 
   @impl true
-  def handle_event("search", %{"query" => query}, socket) when is_binary(query) do
-    {:noreply, socket |> assign(:query, String.slice(query, 0, 80)) |> select_page(1)}
+  def handle_event("search", %{"query" => query} = params, socket) when is_binary(query) do
+    selected = Map.get(params, "topic", socket.assigns.topic)
+
+    if selected == "" or List.keymember?(socket.assigns.topics, selected, 0) do
+      {:noreply,
+       socket |> assign(query: String.slice(query, 0, 80), topic: selected) |> select_page(1)}
+    else
+      {:noreply, socket}
+    end
   end
 
   def handle_event("scope", %{"scope" => scope}, socket)
@@ -53,7 +61,7 @@ defmodule GaoSenseWeb.NativePanel do
   end
 
   def handle_event("reset", _, socket) do
-    {:noreply, socket |> assign(query: "", scope: "all") |> select_page(1)}
+    {:noreply, socket |> assign(query: "", scope: "all", topic: "") |> select_page(1)}
   end
 
   def handle_event("next", _, socket),
@@ -129,11 +137,29 @@ defmodule GaoSenseWeb.NativePanel do
     end
   end
 
+  defp topic(action), do: hd(String.split(action.name, ".", parts: 2))
+
+  defp local_operation(action) do
+    case ActionRegistry.lookup(action.name) do
+      %{handler: :gateway} -> "Gateway trial · 60s"
+      %{handler: :service} -> "Service change"
+      %{handler: kind} when kind in [:filter, :interface_extra] -> "Read only"
+      _ -> nil
+    end
+  end
+
   defp select_page(%{assigns: assigns} = socket, page) do
     query = assigns.query |> String.trim() |> String.downcase()
 
+    actions =
+      Enum.filter(assigns.compat.actions, &(assigns.topic == "" or topic(&1) == assigns.topic))
+
+    counts = Enum.frequencies_by(actions, &ActionRegistry.support/1)
+    scopes = for {mode, label} <- @labels, do: {to_string(mode), label, Map.get(counts, mode, 0)}
+    filters = [{"all", "All", length(actions)} | scopes]
+
     matches =
-      Enum.filter(assigns.compat.actions, fn action ->
+      Enum.filter(actions, fn action ->
         in_scope?(assigns.scope, action) and
           String.contains?(String.downcase(action.name <> " " <> action.type), query)
       end)
@@ -142,7 +168,7 @@ defmodule GaoSenseWeb.NativePanel do
     pages = max(1, div(count + @page_size - 1, @page_size))
     page = page |> max(1) |> min(pages)
     rows = Enum.slice(matches, (page - 1) * @page_size, @page_size)
-    assign(clear(socket), page: page, pages: pages, rows: rows, count: count)
+    assign(clear(socket), filters: filters, page: page, pages: pages, rows: rows, count: count)
   end
 
   defp in_scope?("all", _), do: true
@@ -214,6 +240,12 @@ defmodule GaoSenseWeb.NativePanel do
           role="search"
           aria-label="Actions"
         >
+          <select name="topic" id="action-topic" aria-label="Action topic">
+            <option value="" selected={@topic == ""}>All topics</option>
+            <option :for={{topic, count} <- @topics} value={topic} selected={@topic == topic}>
+              {topic} ({count})
+            </option>
+          </select>
           <input
             type="search"
             id="action-query"
@@ -236,6 +268,9 @@ defmodule GaoSenseWeb.NativePanel do
           <.dm_badge variant={variant(action)} soft pill size="sm">
             {label(action)}
           </.dm_badge>
+          <small :if={ActionRegistry.support(action) == :local} class="operation-hint">
+            {local_operation(action)}
+          </small>
           <button
             :if={readable?(action)}
             type="button"

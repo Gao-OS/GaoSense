@@ -135,11 +135,23 @@ defmodule GaoSense.Configd.Filter do
 
     # FreeBSD pfctl -q -T test returns 2 for an address outside the table.
     case {argv, result} do
-      {["-t", _, "-T", "test", _], {"", 0}} -> :match
-      {["-t", _, "-T", "test", _], {"", 2}} -> :miss
-      {["-t", _, "-T", "test", _], _} -> throw(:unavailable)
-      {_, {data, 0}} -> data
-      _ -> throw(:unavailable)
+      {["-t", _, "-T", "test", _], {"", 0}} ->
+        :match
+
+      {["-t", _, "-T", "test", _], {"", 2}} ->
+        :miss
+
+      {["-t", _, "-T", "test", _], _} ->
+        throw(:unavailable)
+
+      {[flag | _], {data, 0}} when flag in ["-v", "-vv"] ->
+        FilterData.verbose(data)
+
+      {_, {data, 0}} ->
+        data
+
+      _ ->
+        throw(:unavailable)
     end
   rescue
     _ -> throw(:unavailable)

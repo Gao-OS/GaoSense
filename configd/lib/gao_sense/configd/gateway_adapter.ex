@@ -212,7 +212,12 @@ defmodule GaoSense.Configd.GatewayAdapter do
     if :os.type() == {:unix, :freebsd} do
       env = for {key, _} <- System.get_env(), do: {key, nil}
 
-      case System.cmd("/bin/timeout", ["-k", "1", "2", path | args],
+      # The lock is held by lockf(1), independent of the requesting BEAM.
+      # A recovery read must never race a previous VM's in-flight write.
+      lock = "/var/run/gaosense-gateway/device.lock"
+      argv = ["-k", "-T", "-t", "0", lock, "/bin/timeout", "-k", "1", "2", path | args]
+
+      case System.cmd("/usr/bin/lockf", argv,
              cd: "/",
              env: env,
              stderr_to_stdout: true,

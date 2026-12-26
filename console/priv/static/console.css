@@ -146,7 +146,15 @@ body {
 .gs .native li + li {border-top:1px solid #eef2f5}
 .gs .native-enabled {color:var(--accent); font-weight:600}
 .gs .native .tools {padding:10px 0 16px}
-.gs .native input {padding-inline:12px}
+.gs .native input {padding-inline:12px;min-width:0}
+.gs #action-search {gap:8px;min-width:0;flex-wrap:wrap}
+.gs #action-topic {height:37px;width:166px;border:1px solid #cdd8df;border-radius:8px;background:#fff;color:var(--ink);font:inherit;font-size:14px;padding:0 8px}
+.gs #action-topic:focus-visible {outline:3px solid #36bfa9;outline-offset:3px}
+.gs .native .operation-hint {display:block;color:var(--subtle);font-size:12px;margin-top:4px}
+@media (max-width:760px) {
+  .gs #action-topic {width:100%}
+  .gs .native .operation-hint {max-width:110px}
+}
 .gs #native-actions th:first-child {width:40%}
 .gs #native-actions tr {background:white}
 .gs #native-actions tbody tr:hover td {background:#f8fcfc}

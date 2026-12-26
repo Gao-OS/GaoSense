@@ -3,6 +3,16 @@ defmodule GaoSense.Configd.FilterData do
   # Fail closed on unexpected data. Never pass through rule text, arbitrary
   # labels, sequence numbers, rule checksums, or state connection endpoints.
 
+  # FreeBSD prints this advisory to stderr before otherwise valid verbose
+  # output on kernels without ALTQ. No other diagnostic is discarded.
+  def verbose(data) do
+    String.replace_prefix(
+      data,
+      "No ALTQ support in kernel\nALTQ related functions disabled\n",
+      ""
+    )
+  end
+
   def info(text) do
     [_, enabled] = Regex.run(~r/^Status:\s+(Enabled|Disabled)\b/m, text)
     [_, host] = Regex.run(~r/^Hostid:\s+0x([0-9a-f]{8})$/m, text)

@@ -16,7 +16,7 @@ and recovery.
 | Demo | On a development machine | Exercises the UI using sample data only |
 
 The target is OPNsense 26.7. **Experimental, pending validation on an
-OPNsense appliance.** Both native services start disabled. Live web consoles
+OPNsense appliance.** All native services start disabled. Live web consoles
 require authentication and listen on loopback. Keep the stock GUI and
 recovery console available.
 
@@ -55,26 +55,30 @@ All screenshots use sample data.
 
 ## OPNsense compatibility
 
-Version 0.4.0 adds native execution to the [local import](opnsense/sysutils/gaosense#native-import).
+Version 0.5.0 expands [interface diagnostics](configd#migration-boundary) and adds
+[local PF reads and guarded gateway changes](opnsense/sysutils/gaosense#gateway-trials).
 Search and filter the imported actions, then read supported results in the console.
 Rerun the import after upgrading to classify existing definitions.
 
 | [Pinned baseline](docs/action-migration.md) | Count | Scope |
 | --- | ---: | --- |
-| Native | 15 | Normalized diagnostics, service status and lookup |
-| Partial | 11 | Restricted arguments, single samples, catalog projection and EEx previews |
-| Local CLI | 19 | Operator-controlled service lifecycle changes |
-| Catalog only | 321 | Browse definitions without execution |
+| Native | 19 | Normalized diagnostics, service status and lookup |
+| Partial | 17 | Restricted arguments, single samples, catalog projection and EEx previews |
+| Local CLI | 33 | 19 service operations, 12 PF/BPF reads and 2 PF table trials |
+| Catalog only | 297 | Browse definitions without execution |
 
 CI checks all 366 definitions and the [migration report](docs/action-migration.md).
 The [local operator tools](opnsense/sysutils/gaosense#local-operator-commands)
 can manage selected services or prepare offline hostname and domain changes.
+The optional gateway watchdog can trial one secondary IPv4 address or
+one host entry in a dedicated PF table. An unconfirmed edit is rolled back
+after 60 seconds, independently of the console. Confirmed edits are runtime-only.
 Live `config.xml`, template installation and the stock control socket stay
 under OPNsense ownership. See [execution limits](configd#migration-boundary).
 
 ![Imported OPNsense sample and native actions](docs/images/native.png)
 
-[Mobile preview](docs/images/native-mobile.png)
+[Mobile preview](docs/images/native-mobile.png) · [Filter actions](docs/images/filter.png) · [Mobile filter](docs/images/filter-mobile.png)
 
 ## Development
 

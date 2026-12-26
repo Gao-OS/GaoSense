@@ -110,6 +110,34 @@ defmodule GaoSenseWeb.NativePanelTest do
     assert event(socket, "scope", %{"scope" => "bad"}) == socket
   end
 
+  test "topic totals distinguish operator diagnostics from trials and reset across imports", %{
+    socket: socket
+  } do
+    root = %{
+      name: "filter.diag.state_size",
+      type: "script_output",
+      parameterized: false,
+      native: false,
+      support: "local"
+    }
+
+    trial = %{root | name: "filter.add.table", parameterized: true, type: "script"}
+    compat = %{@snapshot | actions: [@native, root, trial]}
+    {:ok, socket} = NativePanel.update(%{compat: compat, active: true}, socket)
+    one = event(socket, "search", %{"query" => "", "topic" => "filter"})
+    assert one.assigns.rows == [root, trial]
+    assert {"local", "Local CLI", 2} in one.assigns.filters
+    html = render(one)
+    assert html =~ "Gateway trial · 60s"
+    assert html =~ "Read only"
+    refute html =~ "Read filter."
+    assert event(one, "read", %{"name" => trial.name}) == one
+    assert one == event(one, "search", %{"query" => "", "topic" => "invalid"})
+    assert event(one, "reset").assigns.topic == ""
+    {:ok, updated} = NativePanel.update(%{compat: @snapshot}, one)
+    assert updated.assigns.topic == ""
+  end
+
   test "older daemons, invalid imports and missing samples stay distinct" do
     {:ok, socket} = ConfigdPanel.mount(%Phoenix.LiveView.Socket{})
     sample = %{settings: nil, traffic: nil, mbuf: nil}

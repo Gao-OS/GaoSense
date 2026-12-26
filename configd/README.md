@@ -4,7 +4,8 @@ The `gao_sense_configd` OTP release runs as its own unprivileged service.
 It collects local measurements, owns the monitor settings and runs a fixed
 set of diagnostic actions and template previews. It runs independently of Phoenix and the stock OPNsense backend.
 See [installation and switching providers](../opnsense/sysutils/gaosense#separate-daemon)
-for the two rc.d services and their permissions.
+for the rc.d services and their permissions. The optional [gateway watchdog](../opnsense/sysutils/gaosense#gateway-trials)
+uses the same release in a separate root process with its own private socket.
 
 ![Monitor panel with sample data](../docs/images/monitor.png)
 
@@ -26,8 +27,14 @@ kernel data or legacy output compatibility.
 | `interface.address`, `interface.list.ifconfig`, `interface.list.stats` | Optional kernel interface name or imported logical ID. Address defaults to configured assignments. |
 | `interface.routes.list`, `interface.list.arp`, `interface.list.ndp` | Local numeric tables. Optional `-n` for routes or `json` for neighbors. No reverse lookups. |
 | `interface.show.traffic`, `interface.show.protocol` | Current counters for enabled, mapped interfaces and numeric protocol statistics |
+| `interface.list.assign-opts`, `interface.list.media-opts` | Local MAC, carrier and administrative state for hardware candidates, or kernel media options. The candidate list omits plugin-specific eligibility. |
+| `interface.list.wlan-adapters`, `interface.wlan.regdomain` | Wireless adapter names or regulatory data selected by `country` or `domain` |
+| `interface.show.netisr`, `interface.show.carp` | Network queues and dispatch counters, or CARP module presence and kernel settings |
+| `interface.stream.traffic` | One interval of deltas for enabled assignments, including counter reset detection. Accepts no argument or `1`. |
+| `interface.show.sockets`, `interface.dump.sockstat` | Protocol counts limited to visible kernel sockets or descriptors. Peer addresses, ports and processes are omitted. |
+| `interface.settings.gen_duid` | Preview DUIDs for a local MAC or an IPv4 neighbor already in the ARP table. No client file is installed. |
 | `services.list` | Independent of import. Discover installed programs from the fixed registry. Operations describe capabilities, subject to definition checks. |
-| `*.status` for six [registered names](../docs/action-migration.md#native-15) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
+| `*.status` for six [registered names](../docs/action-migration.md#native-19) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
 | `configd.lookup`, `configd.actions` | Look up a dotted or space-separated name, or list the sanitized catalog with no argument or `json` |
 | `template.list`, `template.reload` | List supported namespaces or stage one EEx preview as described below. |
 
@@ -38,6 +45,9 @@ flags, two-second timeouts and a 2 MiB output limit. Service status uses a
 three-second timeout and a 64 KiB output limit. Service lifecycle requests
 are [local operator commands](../opnsense/sysutils/gaosense#local-operator-commands)
 and are refused by the daemon. The socket has no general command runner.
+
+PF diagnostics and `interface.show.bpf` run only through the [local diagnostic operator](../opnsense/sysutils/gaosense#local-operator-commands).
+The normal listener rejects all `local` definitions, including gateway writes.
 
 ### Template previews
 

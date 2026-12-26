@@ -8,7 +8,8 @@ OPNsense UI and console remain independent recovery paths.
 
 | Area | Owner |
 | --- | --- |
-| FreeBSD, interface configuration, routing, PF and NAT | OPNsense |
+| FreeBSD, persistent interface configuration, routing, PF rulesets and NAT | OPNsense |
+| Timed runtime changes to secondary IPv4 addresses and dedicated PF host tables | [Optional gateway watchdog](../opnsense/sysutils/gaosense#gateway-trials) |
 | Live config.xml, installed service scripts and stock configd | OPNsense |
 | Updates, backups, installed plugins and console recovery | OPNsense |
 | Native data collection, network counters and sampling policy in delegated mode | [GaoSense.Configd](../configd) |
@@ -94,6 +95,27 @@ before calling a fixed rc.d script and verifying its status. A separate
 root tool edits only offline XML candidates. Neither tool accepts requests
 from the web process. The service scripts themselves can affect live traffic.
 
+### Runtime network changes
+
+The root-only gateway service runs a third BEAM process with distribution
+disabled. Its private socket is separate from the Configd listener. It
+accepts one operation and one expected revision at a time. Browser sessions
+and ordinary service accounts cannot submit a trial or confirm one.
+
+The [writer](../configd/lib/gao_sense/configd/gateway.ex) saves an
+[undo record](../configd/lib/gao_sense/configd/gateway_journal.ex) before
+the [adapter](../configd/lib/gao_sense/configd/gateway_adapter.ex) calls
+ifconfig or pfctl. It verifies the observed change before handing out the
+ticket. Confirmation checks the deadline, the live state and the on-disk
+record. Recovery is idempotent if the target already has its original state.
+
+The watchdog and its supervisor are independent of the control plane.
+A replacement writer handles a pending journal before admitting requests.
+If a third party changes the same interface or table, the rollback may
+require operator intervention. This is a boot-local recovery mechanism.
+It neither persists edits in OPNsense nor guarantees recovery from a lost
+journal, host failure or a competing configuration writer.
+
 ## OTP supervision
 
 A single console instance manages one appliance. Phoenix.PubSub, the task
@@ -132,8 +154,9 @@ requires neither the ACL extension nor a separate management host.
 Before enabling more writes, test the API and privilege boundaries on a
 disposable OPNsense VM. Verify that forwarding, the stock GUI and console
 continue working through BEAM restarts, disconnection and appliance reboot.
-Future network changes need an appliance-side recovery mechanism that survives
-loss of the management link. The [local trial](policy-lab.md) is an experiment
+The [VNET management test](../test/freebsd/gateway_checks.sh) uses
+a separate peer and a real TCP listener to check management reachability
+before and after loss of the confirmation channel. The [local trial](policy-lab.md) is an experiment
 and has no authority over the appliance.
 
 See the [OPNsense API guide](https://docs.opnsense.org/development/how-tos/api.html),

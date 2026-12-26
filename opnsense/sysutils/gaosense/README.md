@@ -1,18 +1,19 @@
 # os-gaosense
 
-Version 0.4.0 ships two independently supervised Elixir releases for an
-OPNsense 26.7 lab gateway. Both services are disabled on first install.
+Version 0.5.0 ships two independently supervised Elixir releases for an
+OPNsense 26.7 lab gateway. All services are disabled on first install.
 
 | rc.d service | Runs as | Role |
 | --- | --- | --- |
 | `gaosense` | `_gaosense` | Phoenix and Duskmoon on IPv4 loopback, port 4080 |
 | `gaosense_configd` | `_gsconfigd` | Diagnostics, EEx previews and versioned monitor settings |
+| `gaosense_gateway` | root | Optional separate watchdog for reversible runtime trials only |
 
 The console reads the host directly by default. Opting into
 `GaoSense.Configd` moves observation and interval management into a separate
 BEAM process. Neither path needs an API key, ACL plugin, PHP call or stock
 configd action. Keep the original OPNsense configd, UI and console available.
-The two daemons leave PF, routing and live `config.xml` untouched.
+The web and ordinary Configd services leave PF, routing and live `config.xml` untouched.
 Only a local root operator can request a service change through the plugin.
 
 Local mode reads the product version and network interface flags. Process
@@ -137,7 +138,7 @@ snapshot is manual. An import error keeps the previous successful result.
 Remove the snapshot to withdraw it without changing the source. It survives
 package removal along with the monitor settings.
 
-Reimport after upgrading from 0.3 to enable new matches and EEx inputs.
+Reimport after upgrading to enable new matches and EEx inputs.
 The Monitor tab shows [support levels](../../../docs/action-migration.md).
 Read buttons use fixed arguments and display a preview of up to 8 KiB.
 Trials cover both the sampling interval and network counter collection.
@@ -146,10 +147,25 @@ trial. The daemon retains up to 16 confirmed revisions.
 
 ### Local operator commands
 
-Both commands below run as root from `/usr/local/sbin`. Each uses a separate
-non-distributed VM and its own lock. Neither is reachable over the control
-socket. Use a disposable lab appliance with console access. Changing DHCP
+The commands below run as root from `/usr/local/sbin`. Each uses a separate
+non-distributed VM. Service changes and XML edits take separate locks.
+The ordinary Configd socket exposes none of these commands. Use a disposable lab appliance with console access. Changing DHCP
 or inspection services may affect connectivity.
+
+**Local reads** · `gaosense-filter ACTION [ARG]` loads the original action files
+and admits the following diagnostics only. Results are normalized JSON.
+The tool returns aggregate or filtered data and does not delegate to stock
+configd. The FreeBSD account needs access to PF or BPF kernel data.
+
+| Action | Result and arguments |
+| --- | --- |
+| `filter.diag.info`, `filter.diag.state_size`, `filter.diag.table_size` | PF counters and limits, state occupancy or table counts |
+| `filter.list.tables`, `filter.list.table` | Table names or entries in one named table |
+| `filter.find_table_references` | Membership of one literal IP across at most 64 tables |
+| `filter.list.states`, `filter.diag.top` | State summaries with optional limit 1–200 (default 50), or top 20 by cumulative bytes |
+| `filter.list.rule_ids`, `filter.rule.stats` | Recognized rule labels and counters grouped by ID |
+| `filter.list.pfsync` | Host and state creator IDs |
+| `interface.show.bpf` | BPF counters with process identities omitted |
 
 **Service lifecycle** · `gaosense-service NAME OPERATION` checks the original
 installed definitions independently of the imported snapshot. The rc.d
@@ -192,6 +208,50 @@ The workspace `/var/db/gaosense-candidates` is root-only (0700).
 **Each 0600 export contains the entire original configuration including
 credentials.** Protect exports like gateway backups and retire them
 separately. They survive package removal. Never upload them to CI.
+
+### Gateway trials
+
+**These are live runtime changes. Test only in a disposable lab with independent
+console access.** Reserve the secondary address beforehand. Keep it outside
+DHCP pools, gateway assignments and other devices' addresses. The adapter
+checks the local host only. Do not run competing network configuration tools.
+The kernel does not provide an atomic compare-and-swap across these commands.
+
+Start `service gaosense_gateway onestart` as root and wait for
+`gaosense-gateway status` to return the current revision. The watchdog
+runs in a separate non-distributed BEAM VM under `daemon(8)` with restart
+enabled. Its directory `/var/run/gaosense-gateway` is root-owned (0700).
+Its socket and journal use mode 0600. Keep this service disabled outside
+the lab. Neither Phoenix nor the ordinary Configd listener can issue edits.
+
+| Arguments to `gaosense-gateway` | Effect |
+| --- | --- |
+| `status` or `history` | Current revision, trial and recovery state, or up to 16 confirmed operations |
+| `stage REV alias-add NIC IP/32` | Add an IPv4 secondary in the existing primary subnet of an active broadcast NIC |
+| `stage REV alias-remove NIC IP/32` | Remove only the last eligible secondary, preserving the primary and order of other aliases |
+| `stage REV filter.add.table TABLE IP` or `stage REV filter.delete.table TABLE IP` | Change one IPv4 host in an existing `gaosense_` table containing only plain IPv4 hosts. Requires the matching installed action. |
+| `confirm ID` or `cancel ID` | Commit the running change or verify restoration of the original state |
+
+Only one operation may be pending. The watchdog journals the precondition
+before changing the kernel. Reconnect through the expected management path
+and check reachability before confirming the returned ID. Confirmation is
+an explicit operator decision. Without confirmation the monotonic deadline
+triggers rollback after 60 seconds, even if the client never reconnects.
+A failed or lost reply requires a status check. Avoid automatic retries.
+
+After a process crash the replacement writer waits for in-flight commands
+and attempts immediate rollback. If verification fails, `recovery_required`
+is set, new trials are blocked and recovery retries every five seconds.
+Resolve conflicting changes from the local console. Keep the journal intact.
+`service gaosense_gateway onestop` drains new requests and attempts to
+restore any unconfirmed edit before stopping. Check that it succeeds
+before package removal.
+
+Confirmed changes remain in the running kernel only. A ruleset reload,
+network reconfiguration or reboot can discard them. No configuration XML,
+persistent rules, routes or default gateways are written. This mechanism
+assumes a boot-local `/var/run` cleared at system startup. Verify that
+assumption before testing on an appliance.
 
 ### Boot and shutdown
 
