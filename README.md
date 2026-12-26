@@ -79,7 +79,9 @@ Rerun the import after upgrading to classify existing definitions.
 
 CI checks all 366 definitions and the [migration report](docs/action-migration.md).
 A [separate check](test/release_actions.exs) compares the [26.7 core tag](https://github.com/opnsense/core/tree/821598263289e177b40971600f06f5a91d9faef3/src/opnsense/service/conf/actions.d).
-That version matches 81 of its 352 actions (20 native, 19 partial, 42 local).
+Its inventory includes 352 entries in `actions.d` and seven in the parent
+`actions_service.conf`. Of those 359 definitions, 81 match handlers
+(20 native, 19 partial, 42 local).
 Installed plugins and updates can change the on-device totals. The boot lab
 prints aggregate counts from the installed files.
 The [local operator tools](opnsense/sysutils/gaosense#local-operator-commands)

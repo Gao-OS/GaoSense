@@ -4,14 +4,17 @@ alias GaoSense.Configd.{ActionRegistry, Actions, Import}
 directory =
   List.first(System.argv()) || Path.expand("../opnsense-26.7/src/opnsense/service/conf", __DIR__)
 
+# The release also ships actions_service.conf directly in conf/.
+# The seven legacy service entries remain catalog-only.
 {:ok, definitions} = Import.inventory(directory)
+7 = Enum.count(definitions, fn {name, _} -> String.starts_with?(name, "service.") end)
 rows = Actions.summary(definitions)
-352 = length(rows)
+359 = length(rows)
 true = Enum.all?(rows, &ActionRegistry.valid?/1)
 
 counts = Enum.frequencies_by(rows, &ActionRegistry.support/1)
-%{native: 20, partial: 19, local: 42, catalog: 271} = counts
-IO.inspect(counts, label: "OPNsense 26.7 core release (352 actions)")
+%{native: 20, partial: 19, local: 42, catalog: 278} = counts
+IO.inspect(counts, label: "OPNsense 26.7 core release (359 actions)")
 
 # Missing definitions, different CLI arguments and changes to allowed_groups
 # must not silently gain a handler when the migration registry expands.

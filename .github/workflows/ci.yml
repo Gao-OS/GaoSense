@@ -68,7 +68,10 @@ jobs:
           ref: 821598263289e177b40971600f06f5a91d9faef3
           persist-credentials: false
           path: opnsense-26.7
-          sparse-checkout: src/opnsense/service/conf/actions.d
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /src/opnsense/service/conf/actions_service.conf
+            /src/opnsense/service/conf/actions.d/
       - name: Verify the 26.7 release action inventory
         run: MIX_ENV=test mix run --no-start --no-compile ../test/release_actions.exs
       - run: MIX_ENV=prod mix release
