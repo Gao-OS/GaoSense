@@ -12,6 +12,8 @@ defmodule GaoSense.Configd.ApplianceInspection do
     "netflow.aggregate.status" => {:flowd_pid, ~r/\A(?:python[0-9.]*|flowd_aggregate(?:\.py)?)\z/}
   }
 
+  @pid_names Map.keys(@pids)
+
   def dispatch("kea.list.leases4", [], probe), do: ResolverRead.leases(:inet, probe.(:kea4))
   def dispatch("kea.list.leases6", [], probe), do: ResolverRead.leases(:inet6, probe.(:kea6))
   def dispatch("dns.query", [host], probe), do: ResolverRead.query(host, probe)
@@ -19,7 +21,7 @@ defmodule GaoSense.Configd.ApplianceInspection do
   def dispatch("system.list.nameservers", [], probe),
     do: ResolverRead.nameservers(probe.(:resolvers))
 
-  def dispatch(name, [], probe) when is_map_key(@pids, name) do
+  def dispatch(name, [], probe) when name in @pid_names do
     {key, expected} = @pids[name]
 
     case probe.(key) do
