@@ -170,7 +170,9 @@ defmodule GaoSenseWeb.OverviewPanel do
           <% [] -> %>
             <p>No supported service scripts found.</p>
           <% rows -> %>
-            <p>Service changes require a local operator.</p>
+            <p>
+              Service changes require a local operator. Open Manage for actions allowed on this gateway.
+            </p>
             <ul>
               <li :for={row <- rows}><code>{row.name}</code><span>{row.verbs}</span></li>
             </ul>

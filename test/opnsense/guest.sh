@@ -205,6 +205,9 @@ first)
     test -s /var/db/gaosense-configd/compatibility.json
     step "Checking native gateway lookup on appliance XML"
     gaosense-filter interface.gateways.list > /dev/null
+    step "Checking installed package and filesystem inventory"
+    gaosense-filter zfs.snapshot.supported | grep -Eq '"supported":(true|false)'
+    gaosense-filter firmware.local | grep -F '"name":"os-gaosense"' > /dev/null
     openssl rand -hex 32 > "$secret"
     openssl rand -hex 32 > "$operator"
     chmod 0600 "$secret" "$operator"
@@ -275,6 +278,13 @@ second)
     wait_for same_policy
     step "Verified identical managed rule after reboot"
     console
+    step "Checking persistent profile and change history across reboot"
+    private=/usr/local/etc/gaosense-services/unbound/current.conf
+    test "$(stat -f '%u/%g/%Lp/%l' "$private")" = 0/0/600/1
+    grep -qF 'edge.example.test. 300 IN A 192.168.1.10' "$private"
+    test "$(stat -f '%u/%Lp' /usr/local/etc/gaosense-audit)" = 0/700
+    gaosense-gateway audit | grep -qF '"action":"profile.publish"'
+    gaosense-gateway audit | grep -qF '"action":"firewall.confirm"'
     step "Verifying disabled edit listener after reboot"
     client _gaosense disabled
     step "Restoring the previous empty policy after reboot"

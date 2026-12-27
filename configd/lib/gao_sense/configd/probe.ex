@@ -5,6 +5,13 @@ defmodule GaoSense.Configd.Probe do
   """
 
   @commands %{
+    zones: ~w(/usr/bin/find /usr/share/zoneinfo -type f),
+    openssl: ~w(/usr/local/bin/openssl version),
+    openssl_base: ~w(/usr/bin/openssl version),
+    ciphers: ~w(/usr/local/bin/openssl ciphers -V),
+    ciphers_base: ~w(/usr/bin/openssl ciphers -V),
+    curves: ~w(/usr/local/bin/openssl ecparam -list_curves),
+    curves_base: ~w(/usr/bin/openssl ecparam -list_curves),
     help4: ~w(/usr/local/sbin/dnsmasq --help dhcp),
     help6: ~w(/usr/local/sbin/dnsmasq --help dhcp6),
     system_stats:

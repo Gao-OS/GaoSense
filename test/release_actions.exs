@@ -13,16 +13,17 @@ rows = Actions.summary(definitions)
 true = Enum.all?(rows, &ActionRegistry.valid?/1)
 
 counts = Enum.frequencies_by(rows, &ActionRegistry.support/1)
-%{native: 20, partial: 19, local: 42, catalog: 278} = counts
+%{native: 27, partial: 26, local: 61, catalog: 245} = counts
 IO.inspect(counts, label: "OPNsense 26.7 core release (359 actions)")
 
 # Missing definitions, different CLI arguments and changes to allowed_groups
 # must not silently gain a handler when the migration registry expands.
 unavailable = ~w(
-  filter.add.table filter.delete.table filter.list.automatic_destination_nat
+  dnsmasq.stop filter.add.table filter.delete.table filter.list.automatic_destination_nat
   filter.list.automatic_source_nat filter.list.non_mvc_rules hostwatch.stop ids.stop
   interface.list.media-opts interface.list.wlan-adapters interface.route.del
   interface.wlan.regdomain kea.stop monit.stop netflow.collect.stop netflow.stop
+  system.diag.activity unbound.stop
 )
 supported = for row <- rows, ActionRegistry.support(row) != :catalog, do: row.name
 ^unavailable = ActionRegistry.names() -- supported

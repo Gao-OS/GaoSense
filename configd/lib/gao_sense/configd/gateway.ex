@@ -9,6 +9,9 @@ defmodule GaoSense.Configd.Gateway do
 
   alias GaoSense.Configd.{
     Actions,
+    ChangeAudit,
+    ProfileStore,
+    Services,
     GatewayAdapter,
     GatewayJournal,
     Import,
@@ -31,10 +34,13 @@ defmodule GaoSense.Configd.Gateway do
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
 
-  def request(pid, [verb, ticket]) when verb in ["confirm", "cancel"] and is_binary(ticket),
-    do: GenServer.call(pid, {{verb, :crypto.hash(:sha256, ticket)}, now()}, 30_000)
+  def request(pid, args, origin \\ :local)
 
-  def request(pid, args), do: GenServer.call(pid, {args, now()}, 30_000)
+  def request(pid, [verb, ticket], origin)
+      when verb in ["confirm", "cancel"] and is_binary(ticket),
+      do: GenServer.call(pid, {{verb, :crypto.hash(:sha256, ticket)}, now(), origin}, 30_000)
+
+  def request(pid, args, origin), do: GenServer.call(pid, {args, now(), origin}, 30_000)
   defp now, do: System.monotonic_time(:millisecond)
 
   @impl true
@@ -45,6 +51,10 @@ defmodule GaoSense.Configd.Gateway do
     with {:ok, record} <- GatewayJournal.load(path) do
       state = %{
         path: path,
+        origin: :system,
+        audit: opts[:audit],
+        profiles: opts[:profiles],
+        service: Keyword.get(opts, :service, &Services.manage/5),
         record: record,
         adapter: Keyword.get(opts, :adapter, GatewayAdapter),
         network: Keyword.get(opts, :network, NetworkAdapter),
@@ -79,13 +89,13 @@ defmodule GaoSense.Configd.Gateway do
   end
 
   @impl true
-  def handle_call({args, sent}, _, state) do
+  def handle_call({args, sent, origin}, _, state) when origin in [:local, :web] do
     state = if expired?(state), do: revert(state, :expired), else: state
 
     if now() - sent > 5_000 do
       {:reply, {:error, :timeout}, state}
     else
-      dispatch(args, state)
+      dispatch(args, %{state | origin: origin})
     end
   end
 
@@ -150,6 +160,22 @@ defmodule GaoSense.Configd.Gateway do
     {:reply, {:ok, info}, s}
   end
 
+  defp dispatch(["audit"], s), do: {:reply, ChangeAudit.list(s.audit), s}
+
+  # Keep long rc.d and validator calls away from an active rollback timer.
+  defp dispatch([verb | _] = args, s) when verb in ~w(service profile_plan profile_publish) do
+    result =
+      cond do
+        s.draining -> {:error, :draining}
+        not s.policy_ready -> {:error, :recovery_required}
+        s.record.pending != nil -> {:error, :busy}
+        is_nil(s.audit) -> {:error, :unavailable}
+        true -> service_request(args, s)
+      end
+
+    {:reply, result, s}
+  end
+
   defp dispatch(["history"], s) do
     history =
       Enum.with_index(s.record.history, fn op, idx ->
@@ -192,11 +218,51 @@ defmodule GaoSense.Configd.Gateway do
         reply_after_revert(s, :cancelled, {:ok, :cancelled})
 
       true ->
-        confirm(s)
+        case note(s, "confirm", :started) do
+          :ok ->
+            {:reply, response, next} = confirm(s)
+
+            outcome =
+              case response do
+                {:ok, _} -> :ok
+                {:error, :recovery_required} -> :unknown
+                _ -> :failed
+              end
+
+            # A failed audit sync must never undo an already published edit.
+            result =
+              if note(s, "confirm", outcome) == :ok, do: response, else: {:error, :unconfirmed}
+
+            {:reply, result, next}
+
+          error ->
+            {:reply, error, s}
+        end
     end
   end
 
   defp dispatch(_, s), do: {:reply, {:error, :invalid_request}, s}
+
+  defp service_request(["service", name, verb], s) do
+    s.service.(name, verb, s.directory, s.audit, s.origin)
+  end
+
+  defp service_request([verb | _] = args, s)
+       when verb in ~w(profile_plan profile_publish) and not is_nil(s.profiles),
+       do: ProfileStore.request(s.profiles, args, s.audit, s.origin)
+
+  defp service_request(_, _), do: {:error, :invalid_request}
+
+  defp note(s, action, outcome) do
+    {kind, target} =
+      case s.record.pending do
+        %{"network" => op} -> {"network", op["action"]}
+        %{"action" => "firewall"} -> {"firewall", "gaosense"}
+        %{"action" => op} -> {"runtime", op}
+      end
+
+    ChangeAudit.record(s.audit, s.origin, kind <> "." <> action, target, outcome)
+  end
 
   defp begin_trial(s, rev, prepare) do
     cond do
@@ -219,8 +285,10 @@ defmodule GaoSense.Configd.Gateway do
         with {:ok, op} <- prepare.(),
              :ok <- GatewayJournal.validate(op),
              next = %{s.record | pending: op},
+             ready = %{s | record: next},
+             :ok <- note(ready, "trial", :started),
              :ok <- GatewayJournal.write(s.path, s.record, next) do
-          stage(%{s | record: next})
+          stage(ready)
         else
           {:error, _} = error -> {:reply, error, s}
         end
@@ -300,6 +368,8 @@ defmodule GaoSense.Configd.Gateway do
 
     with :ok <- adapter.apply(op),
          :after <- adapter.state(op),
+         true <- not expired?(s),
+         :ok <- note(s, "trial", :ok),
          true <- not expired?(s) do
       ticket = Base.encode16(:crypto.strong_rand_bytes(24), case: :lower)
       result = %{id: ticket, revision: s.record.revision, remaining_ms: max(deadline - now(), 0)}
@@ -403,6 +473,16 @@ defmodule GaoSense.Configd.Gateway do
   defp revert(s, reason) do
     s = reset(s, s.record)
 
+    next = resolve_pending(s, reason)
+
+    if is_nil(next.record.pending) and next.record.revision > s.record.revision do
+      note(%{s | origin: :system}, "recovered", :ok)
+    end
+
+    next
+  end
+
+  defp resolve_pending(s, reason) do
     case s.record.pending do
       %{"publishing" => true, "action" => "firewall"} = intent ->
         case s.checkpoint &&
@@ -444,10 +524,14 @@ defmodule GaoSense.Configd.Gateway do
 
     with :ok <- restore_device(s, adapter, op),
          :ok <- GatewayJournal.write(s.path, s.record, record) do
+      origin = if reason == :cancelled, do: s.origin, else: :system
+      note(%{s | origin: origin}, "rollback." <> Atom.to_string(reason), :ok)
       Logger.info("Gateway trial reverted (#{reason})")
       %{s | record: record}
     else
-      _ -> retry(s, reason)
+      _ ->
+        if reason != :retry, do: note(%{s | origin: :system}, "rollback", :unknown)
+        retry(s, reason)
     end
   end
 

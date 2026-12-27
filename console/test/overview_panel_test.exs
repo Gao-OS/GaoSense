@@ -11,7 +11,7 @@ defmodule GaoSenseWeb.OverviewPanelTest do
     "free_bytes" => 512 * 1_048_576,
     "uptime_seconds" => 93_780
   }
-  @services [%{"name" => "dnsmasq", "operations" => ["status"]}]
+  @services [%{"name" => "dnsmasq", "operations" => ~w(status start stop restart)}]
 
   setup do
     old = Application.get_all_env(:gao_sense_web)

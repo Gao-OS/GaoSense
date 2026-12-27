@@ -4,7 +4,7 @@ defmodule GaoSense.Configd.MixProject do
   def project do
     [
       app: :gao_sense_configd,
-      version: "0.8.0",
+      version: "0.9.0",
       elixir: "~> 1.18",
       start_permanent: Mix.env() == :prod,
       deps: [{:gao_sense, path: ".."}]

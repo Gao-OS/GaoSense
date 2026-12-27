@@ -4,6 +4,7 @@ defmodule GaoSenseWeb.NetworkPanel do
 
   import DuskmoonPhoenix.Component.Action.Button, only: [dm_btn: 1]
   import DuskmoonPhoenix.Component.DataDisplay.Badge, only: [dm_badge: 1]
+  import GaoSenseWeb.OperatorApproval, only: [approval: 1]
   alias GaoSenseWeb.NetworkPlan, as: Plan
   alias GaoSenseWeb.{EditTrial, Source}
 
@@ -710,41 +711,6 @@ defmodule GaoSenseWeb.NetworkPanel do
         <span class="plan-clipboard" aria-live="polite"></span>
       </div>
     </div>
-    """
-  end
-
-  defp approval(assigns) do
-    ~H"""
-    <form
-      method="post"
-      id={"approval-#{@gate.nonce}"}
-      class="edit-approval"
-      phx-submit="approve"
-      phx-target={@target}
-      autocomplete="off"
-    >
-      <input type="hidden" name="nonce" value={@gate.nonce} />
-      <label>
-        Change password
-        <input
-          type="password"
-          name="_operator_password"
-          minlength="24"
-          maxlength="128"
-          autocomplete="off"
-          required
-        />
-      </label>
-      <div class="plan-buttons">
-        <button
-          :for={{verb, label} <- @actions}
-          type="submit"
-          name="decision"
-          value={verb}
-          class="btn"
-        >{label}</button>
-      </div>
-    </form>
     """
   end
 

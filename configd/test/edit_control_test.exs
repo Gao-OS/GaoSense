@@ -52,6 +52,10 @@ defmodule GaoSense.Configd.EditControlTest do
   test "allow only reviewed verbs with explicit authentication" do
     for args <- [
           ["status"],
+          ["audit"],
+          ["profile_plan", "kea", "{}"],
+          ["profile_publish", "dnsmasq", String.duplicate("0", 64), "{}"],
+          ["service", "monit", "restart"],
           ~w(persist 0 vlan-add igb0 11),
           ["restore", "0"],
           ["confirm", @ticket],
@@ -66,6 +70,12 @@ defmodule GaoSense.Configd.EditControlTest do
     for args <- [
           ["drain"],
           ["history"],
+          ["service", "syslog", "restart"],
+          ["service", "unbound", "restart"],
+          ["service", "kea", "status"],
+          ["service", "kea", "restart", "--force"],
+          ["profile_plan", "kea", String.duplicate("x", 4097)],
+          ["profile_publish", "../kea", String.duplicate("0", 64), "{}"],
           ["firewall", "0", String.duplicate("a", 64)],
           ["status", nil],
           ["confirm", "bad"],

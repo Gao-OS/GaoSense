@@ -11,7 +11,7 @@ alias GaoSense.Configd.{ActionRegistry, Client}
 137 = Enum.count(actions, & &1.parameterized)
 
 counts = Enum.frequencies_by(actions, &ActionRegistry.support/1)
-%{native: 23, partial: 19, local: 54, catalog: 270} = counts
+%{native: 30, partial: 26, local: 76, catalog: 234} = counts
 IO.inspect(counts, label: "Pinned 366-action baseline")
 
 for a <- actions do
@@ -71,6 +71,18 @@ checks =
     {"interface.capture.macinfo", ["00:11:22:33:44:55"], &(&1["org"] == "Example, Inc.")},
     {"dnsmasq.list.dhcp_options", [], &(&1["Common"]["3"] == "router [3]")},
     {"dnsmasq.list.dhcp_options6", [], &(&1["Assigned"]["23"] == "dns [23]")},
+    {"kea.list.dhcp_options", [], &(&1["Assigned"]["3"] == "router [3]")},
+    {"kea.list.dhcp_options6", [], &(&1["Assigned"]["23"] == "dns [23]")},
+    {"hostwatch.dump", [], &is_list/1},
+    {"hostwatch.dump_full", [], &is_list/1},
+    {"system.openssl.version", [], &String.starts_with?(&1, "OpenSSL ")},
+    {"system.ssl.ciphers", [], &(map_size(&1) > 0)},
+    {"system.ssl.ciphers-keyval", ["TLSv1.3"], &(map_size(&1) > 0)},
+    {"system.tls.groups", [], &(map_size(&1) > 0)},
+    {"system.list.shells", [], &(&1["/bin/sh"] == "/bin/sh")},
+    {"system.list.locales", [], &(&1["zh_CN"] == "Chinese (Simplified)")},
+    {"system.list.timezones", [], &(&1["Asia/Shanghai"] == "Asia/Shanghai")},
+    {"system.sysctl.gather", [], &(&1["kern.ostype"]["value"] == "FreeBSD")},
     {"configd.actions", ["json"], &(length(&1) == 366)},
     {"configd.lookup", ["interface show interfaces"], &(&1 == "OK")},
     {"template.list", [], &(length(&1) == 3)},
@@ -78,7 +90,7 @@ checks =
      &(&1["content"] == "dnsmasq_enable=\"YES\"\ndnsmasq_skip=\"YES\"\n")}
   ] ++
     for name <-
-          ~w(monit.status ids.status netflow.status netflow.collect.status syslog.status dnsmasq.status) do
+          ~w(monit.status ids.status netflow.status netflow.collect.status syslog.status dnsmasq.status hostwatch.status kea.status) do
       {name, [], &(&1["status"] == "running")}
     end
 

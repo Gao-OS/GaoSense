@@ -1,0 +1,3 @@
+dhcp-range=tag:<%= pool.device %>,set:gaosense,<%= pool.first %>,<%= pool.last %>,<%= pool.mask %>,<%= pool.lease %>
+dhcp-option=tag:gaosense,option:router,<%= pool.router %>
+dhcp-option=tag:gaosense,option:dns-server,<%= pool.dns %>

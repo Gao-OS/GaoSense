@@ -117,7 +117,8 @@ defmodule GaoSense.Configd.Inspection do
     end
   end
 
-  def dispatch(_, _, _), do: throw(:invalid_parameters)
+  def dispatch(name, args, probe),
+    do: GaoSense.Configd.ApplianceInspection.dispatch(name, args, probe)
 
   defp endpoint(row, role) do
     %{
@@ -195,6 +196,41 @@ defmodule GaoSense.Configd.Inspection do
     true = Regex.match?(~r/\A[^\s\x00-\x1F\x7f]{1,255}\z/, value)
     value
   end
+
+  @commands %{
+    processes: ~w(/bin/ps -ax -o pid=,ucomm=),
+    activity: ~w(/bin/ps -ax -o pid=,pcpu=,rss=,ucomm=),
+    formats: ~w(/sbin/sysctl -aF),
+    syslog: ~w(/usr/local/sbin/syslog-ng-ctl stats),
+    rootfs: ~w(/bin/df -T /),
+    boot_environments: ~w(/sbin/bectl list -H),
+    transfers: ~w(/usr/bin/wg show all transfer),
+    handshakes: ~w(/usr/bin/wg show all latest-handshakes),
+    ntpd: ~w(/usr/local/sbin/ntpq -pn),
+    packages: ["/usr/local/sbin/pkg", "query", "%n %v %o %k %a"]
+  }
+  @pids %{
+    charon_pid: "/var/run/charon.pid",
+    radvd_pid: "/var/run/radvd.pid",
+    flowd_pid: "/var/run/flowd_aggregate.pid"
+  }
+
+  def read(id) when is_map_key(@commands, id), do: command(Map.fetch!(@commands, id))
+
+  def read(id) when is_map_key(@pids, id) do
+    path = Map.fetch!(@pids, id)
+
+    case File.lstat(path) do
+      {:error, :enoent} -> nil
+      {:ok, %{size: size}} when size in 1..32 -> regular(path, false)
+      _ -> throw(:unavailable)
+    end
+  end
+
+  def read(:resolvers), do: regular("/etc/resolv.conf", false)
+  def read(:kea4), do: GaoSense.Configd.ResolverRead.request(:inet)
+  def read(:kea6), do: GaoSense.Configd.ResolverRead.request(:inet6)
+  def read({:dns, host, type}), do: GaoSense.Configd.ResolverRead.resolve(host, type)
 
   def read(:xml) do
     case NetworkConfig.read_only() do

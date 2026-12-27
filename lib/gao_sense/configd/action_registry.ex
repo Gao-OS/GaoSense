@@ -39,17 +39,37 @@ defmodule GaoSense.Configd.ActionRegistry do
     "ids" => {"suricata", ~w(status start stop restart)},
     "netflow" => {"netflow", ~w(status start stop restart)},
     "netflow.collect" => {"flowd", ~w(status start stop restart)},
-    "hostwatch" => {"hostwatch", ~w(start stop restart)},
-    "kea" => {"kea", ~w(start stop restart)},
+    "hostwatch" => {"hostwatch", ~w(status start stop restart)},
+    "kea" => {"kea", ~w(status start stop restart)},
     "syslog" => {"syslog-ng", ~w(status)},
-    "dnsmasq" => {"dnsmasq", ~w(status)}
+    "dnsmasq" => {"dnsmasq", ~w(status start stop restart)},
+    "unbound" => {"unbound", ~w(start stop restart)}
   }
 
+  # Some upstream definitions delegate to pluginctl. These command strings
+  # identify the definition only. The operator uses its own fixed adapters.
+  @service_commands %{
+    "unbound.start" => "/usr/local/sbin/pluginctl -c unbound_start",
+    "unbound.stop" => "/usr/local/sbin/pluginctl -c unbound_stop",
+    "unbound.restart" => "/usr/local/sbin/pluginctl -c unbound_start",
+    "dnsmasq.start" => "/usr/local/sbin/pluginctl -s dnsmasq start",
+    "dnsmasq.restart" => "/usr/local/sbin/pluginctl -s dnsmasq restart",
+    "hostwatch.status" => "/usr/local/sbin/pluginctl -s hostwatch status",
+    "kea.status" => "/usr/local/sbin/pluginctl -s kea-dhcp status"
+  }
   @service_actions (for {topic, {rc, verbs}} <- @services, verb <- verbs do
                       mode = if verb == "status", do: :native, else: :local
 
-                      {topic <> "." <> verb, mode, :service,
-                       "/usr/local/etc/rc.d/" <> rc <> " " <> verb, ""}
+                      name = topic <> "." <> verb
+
+                      command =
+                        Map.get(
+                          @service_commands,
+                          name,
+                          "/usr/local/etc/rc.d/" <> rc <> " " <> verb
+                        )
+
+                      {name, mode, :service, command, ""}
                     end)
 
   @standard Map.new(@reads ++ @service_actions, fn {name, mode, handler, command, parameters} ->
@@ -63,7 +83,7 @@ defmodule GaoSense.Configd.ActionRegistry do
 
               extra =
                 cond do
-                  handler == :service and mode == :native ->
+                  handler == :service and mode == :native and name != "kea.status" ->
                     %{"errors" => "no"}
 
                   handler == :service and String.ends_with?(name, ".stop") ->
@@ -146,7 +166,8 @@ defmodule GaoSense.Configd.ActionRegistry do
 
   @additional GaoSense.Configd.InterfaceRegistry.definitions() ++
                 GaoSense.Configd.FilterRegistry.definitions() ++
-                GaoSense.Configd.InspectionRegistry.definitions() ++ @changes ++ @network
+                GaoSense.Configd.InspectionRegistry.definitions() ++
+                GaoSense.Configd.ApplianceRegistry.definitions() ++ @changes ++ @network
   @definitions Enum.reduce(@additional, @standard, fn {name, mode, handler, options}, acc ->
                  [topic, _] = String.split(name, ".", parts: 2)
                  if Map.has_key?(acc, name), do: raise("Duplicate action #{name}")
@@ -163,9 +184,13 @@ defmodule GaoSense.Configd.ActionRegistry do
   def names, do: Map.keys(@definitions) |> Enum.sort()
   def lookup(name), do: Map.get(@definitions, name)
 
-  # Only these five read handlers have a second reviewed definition in
+  # Only these read handlers have a second reviewed definition in
   # stock 26.7. Compare all other fields exactly, including allowed_groups.
   @release_reads %{
+    "kea.list.dhcp_options" => {"cache_ttl", "86400"},
+    "kea.list.dhcp_options6" => {"cache_ttl", "86400"},
+    "system.sensors" => {"cache_ttl", "86400"},
+    "system.sysctl.gather" => {"ttl", nil},
     "dnsmasq.list.dhcp_options" => {"cache_ttl", "86400"},
     "dnsmasq.list.dhcp_options6" => {"cache_ttl", "86400"},
     "interface.list.assign-opts" => {"cache_ttl", "30"},
@@ -181,9 +206,16 @@ defmodule GaoSense.Configd.ActionRegistry do
         mode
 
       %{source: ^source, options: expected, mode: mode}
-      when is_map_key(@release_reads, name) and mode in [:native, :partial] ->
+      when is_map_key(@release_reads, name) and
+             (mode in [:native, :partial] or name == "system.sensors") ->
         {key, value} = Map.fetch!(@release_reads, name)
-        if options == Map.replace!(expected, key, value), do: mode, else: :catalog
+
+        variant =
+          if is_nil(value),
+            do: Map.delete(expected, key),
+            else: Map.replace!(expected, key, value)
+
+        if options == variant, do: mode, else: :catalog
 
       _ ->
         :catalog

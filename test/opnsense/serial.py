@@ -43,7 +43,7 @@ def guest(vm, phase):
     print(f"OPNsense {phase} boot reached the local console", flush=True)
     vm.send("/bin/sh -c 'mkdir -p /tmp/gslab && "
             "mount -t cd9660 -o ro /dev/cd0 /tmp/gslab && "
-            f"/bin/sh /tmp/gslab/guest.sh {phase} || echo GS-ERROR'\r")
+            f"/bin/sh /tmp/gslab/guest.sh {phase} || {{ echo; echo GS-ERROR; }}'\r")
     until = time.monotonic() + 240
     while True:
         result = vm.expect([r"\nGS-STEP ([a-zA-Z0-9._ /-]{1,120})\r*\n",

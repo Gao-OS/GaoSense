@@ -1,0 +1,16 @@
+{
+  "Dhcp4": {
+    "interfaces-config": {"interfaces": [<%= JSON.encode!(pool.device) %>]},
+    "lease-database": {"type": "memfile", "persist": true},
+    "valid-lifetime": <%= pool.lease %>,
+    "subnet4": [{
+      "id": 1,
+      "subnet": "<%= pool.network %>",
+      "pools": [{"pool": "<%= pool.first %> - <%= pool.last %>"}],
+      "option-data": [
+        {"name": "routers", "data": "<%= pool.router %>"},
+        {"name": "domain-name-servers", "data": "<%= pool.dns %>"}
+      ]
+    }]
+  }
+}

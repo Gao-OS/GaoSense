@@ -1,12 +1,13 @@
 defmodule GaoSense.Configd.Lookup do
   @moduledoc """
-  Unprivileged local reference data. Only fixed OS files and two dnsmasq
-  help modes are read. MAC queries join passive ARP/NDP observations to
+  Unprivileged local reference data from fixed OS files and read-only probes.
+  MAC queries join passive ARP/NDP observations to
   the installed IEEE database, without using a capture or writable cache.
   """
   alias GaoSense.Configd.{Interfaces, Probe}
   @contrib "/usr/local/opnsense/contrib/"
   @files %{
+    shells: {"/etc/shells", 65_536},
     dhcp4: {@contrib <> "iana/dhcpv4-options.csv", 262_144},
     dhcp6: {@contrib <> "iana/dhcpv6-parameters-2.csv", 262_144},
     geoip: {"/usr/local/share/GeoIP/alias.stats", 65_536},
@@ -52,6 +53,9 @@ defmodule GaoSense.Configd.Lookup do
       {:ok, %{address_count: addresses, file_count: files}}
     end
   end
+
+  defp dispatch("kea.list.dhcp_options", [], read), do: iana(:dhcp4, 255, read)
+  defp dispatch("kea.list.dhcp_options6", [], read), do: iana(:dhcp6, 65535, read)
 
   defp dispatch("dnsmasq.list.dhcp_options", [], read), do: options(:dhcp4, :help4, 255, read)
   defp dispatch("dnsmasq.list.dhcp_options6", [], read), do: options(:dhcp6, :help6, 65535, read)
@@ -106,7 +110,32 @@ defmodule GaoSense.Configd.Lookup do
     end
   end
 
-  defp dispatch(_, _, _), do: {:error, :invalid_parameters}
+  # Match hostwatch's passive fallback. Restrict this to current neighbors,
+  # never the discovery database, historic leases or active name resolution.
+  defp dispatch(name, [], read) when name in ~w(hostwatch.dump hostwatch.dump_full) do
+    with {:ok, arp} <- Interfaces.invoke("interface.list.arp", [], nil, nil, read),
+         {:ok, ndp} <- Interfaces.invoke("interface.list.ndp", [], nil, nil, read) do
+      records =
+        for row <- arp ++ ndp, Regex.match?(@mac, row.mac) do
+          %{ip_address: row.ip, ether: String.downcase(row.mac), ifname: row.intf}
+        end
+
+      if name == "hostwatch.dump_full" do
+        with {:ok, data} <- read.(:oui) do
+          wanted = MapSet.new(records, &prefix(&1.ether))
+
+          names =
+            for {id, org} <- vendors(data), MapSet.member?(wanted, id), into: %{}, do: {id, org}
+
+          {:ok, Enum.map(records, &Map.put(&1, :vendor, names[prefix(&1.ether)]))}
+        end
+      else
+        {:ok, records}
+      end
+    end
+  end
+
+  defp dispatch(name, args, read), do: GaoSense.Configd.SystemCatalog.invoke(name, args, read)
 
   defp prefix(mac), do: mac |> String.replace(":", "") |> binary_part(0, 6) |> String.upcase()
 
@@ -135,20 +164,7 @@ defmodule GaoSense.Configd.Lookup do
 
       true = map_size(common) > 0
 
-      {assigned, unassigned, _} =
-        Enum.reduce(csv(data), {%{}, %{}, 0}, fn
-          [range, name | _], acc ->
-            case Regex.run(~r/\A([0-9]{1,5})(?:-([0-9]{1,5}))?\z/, range) do
-              [_, n] -> add_codes(n, n, name, max, acc)
-              [_, lo, hi] -> add_codes(lo, hi, name, max, acc)
-              _ -> acc
-            end
-
-          _, acc ->
-            acc
-        end)
-
-      true = map_size(assigned) > 0
+      %{"Assigned" => assigned, "Unassigned" => unassigned} = assigned(data, max)
       keys = Map.keys(common)
 
       {:ok,
@@ -158,6 +174,28 @@ defmodule GaoSense.Configd.Lookup do
          "Unassigned" => Map.drop(unassigned, keys)
        }}
     end
+  end
+
+  defp iana(file, max, read) do
+    with {:ok, data} <- read.(file), do: {:ok, assigned(data, max)}
+  end
+
+  defp assigned(data, max) do
+    {assigned, unassigned, _} =
+      Enum.reduce(csv(data), {%{}, %{}, 0}, fn
+        [range, name | _], acc ->
+          case Regex.run(~r/\A([0-9]{1,5})(?:-([0-9]{1,5}))?\z/, range) do
+            [_, n] -> add_codes(n, n, name, max, acc)
+            [_, lo, hi] -> add_codes(lo, hi, name, max, acc)
+            _ -> acc
+          end
+
+        _, acc ->
+          acc
+      end)
+
+    true = map_size(assigned) > 0
+    %{"Assigned" => assigned, "Unassigned" => unassigned}
   end
 
   defp add_codes(lo, hi, name, max, {a, u, cost} = acc) do

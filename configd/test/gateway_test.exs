@@ -69,6 +69,42 @@ defmodule GaoSense.Configd.GatewayTest do
   defp guard(ctx, opts \\ []), do: start_supervised!({Gateway, Keyword.merge(ctx.opts, opts)})
   defp request(pid, args), do: Gateway.request(pid, args)
 
+  @tag capture_log: true
+  test "service writes wait for trials, audited changes survive loss of the boot journal", ctx do
+    audit = %{dir: Path.join(ctx.tmp_dir, "audit"), uid: File.stat!(ctx.tmp_dir).uid}
+    service = fn name, verb, _, ^audit, :web -> {:ok, {name, verb}} end
+    pid = guard(ctx, audit: audit, service: service)
+    assert {:ok, {"kea", "restart"}} = Gateway.request(pid, ~w(service kea restart), :web)
+    {:ok, %{id: ticket}} = Gateway.request(pid, @stage, :web)
+    assert {:error, :busy} = Gateway.request(pid, ~w(service kea restart), :web)
+    assert {:error, :busy} = Gateway.request(pid, ["profile_plan", "kea", "{}"], :web)
+    assert {:ok, %{revision: 1}} = Gateway.request(pid, ["confirm", ticket], :web)
+    stop_supervised!(Gateway)
+    File.rm!(ctx.path)
+    next = guard(ctx, audit: audit)
+
+    assert {:ok,
+            [%{"origin" => "web", "action" => "runtime.confirm", "outcome" => "ok"} | _] = history} =
+             request(next, ["audit"])
+
+    refute JSON.encode!(history) =~ ticket
+    refute JSON.encode!(history) =~ "192.168."
+    File.chmod!(audit.dir, 0o755)
+    assert {:error, :storage} = request(next, @stage)
+    assert {:ok, %{pending: nil}} = request(next, ["status"])
+  end
+
+  @tag capture_log: true
+  test "loss of the audit directory must never block cancellation or rollback", ctx do
+    audit = %{dir: Path.join(ctx.tmp_dir, "audit"), uid: File.stat!(ctx.tmp_dir).uid}
+    pid = guard(ctx, audit: audit)
+    {:ok, %{id: ticket}} = request(pid, @stage)
+    File.chmod!(audit.dir, 0o755)
+    assert {:error, :storage} = request(pid, ["confirm", ticket])
+    assert {:ok, :cancelled} = request(pid, ["cancel", ticket])
+    assert_received :rolled_back
+  end
+
   test "confirmation records one operation and preserves it across restart without replay", ctx do
     pid = guard(ctx)
     assert {:ok, %{id: ticket}} = request(pid, @stage)

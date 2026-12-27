@@ -33,6 +33,9 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    the edit socket. Under the console account verify login password
    rejection, then use the separate operator credential to preview the
    same digest, stage the rule and cancel. Require an empty anchor.
+   Also validate an Unbound A record, a Dnsmasq pool and a Kea subnet
+   with the installed parsers. Publish one private profile, reject its
+   stale digest and check the audit origins and ordering.
 6. Trial and confirm the same rule with the local CLI. Check the private
    checkpoint and capture the active rule from PF. Trial a second port,
    empty the guest's managed anchor and cancel. Verify restoration of
@@ -43,7 +46,8 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    the confirmed address in both XML and the kernel, and automatic startup
    of all three services. Check the kernel rule against the previous boot
    before issuing any operator request. Require the edit listener to be
-   offline. Trial and confirm restoration of the previous empty snapshot.
+   offline. Verify that the private profile and service and firewall
+   change records survived. Trial and confirm restoration of the previous empty snapshot.
 8. Stop the watchdog, remove the opt-in marker and reload with the stock
    tool. Verify the hooks are gone. Uninstall the package and recheck the
    LAN configuration, stock configd, PF and the GUI.

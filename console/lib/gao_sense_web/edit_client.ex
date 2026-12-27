@@ -3,7 +3,7 @@ defmodule GaoSenseWeb.EditClient do
   One request per explicit approval on the private watchdog socket.
   Never retry a write on a lost reply. Do not forward raw responses to the page.
   """
-  alias GaoSenseWeb.Source
+  alias GaoSenseWeb.{ServicePlan, Source}
   @socket "/var/run/gaosense-control/edit.sock"
   @opts [:binary, active: false, packet: 4, packet_size: 150_000, send_timeout: 1_000]
 
@@ -40,6 +40,9 @@ defmodule GaoSenseWeb.EditClient do
          :ok <- :gen_tcp.send(socket, data),
          {:ok, raw} <- :gen_tcp.recv(socket, 0, 35_000) do
       case JSON.decode!(raw) do
+        [1, "ok", result] when verb in ~w(profile_plan profile_publish service audit) ->
+          ServicePlan.decode(args, result)
+
         [1, "ok", result] ->
           decode(verb, result)
 
@@ -54,6 +57,16 @@ defmodule GaoSenseWeb.EditClient do
 
         [1, "error", reason] when reason in ["busy", "draining", "recovery_required"] ->
           {:error, :busy}
+
+        [1, "error", reason]
+        when reason in ~w(invalid_parameters invalid_config validation_failed) ->
+          {:error, :validation}
+
+        [1, "error", "validator_unavailable"] ->
+          {:error, :validator}
+
+        [1, "error", "storage"] ->
+          {:error, :storage}
 
         [1, "error", "missing_anchor"] ->
           {:error, :anchor}

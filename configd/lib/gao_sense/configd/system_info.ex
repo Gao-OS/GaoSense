@@ -57,6 +57,17 @@ defmodule GaoSense.Configd.SystemInfo do
     _ -> {:error, :invalid_response}
   end
 
+  # Only return the existing allowlist. A whole-kernel dump can contain
+  # environment strings, process arguments or device identifiers.
+  def read("system.sysctl.gather", [], probe, _) do
+    with {:ok, fields} when map_size(fields) > 0 <- stats(probe) do
+      {:ok, Map.new(fields, fn {key, value} -> {key, %{name: key, value: value}} end)}
+    else
+      {:ok, _} -> {:error, :invalid_response}
+      error -> error
+    end
+  end
+
   def read("system.sysctl.values", [csv], probe, _)
       when is_binary(csv) and byte_size(csv) in 1..256 do
     keys = String.split(csv, ",")

@@ -1,0 +1,35 @@
+# Runs as the web UID with a one-use credential piped from the fixture.
+password = IO.read(:stdio, :line) |> String.trim()
+true = byte_size(password) == 64
+{:error, :eacces} = File.read("/usr/local/etc/gaosense.operator")
+{:error, :eacces} = File.ls("/usr/local/etc/gaosense-audit")
+
+request = fn args ->
+  {:ok, socket} =
+    :gen_tcp.connect(
+      {:local, "/var/run/gaosense-control/edit.sock"},
+      0,
+      [:binary, active: false, packet: 4, packet_size: 16384],
+      1_000
+    )
+
+  :ok = :gen_tcp.send(socket, JSON.encode!([1, password, args]))
+  {:ok, raw} = :gen_tcp.recv(socket, 0, 32_000)
+  :gen_tcp.close(socket)
+  JSON.decode!(raw)
+end
+
+[1, "error", "invalid_request"] = request.(~w(service syslog stop))
+
+for {operation, status} <- [{"start", "running"}, {"restart", "running"}, {"stop", "stopped"}] do
+  [1, "ok", %{"service" => "kea", "operation" => ^operation, "status" => ^status}] =
+    request.(["service", "kea", operation])
+end
+
+[
+  1,
+  "ok",
+  [%{"origin" => "web", "action" => "service.stop", "outcome" => "ok", "target" => "kea"} | _]
+] = request.(["audit"])
+
+IO.puts("Verified approval socket, unprivileged service control and private audit")

@@ -125,6 +125,7 @@ defmodule GaoSenseWeb.DashboardLive do
       {"interfaces", "Interfaces"},
       {"services", "Processes"},
       {"monitor", "Monitor"},
+      {"manage", "Manage"},
       {"changes", "Changes"},
       {"history", "History"}
     ]
@@ -136,12 +137,14 @@ defmodule GaoSenseWeb.DashboardLive do
     do: [
       {"services", "Services"},
       {"interfaces", "Interfaces"},
+      {"manage", "Manage"},
       {"changes", "Changes"},
       {"history", "Poll history"}
     ]
 
   defp pages(:gateway), do: [{"services", "Services"}, {"history", "Poll history"}]
 
+  defp heading(_, "manage"), do: "Service management"
   defp heading(_, "changes"), do: "Network & firewall"
   defp heading(_, "monitor"), do: "Monitor settings"
   defp heading(_, "history"), do: "Poll history"
@@ -293,7 +296,17 @@ defmodule GaoSenseWeb.DashboardLive do
           error={@data.error}
         />
 
-        <div :if={@page != "changes"} class="summary">
+        <.live_component
+          :if={@configd or @mode == :demo}
+          id="service-panel"
+          module={GaoSenseWeb.ServicePanel}
+          mode={@mode}
+          active={@page == "manage"}
+          snapshot={@data.snapshot}
+          error={@data.error}
+        />
+
+        <div :if={@page not in ["changes", "manage"]} class="summary">
           <section>
             <span>Firmware</span>
             <strong>{if @data.snapshot, do: @data.snapshot.version, else: "—"}</strong>
@@ -439,6 +452,12 @@ defmodule GaoSenseWeb.DashboardLive do
           {cond do
             @mode == :demo ->
               "Sample data only. No gateway connected."
+
+            @page == "manage" and Source.edits?() ->
+              "Changes require the separate operator password. Keep an independent recovery console open."
+
+            @page == "manage" ->
+              "Web approvals are disabled. Only session drafts are available."
 
             @page == "changes" and Source.edits?() ->
               "The local watchdog checks each request. Keep a separate recovery console open."

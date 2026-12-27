@@ -1,0 +1,2 @@
+server:
+    local-data: "<%= record.domain %>. <%= record.ttl %> IN A <%= record.address %>"

@@ -3,7 +3,7 @@ defmodule GaoSense.Configd.GatewayCLI do
   The gateway supervisor runs in a separate release process, never inside
   Configd's normal socket service. Only the local root operator can connect.
   """
-  alias GaoSense.Configd.{EditControl, Gateway, PFCheckpoint, Socket}
+  alias GaoSense.Configd.{ChangeAudit, EditControl, Gateway, PFCheckpoint, ProfileStore, Socket}
   import Bitwise, only: [band: 2]
   @root "/var/run/gaosense-gateway"
   @socket @root <> "/guard.sock"
@@ -13,8 +13,18 @@ defmodule GaoSense.Configd.GatewayCLI do
 
     [
       # A stale or unusable socket must never prevent journal recovery.
-      {Gateway, path: @root <> "/journal", name: Gateway, checkpoint: PFCheckpoint.config()},
-      {Socket, path: @socket, mode: 0o600, handler_timeout: 31_000, handler: &handle/1}
+      {Gateway,
+       path: @root <> "/journal",
+       name: Gateway,
+       checkpoint: PFCheckpoint.config(),
+       audit: ChangeAudit.store(),
+       profiles: ProfileStore.store()},
+      {Socket,
+       path: @socket,
+       mode: 0o600,
+       request_limit: 12_288,
+       handler_timeout: 31_000,
+       handler: &handle/1}
     ] ++ EditControl.children()
   end
 
@@ -27,7 +37,7 @@ defmodule GaoSense.Configd.GatewayCLI do
 
   def handle(data) do
     with [1 | args] when is_list(args) and length(args) in 1..5 <- JSON.decode!(data),
-         true <- Enum.all?(args, &(is_binary(&1) and byte_size(&1) in 1..80)),
+         true <- valid_args?(args),
          {result, payload} <- Gateway.request(Gateway, args) do
       JSON.encode!([1, result, payload])
     else
@@ -39,10 +49,33 @@ defmodule GaoSense.Configd.GatewayCLI do
     :exit, _ -> JSON.encode!([1, "error", "unconfirmed"])
   end
 
+  defp valid_args?(["profile_plan", name, json]),
+    do: name in ~w(kea unbound dnsmasq) and is_binary(json) and byte_size(json) in 1..4096
+
+  defp valid_args?(["profile_publish", name, sha, json]),
+    do: is_binary(sha) and byte_size(sha) == 64 and valid_args?(["profile_plan", name, json])
+
+  defp valid_args?(args), do: Enum.all?(args, &(is_binary(&1) and byte_size(&1) in 1..80))
+
+  def present?, do: File.lstat(@socket) != {:error, :enoent}
+
   def run do
     count = System.fetch_env!("GAOSENSE_COUNT") |> String.to_integer()
     args = for n <- 1..count, do: System.fetch_env!("GAOSENSE_ARG#{n}")
 
+    case args do
+      [command | _] when command in ["profile_plan", "profile_publish"] ->
+        case IO.binread(:stdio, 4097) do
+          json when is_binary(json) and byte_size(json) in 1..4096 -> send_request(args ++ [json])
+          _ -> fail("invalid_parameters")
+        end
+
+      _ ->
+        send_request(args)
+    end
+  end
+
+  def send_request(args) do
     opts = [:binary, active: false, packet: 4, packet_size: 16_384, send_timeout: 1_000]
 
     with true <- private?(),

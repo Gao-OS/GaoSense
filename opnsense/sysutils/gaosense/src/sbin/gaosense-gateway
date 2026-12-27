@@ -3,9 +3,9 @@
 set -eu
 [ "$(/usr/bin/id -u)" = 0 ] || exit 64
 case "$#:${1-}" in
-    1:status|1:history|1:drain|5:stage|5:persist|3:firewall|2:restore|2:confirm|2:cancel) ;;
+    1:status|1:history|1:audit|2:profile_plan|3:profile_publish|1:drain|5:stage|5:persist|3:firewall|2:restore|2:confirm|2:cancel) ;;
     *)
-        echo 'Usage: gaosense-gateway status | history | stage REV OP TARGET ADDRESS | persist REV OP TARGET VALUE | firewall REV SHA256 | restore REV | confirm ID | cancel ID' >&2
+        echo 'Usage: gaosense-gateway status | history | audit | profile_plan NAME | profile_publish NAME SHA256 | stage REV OP TARGET ADDRESS | persist REV OP TARGET VALUE | firewall REV SHA256 | restore REV | confirm ID | cancel ID' >&2
         exit 64
         ;;
 esac

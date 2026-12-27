@@ -45,8 +45,10 @@ summary = """
 
 - **Native** returns a normalized GaoSense result. Legacy wire and output formats may differ.
 - **Partial** supports a subset of the arguments, output or effects. Template reload stages a preview.
+  Hostwatch uses current ARP and NDP entries. TLS inventory lists the local library's reported choices.
 - **Local CLI** requires matching definitions and privileged execution. Includes firewall, interface and DNS reads,
-  gateway trials and service operations.
+  gateway trials and service operations. The dedicated edit socket can also request selected service operations.
+  Kea lease reads return address metadata only. DNS queries use the system resolver for A and AAAA records.
   The four network configuration actions cover individual static IPv4, VLAN and route changes only.
   `filter.reload` updates the reserved GaoSense anchor only.
 - **Catalog only** can be inspected. GaoSense will refuse execution.
@@ -70,7 +72,7 @@ sections =
 report = """
 #{summary}
 See the [execution contract](../configd#migration-boundary) and [operator guide](../opnsense/sysutils/gaosense#local-operator-commands).
-Regenerate from `configd/` with `mix run --no-start ../test/action_report.exs --write /path/to/core/src/opnsense/service/conf`.
+Regenerate from `configd/` with `mix run --no-start ../test/action_report.exs --write /path/to/core/src/opnsense/service/conf/actions.d`.
 CI verifies this report against the pinned checkout.
 
 #{sections}\

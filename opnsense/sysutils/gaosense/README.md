@@ -1,6 +1,6 @@
 # os-gaosense
 
-Version 0.8.0 ships two independently supervised Elixir releases for an
+Version 0.9.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. All services are disabled on first install.
 
 | rc.d service | Runs as | Role |
@@ -179,7 +179,7 @@ installed definitions independently of the imported snapshot. The rc.d
 program must be a regular root-owned executable without group or world
 write permission. No operator-supplied flags or program paths are accepted.
 
-| Name | rc.d program | Operations |
+| Name | Fixed program | Operations |
 | --- | --- | --- |
 | `monit` | `monit` | start, stop, restart, reload |
 | `ids` | `suricata` | start, stop, restart |
@@ -187,6 +187,17 @@ write permission. No operator-supplied flags or program paths are accepted.
 | `netflow.collect` | `flowd` | start, stop, restart |
 | `hostwatch` | `hostwatch` | start, stop, restart |
 | `kea` | `kea` | start, stop, restart |
+| `dnsmasq` | `dnsmasq` | start, stop, restart |
+| `unbound` | `unbound-control`, `unbound-checkconf`, `unbound` | start, stop, restart, local CLI only |
+
+Each operation needs its own matching action. Stock 26.7 lacks the
+reviewed group restriction on several stop definitions, including Kea,
+Dnsmasq and Unbound. Those actions are refused. The optional edit socket
+also denies all Unbound lifecycle requests. Its generated config tree
+is owned by the resolver account. Review that tree locally before invoking
+the CLI. Unbound uses the existing /var/unbound/unbound.conf. The adapter
+does not regenerate the configuration or initialize keys, leases or watchers.
+Dnsmasq and Kea also use the configuration already installed.
 
 The tool checks the script's exit status and then runs its status verb.
 This only checks the resulting running state. If the outcome is unconfirmed,
@@ -313,6 +324,65 @@ management path, then confirm or cancel in the originating LiveView
 within 60 seconds. Losing the session leaves the watchdog to roll back
 the trial. Do not retry an uncertain submission automatically. Disable
 both flags and restart both services to return to local approvals.
+
+### Service profiles
+
+With the [watchdog](#gateway-trials) running, use **Manage → DNS & DHCP**
+through the [Web approvals](#web-approvals) setup, or use the root CLI.
+The planner reads at most 4096 bytes of JSON on stdin. All values are
+strings. The compiler uses the live XML and accepts only these fields.
+
+| Profile | Fields | Result and installed syntax check |
+| --- | --- | --- |
+| `unbound` | `domain`, IPv4 `address`, `ttl` in seconds (60–86400) | One local A record fragment checked by `unbound-checkconf` |
+| `dnsmasq` | `interface`, `start`, `end`, `dns`, `lease` in seconds (600–604800) | One tagged DHCPv4 pool with gateway and DNS options checked by `dnsmasq --test` |
+| `kea` | Same as Dnsmasq | One complete standalone DHCPv4 subnet checked by `kea-dhcp4 -t` |
+
+Use an enabled static LAN or OPT assignment for pools. Reserve the
+range and check other DHCP servers independently. The checker validates
+the generated file in isolation. It cannot detect every conflict with
+existing includes, running listeners, reservations or external networks.
+
+```sh
+gaosense-gateway profile_plan unbound < record.json
+gaosense-gateway profile_publish unbound "$reviewed_sha256" < record.json
+gaosense-gateway audit
+```
+
+Review the file contents and set `reviewed_sha256` to the returned digest.
+Publishing repeats rendering and validation. It requires the same XML,
+rendered content and current private output. A missing checker, conflicting
+edit or failed check prevents publication. Inspect the result locally at
+`/usr/local/etc/gaosense-services/<service>/current.conf`. The private
+directory retains 16 previous files as `revision-N.conf`, mode 0600.
+A newer version may replace an earlier file. Archive anything needed
+for longer-term recovery elsewhere.
+
+Publication does **not** install, enable or restart any service.
+Unbound and Dnsmasq fragments require separate review before integration
+with the stock include directories. The Kea output is a full lab file.
+It omits the appliance's other subnets, reservations, control socket and
+hook libraries. Never replace the stock Kea configuration with it on a
+working gateway.
+
+### Service approvals and audit
+
+**Manage → Lifecycle** lists the intersection of reviewed operations
+and the imported definitions. The root process checks the actual installed
+definition again. Confirming a lifecycle action immediately changes the
+running service. There is no automatic service rollback. Use an independent
+console. The watchdog refuses service and profile requests during a network
+or firewall trial, shutdown or pending recovery.
+
+**Manage → Audit log** and `gaosense-gateway audit` show the latest
+50 entries from the 256 events under `/usr/local/etc/gaosense-audit`.
+Each entry includes sequence, UTC epoch seconds, origin (web, local or
+automatic), action, target and outcome. It records service operations,
+profile publication, gateway trials, confirmations and rollbacks. A started
+event with no outcome requires inspection. Neither the shared operator
+password nor a trial ticket identifies an individual. This is local
+operational history. Root can modify it. It excludes settings, offline
+candidate edits and actions outside GaoSense.
 
 ### Gateway trials
 

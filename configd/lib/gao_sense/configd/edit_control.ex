@@ -2,7 +2,7 @@ defmodule GaoSense.Configd.EditControl do
   @moduledoc """
   Optional second listener inside the watchdog. Accept only operations that
   have an interactive review screen. Neither the diagnostic socket nor this
-  listener can submit raw PF text, file names, executable names or rc actions.
+  listener can submit raw PF text, file names, executable names or arbitrary rc actions.
   """
   alias GaoSense.Configd.{Gateway, PFPreviewCLI, Socket}
   import Bitwise, only: [band: 2]
@@ -35,7 +35,7 @@ defmodule GaoSense.Configd.EditControl do
   end
 
   def handle(data) do
-    handle(data, &authorized?/1, &Gateway.request(Gateway, &1), &PFPreviewCLI.web_plan/1)
+    handle(data, &authorized?/1, &Gateway.request(Gateway, &1, :web), &PFPreviewCLI.web_plan/1)
   end
 
   defp authorized?(password) do
@@ -101,6 +101,26 @@ defmodule GaoSense.Configd.EditControl do
   end
 
   defp dispatch(["status"] = args, request, _), do: request.(args)
+
+  defp dispatch(["audit"] = args, request, _), do: request.(args)
+
+  defp dispatch(["service", name, verb] = args, request, _)
+       when name != "unbound" and verb in ~w(start restart stop reload) and
+              byte_size(name) in 1..32 do
+    case GaoSense.Configd.ActionRegistry.lookup(name <> "." <> verb) do
+      %{handler: :service, mode: :local} -> request.(args)
+      _ -> {:error, :invalid_request}
+    end
+  end
+
+  defp dispatch(["profile_plan", service, json] = args, request, _)
+       when service in ~w(unbound dnsmasq kea) and byte_size(json) in 1..4096,
+       do: request.(args)
+
+  defp dispatch(["profile_publish", service, sha, json] = args, request, _)
+       when service in ~w(unbound dnsmasq kea) and byte_size(sha) == 64 and
+              byte_size(json) in 1..4096,
+       do: request.(args)
 
   defp dispatch([action, id] = args, request, _)
        when action in ~w(confirm cancel) and byte_size(id) == 48,

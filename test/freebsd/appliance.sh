@@ -256,16 +256,73 @@ test "$(stat -f '%u:%g:%Lp' "$state/rc.dnsmasq.preview")" = "$cfg_uid:$gid:600"
 test ! -e /var/run/gaosense-test-service.pid
 # Exercise all other approved verbs using the expected rc.d file for
 # each service. Never run production service scripts in this guest.
-for pair in ids:suricata netflow:netflow netflow.collect:flowd hostwatch:hostwatch kea:kea; do
+for pair in ids:suricata netflow:netflow netflow.collect:flowd hostwatch:hostwatch kea:kea dnsmasq:dnsmasq; do
   "$operator" "${pair%:*}" start
   "$operator" "${pair%:*}" restart
   "$operator" "${pair%:*}" stop
   test ! -e /var/run/gaosense-test-service.pid
 done
-for program in monit suricata netflow flowd hostwatch kea; do
+# Unbound has a daemon and controller instead of an rc.d entry.
+for file in unbound unbound-checkconf unbound-control; do
+  test ! -e "/usr/local/sbin/$file" && test ! -L "/usr/local/sbin/$file" || exit 1
+done
+test ! -e /usr/local/etc/rc.d/unbound
+install -m 0755 "$root/test/freebsd/fixture_service.sh" /usr/local/etc/rc.d/unbound
+cat > /usr/local/sbin/unbound-checkconf <<'CHECK'
+#!/bin/sh
+test "$*" = /var/unbound/unbound.conf
+CHECK
+cat > /usr/local/sbin/unbound <<'START'
+#!/bin/sh
+test "$*" = '-c /var/unbound/unbound.conf' || exit 1
+exec /usr/local/etc/rc.d/unbound start
+START
+cat > /usr/local/sbin/unbound-control <<'CTL'
+#!/bin/sh
+case "$*" in
+  '-c /var/unbound/unbound.conf status')
+    if /usr/local/etc/rc.d/unbound status; then exit 0; fi
+    echo 'unbound is stopped'
+    exit 3 ;;
+  '-c /var/unbound/unbound.conf stop') exec /usr/local/etc/rc.d/unbound stop ;;
+  *) exit 1 ;;
+esac
+CTL
+chmod 0755 /usr/local/sbin/unbound /usr/local/sbin/unbound-control /usr/local/sbin/unbound-checkconf
+"$operator" unbound start
+"$operator" unbound restart
+"$operator" unbound stop
+test ! -e /var/run/gaosense-test-service.pid
+for program in monit suricata netflow flowd hostwatch kea dnsmasq unbound; do
   printf '%s\n' "$program" "$program"
 done | cmp - /var/run/gaosense-test-events
-echo "Verified 19 local lifecycle actions on six disposable rc.d fixtures"
+echo "Verified 25 lifecycle actions on eight disposable service fixtures"
+
+# Exercise the separate edit socket on the same fixtures. Do not expose
+# credentials to argv, the service accounts' filesystem or the job log.
+gateway=/usr/local/etc/rc.d/gaosense_gateway
+change=/usr/local/etc/gaosense.operator
+test ! -e "$change"
+openssl rand -hex 32 > "$secret"
+openssl rand -hex 32 > "$change"
+chmod 0600 "$secret" "$change"
+mkdir -p /etc/rc.conf.d
+echo 'gaosense_gateway_web_edits="YES"' > /etc/rc.conf.d/gaosense_gateway
+"$gateway" onestart
+wait_count=0
+until [ -S /var/run/gaosense-control/edit.sock ]; do
+  wait_count=$((wait_count + 1))
+  test "$wait_count" -lt 45
+  sleep 1
+done
+configd_eval _gaosense "$(cat "$root/test/freebsd/service_edits.exs")" < "$change"
+"$operator" kea start
+"$operator" kea stop
+/usr/local/sbin/gaosense-gateway audit | grep -qF '"action":"service.start"'
+"$gateway" onestop
+mv /var/run/gaosense-gateway /var/run/gaosense-gateway.completed-services
+rm -f "$secret" "$change" /etc/rc.conf.d/gaosense_gateway
+test ! -e /var/run/gaosense-test-service.pid
 digest=$(sha256 -q "$snapshot")
 printf '%s\n' '<opnsense><bad>' > /conf/config.xml
 if "$importer"; then exit 1; fi

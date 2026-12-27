@@ -67,7 +67,7 @@ service inventory. A running process can still be unhealthy. If process
 visibility cannot be verified, the absence of a process yields **Unknown**.
 Probe failure still allows the interface list to refresh. Keep the appliance's
 [hardening settings](https://docs.opnsense.org/troubleshooting/hardening.html)
-intact. No local action starts, stops or reloads a gateway service.
+intact. The sampler never changes service state.
 
 ### Separate daemon
 
@@ -93,10 +93,29 @@ forwards unhandled operations to stock configd. CI compares the
 [migration report](action-migration.md) with a pinned upstream tree.
 
 The daemon can save confirmed sampling settings and private EEx previews.
-The local root service tool independently checks installed definitions
-before calling a fixed rc.d script and verifying its status. A separate
-root tool edits only offline XML candidates. Neither tool accepts requests
-from the web process. The service scripts themselves can affect live traffic.
+The local root service tool and the optional authenticated edit listener
+share the same lifecycle implementation. It reopens the installed definitions,
+checks a fixed executable and verifies the postcondition. Unbound control is
+restricted to the local CLI. The separate offline XML candidate editor
+continues to accept local commands only.
+
+### Service profiles and audit
+
+The [profile compiler](../configd/lib/gao_sense/configd/service_profile.ex)
+binds typed inputs to the current appliance XML. The
+[profile store](../configd/lib/gao_sense/configd/profile_store.ex) adds
+the current private file digest to the review token. It runs the installed
+parser before preview and again before publication. A rename publishes
+the checked bytes. Generated files remain outside the daemon include paths.
+
+The watchdog serializes service commands and profile saves with gateway
+trials. A pending trial prevents new service commands from occupying the
+writer while its rollback deadline approaches. New mutations require a
+durable start record. Recovery can proceed when the audit disk is unavailable.
+[Audit entries](../configd/lib/gao_sense/configd/change_audit.ex) survive
+reboot independently of the boot-local gateway journal. They omit command
+output, addresses, raw configuration, credentials and tickets. The persistent
+history is separate from the records needed to complete a rollback.
 
 ### Network transactions
 

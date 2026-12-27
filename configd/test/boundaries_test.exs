@@ -80,7 +80,7 @@ defmodule GaoSense.Configd.BoundariesTest do
     for altered <- [
           %{row | "native" => true},
           %{row | "support" => "partial"},
-          %{row | "name" => "dnsmasq.stop"},
+          %{row | "name" => "dnsmasq.reload"},
           %{row | "name" => "monit.status", "type" => "script_output"},
           row |> Map.delete("support") |> Map.put("native", true)
         ] do

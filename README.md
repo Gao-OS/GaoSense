@@ -55,7 +55,17 @@ All screenshots use sample data.
 
 ## OPNsense compatibility
 
-Version 0.8.0 adds optional [Web approvals](opnsense/sysutils/gaosense#web-approvals)
+Version 0.9.0 adds **Manage** for DNS, DHCP, service control and the
+change log. Check an Unbound record or DHCPv4 pool with the installed
+daemon, review the rendered EEx output, then publish a private file.
+[Profile publication](opnsense/sysutils/gaosense#service-profiles) leaves
+the stock service configuration and running processes untouched. A
+separate lifecycle approval acts immediately on the installed service.
+The watchdog retains the latest 256 audit events across boots.
+
+[Profile review](docs/images/service-profile.png) · [Mobile audit log](docs/images/service-audit.png)
+
+Enable optional [Web approvals](opnsense/sysutils/gaosense#web-approvals)
 to **Changes**. Review a static IPv4 address, VLAN, route, or managed firewall
 policy. Submit a trial and confirm or cancel from the same LiveView.
 The [persistent policy mode](opnsense/sysutils/gaosense#persistent-managed-policy)
@@ -72,16 +82,18 @@ Rerun the import after upgrading to classify existing definitions.
 
 | [Pinned baseline](docs/action-migration.md) | Count | Scope |
 | --- | ---: | --- |
-| Native | 23 | Diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
-| Partial | 19 | Restricted arguments, single samples, catalog projection and EEx previews |
-| Local CLI | 54 | 19 service operations, 28 local reads, 2 PF table trials, 4 network actions and a managed anchor reload |
-| Catalog only | 270 | Browse definitions without execution |
+| Native | 30 | Diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
+| Partial | 26 | Restricted arguments, single samples, catalog projection and EEx previews |
+| Local CLI | 76 | 25 service operations, 44 local reads, 2 PF table trials, 4 network actions and a managed anchor reload |
+| Catalog only | 234 | Browse definitions without execution |
 
+132 of 366 baseline actions have handlers. Local CLI counts privileged
+operations, including the subset also available through Web approvals.
 CI checks all 366 definitions and the [migration report](docs/action-migration.md).
 A [separate check](test/release_actions.exs) compares the [26.7 core tag](https://github.com/opnsense/core/tree/821598263289e177b40971600f06f5a91d9faef3/src/opnsense/service/conf/actions.d).
 Its inventory includes 352 entries in `actions.d` and seven in the parent
-`actions_service.conf`. Of those 359 definitions, 81 match handlers
-(20 native, 19 partial, 42 local).
+`actions_service.conf`. Of those 359 definitions, 114 match handlers
+(27 native, 26 partial, 61 local).
 Installed plugins and updates can change the on-device totals. The boot lab
 prints aggregate counts from the installed files.
 The [local operator tools](opnsense/sysutils/gaosense#local-operator-commands)

@@ -36,7 +36,7 @@ const OperatorPlan = {
   updated() {
     // On narrow screens the review sits below the form. Bring a newly
     // generated result into view without disturbing periodic refreshes.
-    const review = this.el.querySelector("#trial-command, #policy-json")
+    const review = this.el.querySelector("#trial-command, #policy-json, #service-review")
     if (review && review !== this.review && review.getBoundingClientRect().bottom > window.innerHeight) {
       review.scrollIntoView({block: "center"})
     }

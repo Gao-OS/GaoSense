@@ -22,7 +22,9 @@ kernel data or legacy output compatibility.
 | `system.overview` | Independent of import. CPU usage over 200 ms, CPU count, memory totals, FreeBSD release and uptime. The upstream `system.status` action remains with OPNsense. |
 | `system.diag.disk`, `system.show.swapinfo`, `system.show.vmstat_mem` | Mounted filesystem usage, swap devices and allocator or zone data from fixed FreeBSD probes |
 | `system.cpu.stream` | No argument or `1`. Returns one CPU sample over one second. No open stream. |
-| `system.sysctl.values` | One comma-separated subset of the 11 [permitted fields](lib/gao_sense/configd/system_info.ex) |
+| `system.sysctl.values`, `system.sysctl.gather` | Select a comma-separated subset of the 11 [permitted fields](lib/gao_sense/configd/system_info.ex), or gather all 11 with no arguments |
+| `system.list.shells`, `system.list.locales`, `system.list.timezones` | Login shells, 26.7 locale IDs with English display names, or installed regional time zones |
+| `system.openssl.version`, `system.ssl.ciphers`, `system.ssl.ciphers-keyval`, `system.tls.groups` | Installed OpenSSL version, cipher IDs, cipher names with optional `TLSv1.3` or `pre-TLSv1.3` selection, or EC curve names |
 | `interface.show.interfaces`, `interface.show.memory`, `system.show.mbuf` | Sampled RX/TX bytes per link and network buffer counts |
 | `interface.address`, `interface.list.ifconfig`, `interface.list.stats` | Optional kernel interface name or imported logical ID. Address defaults to configured assignments. |
 | `interface.routes.list`, `interface.list.arp`, `interface.list.ndp` | Local numeric tables. Optional `-n` for routes or `json` for neighbors. No reverse lookups. |
@@ -34,9 +36,10 @@ kernel data or legacy output compatibility.
 | `interface.show.sockets`, `interface.dump.sockstat` | Protocol counts limited to visible kernel sockets or descriptors. Peer addresses, ports and processes are omitted. |
 | `interface.settings.gen_duid` | Preview DUIDs for a local MAC or an IPv4 neighbor already in the ARP table. No client file is installed. |
 | `services.list` | Independent of import. Discover installed programs from the fixed registry. Operations describe capabilities, subject to definition checks. |
-| `*.status` for six [registered names](../docs/action-migration.md#native-23) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
+| `*.status` for eight [registered names](../docs/action-migration.md#native-30) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
 | `configd.lookup`, `configd.actions` | Look up a dotted or space-separated name, or list the sanitized catalog with no argument or `json` |
-| `dnsmasq.list.dhcp_options`, `dnsmasq.list.dhcp_options6` | DHCP option catalogs for IPv4 and IPv6 |
+| `dnsmasq.list.dhcp_options`, `dnsmasq.list.dhcp_options6`, `kea.list.dhcp_options`, `kea.list.dhcp_options6` | Installed IANA DHCP option catalogs for IPv4 and IPv6. Dnsmasq also merges its own help output. |
+| `hostwatch.dump`, `hostwatch.dump_full` | Current passive ARP/NDP neighbors. The full view also adds vendor names. No archived discovery data. |
 | `filter.list.diverts`, `filter.geoip.stats` | Divert targets or aggregate GeoIP counts |
 | `interface.capture.macinfo`, `interface.list.macdb` | Local neighbor and vendor lookup, or one page of MAC vendors |
 | `template.list`, `template.reload` | List supported namespaces or stage one EEx preview as described below. |
@@ -45,12 +48,42 @@ The [registry](../lib/gao_sense/configd/action_registry.ex) fixes the set
 of handlers at compilation. OPNsense command strings are comparison data
 only. The [probes](lib/gao_sense/configd/probe.ex) use fixed executables,
 flags, two-second timeouts and a 2 MiB output limit. Service status uses a
-three-second timeout and a 64 KiB output limit. Service lifecycle requests
-are [local operator commands](../opnsense/sysutils/gaosense#local-operator-commands)
-and are refused by the daemon. The socket has no general command runner.
+three-second timeout and a 64 KiB output limit.
 
-PF diagnostics and `interface.show.bpf` run only through the [local diagnostic operator](../opnsense/sysutils/gaosense#local-operator-commands).
+### Service changes
+
+Run [`gaosense-service`](../opnsense/sysutils/gaosense#local-operator-commands)
+locally as root or use [Web approvals](../opnsense/sysutils/gaosense#web-approvals)
+on the gateway. The optional Phoenix path uses the watchdog's separate
+Unix socket `/var/run/gaosense-control/edit.sock` and requires the
+operator password for each request. Neither interface runs arbitrary
+commands. The ordinary Configd listener only reads service status.
+
+[Services](lib/gao_sense/configd/services.ex) checks the installed
+definition and executable, performs one approved operation, then checks
+status. Operations take effect immediately. Check the actual service
+before retrying any unconfirmed request. Dnsmasq and Kea use their installed
+rc.d scripts. Unbound is limited to the local CLI and operates on the existing generated configuration
+and checks its syntax before startup or restart. Service commands do not
+install configuration previews. When a packaged definition has different
+access groups, the operation remains catalog-only. This includes the
+stock 26.7 stop actions for Dnsmasq, Kea and Unbound.
+
+### Local diagnostic reads
+
 The normal listener rejects all `local` definitions, including gateway writes.
+Use the [local diagnostic operator](../opnsense/sysutils/gaosense#local-operator-commands)
+for PF diagnostics, `interface.show.bpf` and these bounded reads.
+
+| Operation | Local projection |
+| --- | --- |
+| `kea.list.leases4`, `kea.list.leases6` | Query the corresponding Kea socket for addresses, prefixes, lifetimes, subnet IDs and state. Limit 2 MiB and 8192 leases. No hostname, DUID, hardware address or client ID. |
+| `dns.query HOST`, `system.list.nameservers` | Query A and AAAA through the system resolver with no server override, or list numeric servers in resolv.conf |
+| `system.sensors`, `system.diag.activity` | Temperature sensor names and up to 100 processes by CPU, with no command arguments |
+| `ipsec.status`, `radvd.status`, `netflow.aggregate.status` | Compare the service PID file against a kernel process snapshot |
+| `ntpd.status`, `syslog.stats` | Numeric NTP peer view or syslog-ng counters without source IDs |
+| `wireguard.show`, `wireguard.showhandshake` | Peer transfer bytes or latest handshake timestamps. Never requests a key dump. |
+| `firmware.local`, `zfs.snapshot.supported`, `zfs.snapshot.list` | Installed package metadata, root filesystem support or boot environments. No remote package checks or ZFS writes. |
 
 ### Local network operations
 
@@ -216,7 +249,10 @@ sampler and its task supervisor restart together to retire orphaned
 probes while keeping the writer alive. Each collection has a ten-second
 deadline. Manual refreshes join an active collection. The next interval
 starts after completion. The daemon logs state transitions locally.
-There is no durable per-operator audit trail.
+These monitor settings are independent of the watchdog's [change history](lib/gao_sense/configd/change_audit.ex).
+The private history retains up to 256 events for gateway operations.
+It records the origin (local, Web or system) and outcome, without operator
+passwords, tickets, configuration content or individual user identities.
 
 ## Development
 

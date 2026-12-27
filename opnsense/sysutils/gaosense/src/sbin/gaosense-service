@@ -1,5 +1,5 @@
 #!/bin/sh
-# Local-only. No setuid, sudoers, long-running root process or socket.
+# Root only. Delegate to the watchdog if its private listener is present.
 set -eu
 if [ "$#" -ne 2 ] || [ "$(/usr/bin/id -u)" != 0 ]; then
     echo 'Usage as root: gaosense-service SERVICE OPERATION' >&2

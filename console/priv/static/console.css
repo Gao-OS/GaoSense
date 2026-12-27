@@ -288,3 +288,17 @@ body {
 .gs .edit-approval label {display:grid;flex:1 1 180px;max-width:340px;gap:6px;min-width:0;font-size:13px;font-weight:580}
 .gs .edit-approval .plan-buttons {gap:8px}
 .gs .edit-approval button[value=cancel] {background:#7a4034}
+
+/* Service management */
+.gs .service-panel .profile-text {white-space:pre-wrap;overflow:auto;max-height:20rem;overflow-wrap:anywhere;font:13px/1.55 ui-monospace,monospace;padding:14px 16px;border-radius:8px;background:#112637;color:#e6f5fa}
+.gs .service-panel .plan-kinds {display:flex}
+.gs .service-panel .edit-approval {margin-bottom:12px}
+.gs .service-row,.gs #service-audit li {display:flex;align-items:center;justify-content:space-between;gap:6px 14px;padding:11px 0;flex-wrap:wrap;border-top:1px solid var(--line)}
+.gs .service-row:first-of-type,.gs #service-audit {margin-top:16px}
+.gs .service-row button[phx-value-verb=stop]:not(.btn) {color:#a13528}
+.gs #service-audit li {font-size:14px}
+.gs #service-audit li div span {display:block;color:var(--subtle);font-size:12px;font-variant-numeric:tabular-nums;margin-top:3px}
+@media(max-width:920px) {
+  .gs nav {min-width:0;overflow-x:auto}
+  .gs nav button,.gs .mode {white-space:nowrap}
+}
