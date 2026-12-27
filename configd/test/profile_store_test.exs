@@ -76,6 +76,73 @@ defmodule GaoSense.Configd.ProfileStoreTest do
     assert File.read_link!(ctx.current) == "/etc/hosts"
   end
 
+  defp save(ctx, data) do
+    {:ok, %{sha256: digest}} = plan(ctx, data)
+    assert {:ok, _} = publish(ctx, data, digest)
+  end
+
+  defp history(ctx, [op | args]),
+    do: ProfileStore.request(ctx.store, [op, "unbound" | args], ctx.audit, :web)
+
+  test "restore binds the exact revision, XML, current profile and its validated source", ctx do
+    assert {:ok, %{revisions: [], current: "", params: nil}} = history(ctx, ["profile_history"])
+    save(ctx, @first)
+    original = File.read!(ctx.current)
+    save(ctx, @second)
+    current = File.read!(ctx.current)
+
+    assert {:ok, %{revisions: [%{id: "1"}], params: params, deployable: false}} =
+             history(ctx, ["profile_history"])
+
+    assert params == JSON.decode!(@second)
+
+    assert {:ok, %{content: ^original, current: ^current, restorable: true, sha256: sha}} =
+             history(ctx, ~w(profile_compare 1))
+
+    changed = put_in(ctx.store.read, fn -> {:ok, @xml <> "\n"} end)
+    assert {:error, :stale_preview} = history(changed, ["profile_restore", "1", sha])
+    failed = put_in(ctx.store.check, fn _, _ -> {:error, :validation_failed} end)
+    assert {:error, :validation_failed} = history(failed, ["profile_restore", "1", sha])
+    assert File.read!(ctx.current) == current
+    assert {:ok, %{sha256: ^sha}} = history(ctx, ["profile_restore", "1", sha])
+    assert File.read!(ctx.current) == original
+    assert {:error, :stale_preview} = history(ctx, ["profile_restore", "1", sha])
+    assert {:ok, %{content: ^current, restorable: true}} = history(ctx, ~w(profile_compare 2))
+
+    assert {:ok, [%{"action" => "profile.restore", "outcome" => "ok"} | _]} =
+             ChangeAudit.list(ctx.audit)
+  end
+
+  test "legacy files remain readable but do not grant permission to replay raw text", ctx do
+    assert {:ok, _} = plan(ctx, @first)
+    :ok = PrivateFiles.replace(ctx.current, "legacy\n")
+    save(ctx, @first)
+
+    assert {:ok, %{content: "legacy\n", restorable: false, sha256: sha}} =
+             history(ctx, ~w(profile_compare 1))
+
+    assert {:error, :unavailable} = history(ctx, ["profile_restore", "1", sha])
+
+    for bad <- ["0", "-1", "01", "../1", "1\n"] do
+      assert {:error, :invalid_parameters} = history(ctx, ["profile_compare", bad])
+    end
+
+    file = Path.join(Path.dirname(ctx.current), "revision-1.conf")
+    File.rm!(file)
+    File.ln_s!(ctx.current, file)
+    assert {:error, :storage} = history(ctx, ~w(profile_compare 1))
+  end
+
+  test "sources follow the 16 newest snapshots, including a restore of the oldest", ctx do
+    for i <- 1..19, do: save(ctx, String.replace(@first, "edge", "edge#{i}"))
+    assert {:ok, %{revisions: rows}} = history(ctx, ["profile_history"])
+    assert Enum.map(rows, & &1.id) == Enum.map(18..3//-1, &Integer.to_string/1)
+    assert {:ok, %{sha256: sha}} = history(ctx, ~w(profile_compare 3))
+    assert {:ok, _} = history(ctx, ["profile_restore", "3", sha])
+    assert File.read!(ctx.current) =~ "edge3."
+    assert length(Path.wildcard(Path.join(Path.dirname(ctx.current), "source-*.json"))) == 17
+  end
+
   test "fixed native parsers and bounded input", ctx do
     for {service, command} <- [
           {"unbound", {"/usr/local/sbin/unbound-checkconf", ["/private"]}},

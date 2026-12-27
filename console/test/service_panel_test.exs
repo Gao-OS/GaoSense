@@ -5,11 +5,14 @@ defmodule GaoSenseWeb.ServicePanelTest do
   @secret String.duplicate("s", 32)
   @login String.duplicate("p", 32)
   @digest String.duplicate("f", 64)
-  @record %{"domain" => "printer.example.test", "ttl" => "300", "address" => "192.0.2.10"}
+  @host %{"domain" => "printer.example.test", "ttl" => "300", "address" => "192.0.2.10"}
+  @record %{"hosts" => %{"0" => @host}}
+  @forward %{"domain" => "corp.example.org", "address" => "192.0.2.2"}
+  @range %{"start" => "192.0.2.210", "end" => "192.0.2.229"}
+  @binding %{"mac" => "02:00:00:00:00:42", "address" => "192.0.2.42", "hostname" => "printer"}
   @pool %{
     "interface" => "lan",
-    "start" => "192.0.2.210",
-    "end" => "192.0.2.229",
+    "pools" => %{"0" => @range},
     "dns" => "192.0.2.1",
     "lease" => "3600"
   }
@@ -124,7 +127,9 @@ defmodule GaoSenseWeb.ServicePanelTest do
 
     refute approve(checked, "profile_publish", %{"nonce" => form.assigns.gate.nonce}).assigns.working
 
-    changed = event(checked, "change", %{"fields" => Map.put(@record, "ttl", "60")})
+    changed =
+      event(checked, "change", %{"fields" => put_in(@record, ["hosts", "0", "ttl"], "60")})
+
     refute changed.assigns.checked
     refute approve(changed, "profile_publish").assigns.working
     refute approve(checked, "service").assigns.working
@@ -140,7 +145,9 @@ defmodule GaoSenseWeb.ServicePanelTest do
   test "review allows only current LAN or OPT assignments and typed profile fields", %{panel: p} do
     for svc <- ["kea", "dnsmasq"] do
       s = event(p, "profile", %{"profile" => svc})
-      assert JSON.decode!(review(s, @pool).assigns.review) == @pool
+
+      assert JSON.decode!(review(s, @pool).assigns.review) ==
+               Map.merge(@pool, %{"pools" => [@range], "reservations" => []})
 
       for {key, value} <- [
             {"interface", "wan"},
@@ -152,7 +159,8 @@ defmodule GaoSenseWeb.ServicePanelTest do
             {"end", ["192.0.2.10"]},
             {"raw", "include"}
           ] do
-        refute review(s, Map.put(@pool, key, value)).assigns.review
+        path = if key in ~w(start end), do: ["pools", "0", key], else: [key]
+        refute review(s, put_in(@pool, path, value)).assigns.review
       end
     end
 
@@ -168,7 +176,73 @@ defmodule GaoSenseWeb.ServicePanelTest do
           {"address", "224.0.0.1"},
           {"command", "/bin/sh"}
         ] do
-      refute review(p, Map.put(@record, key, value)).assigns.review
+      refute review(p, put_in(@record, ["hosts", "0", key], value)).assigns.review
+    end
+  end
+
+  test "the server owns row order, limits and review invalidation", %{panel: p} do
+    first = p |> review() |> approve("profile_plan") |> reply({:ok, @preview})
+    hosts = event(first, "add", %{"group" => "hosts"})
+    refute hosts.assigns.checked
+    refute approve(hosts, "profile_publish").assigns.working
+    refute review(hosts).assigns.review
+    refute review(hosts, put_in(@record, ["hosts", "2"], @host)).assigns.review
+
+    second = %{@host | "domain" => "nas.example.test"}
+    form = %{"hosts" => %{"0" => @host, "1" => second}, "forwards" => %{"0" => @forward}}
+    all = hosts |> event("add", %{"group" => "forwards"}) |> review(form)
+
+    assert JSON.decode!(all.assigns.review) == %{
+             "hosts" => [@host, second],
+             "forwards" => [@forward]
+           }
+
+    refute review(all, put_in(form, ["forwards", "0", "address"], "::1")).assigns.review
+
+    one = event(all, "remove", %{"group" => "hosts", "index" => "0"})
+    refute one.assigns.review
+    assert one.assigns.fields["hosts"] == [second]
+    forwards = event(one, "remove", %{"group" => "hosts", "index" => "0"})
+    assert review(forwards, Map.delete(form, "hosts")).assigns.review
+    empty = event(forwards, "remove", %{"group" => "forwards", "index" => "0"})
+    refute review(empty, %{}).assigns.review
+
+    full = Enum.reduce(1..18, p, fn _, s -> event(s, "add", %{"group" => "hosts"}) end)
+    assert length(full.assigns.fields["hosts"]) == 16
+    domain = Enum.join(List.duplicate(String.duplicate("a", 60), 4), ".")
+    entries = Map.new(0..15, &{to_string(&1), %{@host | "domain" => "#{&1}.#{domain}"}})
+    assert render(review(full, %{"hosts" => entries})) =~ "exceeds 4 KiB"
+  end
+
+  test "both DHCP editors publish typed pools and bindings and require a pool", %{panel: p} do
+    for name <- ~w(kea dnsmasq) do
+      s = event(p, "profile", %{"profile" => name})
+
+      assert event(s, "remove", %{"group" => "pools", "index" => "0"}).assigns.fields ==
+               s.assigns.fields
+
+      added =
+        s |> event("add", %{"group" => "reservations"}) |> event("add", %{"group" => "pools"})
+
+      range = %{"start" => "192.0.2.231", "end" => "192.0.2.235"}
+
+      inputs =
+        @pool |> put_in(["pools", "1"], range) |> Map.put("reservations", %{"0" => @binding})
+
+      assert %{"pools" => [@range, ^range], "reservations" => [@binding]} =
+               JSON.decode!(review(added, inputs).assigns.review)
+
+      for {field, invalid} <- [
+            {"mac", "01:00:00:00:00:03"},
+            {"mac", "00:00:00:00:00:00"},
+            {"hostname", "ignore"},
+            {"hostname", "wpad"},
+            {"hostname", "123h"},
+            {"hostname", "foo.bar"},
+            {"address", "192.0.2.00"}
+          ] do
+        refute review(added, put_in(inputs, ["reservations", "0", field], invalid)).assigns.review
+      end
     end
   end
 
@@ -287,6 +361,183 @@ defmodule GaoSenseWeb.ServicePanelTest do
     refute approve(audit, "service").assigns.working
   end
 
+  @current "dhcp-range=192.0.2.210,192.0.2.229\n"
+  @older "dhcp-range=192.0.2.200,192.0.2.209\n"
+  @hash Base.encode16(:crypto.hash(:sha256, @older), case: :lower)
+  @saved %{
+    "service" => "dnsmasq",
+    "current" => @current,
+    "params" => Map.merge(Map.delete(@pool, "pools"), @range),
+    "revisions" => [%{"id" => "7", "sha256" => @hash}],
+    "deployable" => true
+  }
+  @comparison %{
+    "service" => "dnsmasq",
+    "id" => "7",
+    "current" => @current,
+    "content" => @older,
+    "sha256" => @digest,
+    "restorable" => true
+  }
+
+  defp history(p, data \\ @saved) do
+    response = ServicePlan.decode(["profile_history", "dnsmasq"], data)
+
+    p
+    |> section("versions")
+    |> event("profile", %{"profile" => "dnsmasq"})
+    |> approve("profile_history")
+    |> reply(response)
+  end
+
+  test "version selection binds both sides, rejects stale replies and restores only after comparison",
+       %{panel: p} do
+    versions = history(p)
+    assert render(versions) =~ "Revision 7"
+    draft = event(versions, "edit-current", %{})
+    assert render(draft) =~ "192.0.2.210"
+    refute draft.assigns.history
+    refute draft.assigns.checked
+    refute approve(draft, "profile_publish").assigns.working
+    refute approve(versions, "profile_restore").assigns.working
+    refute event(versions, "revision", %{"id" => "6"}).assigns.review
+
+    picked = event(versions, "revision", %{"id" => "7"})
+    refute approve(picked, "profile_restore").assigns.working
+    reading = approve(picked, "profile_compare")
+    decode = &ServicePlan.decode(["profile_compare", "dnsmasq", "7"], &1)
+    review = reply(reading, decode.(@comparison))
+    assert render(review) =~ "+ dhcp-range=192.0.2.200"
+    assert render(review) =~ "- dhcp-range=192.0.2.210"
+    refute approve(review, "profile_deploy").assigns.working
+
+    refute approve(review, "profile_restore", %{"nonce" => picked.assigns.gate.nonce}).assigns.working
+
+    confirmed = review |> approve("profile_restore", %{"id" => "9", "sha" => @hash}) |> reply(:ok)
+    assert render(confirmed) =~ "Restored revision 7"
+    refute confirmed.assigns.history
+
+    for stale <- [
+          %{@comparison | "current" => "changed"},
+          %{@comparison | "content" => "different revision"}
+        ] do
+      response = reply(reading, decode.(stale))
+      refute response.assigns.history
+      refute approve(response, "profile_restore").assigns.working
+    end
+
+    readonly = reply(reading, decode.(%{@comparison | "restorable" => false}))
+    assert render(readonly) =~ "Comparison only"
+    refute approve(readonly, "profile_restore").assigns.working
+  end
+
+  test "live deployment requires opt-in, the saved bytes, a separate preview and a new nonce", %{
+    panel: p
+  } do
+    off = history(p, %{@saved | "deployable" => false})
+    refute render(off) =~ "Review deployment"
+    refute event(off, "deploy", %{}).assigns.review
+    pending = p |> history() |> event("deploy", %{})
+    assert render(pending) =~ "Clients may lose DNS or DHCP access"
+    refute approve(pending, "profile_deploy").assigns.working
+    reading = approve(pending, "profile_preview")
+    data = %{"service" => "dnsmasq", "previous" => "", "content" => @current, "sha256" => @digest}
+    decode = &ServicePlan.decode(["profile_preview", "dnsmasq"], &1)
+    preview = reply(reading, decode.(data))
+    assert render(preview) =~ "Deploy and restart"
+
+    refute approve(preview, "profile_deploy", %{"nonce" => pending.assigns.gate.nonce}).assigns.working
+
+    refute approve(preview, "profile_restore").assigns.working
+
+    refute preview
+           |> section("profile")
+           |> approve("profile_deploy")
+           |> Map.fetch!(:assigns)
+           |> Map.fetch!(:working)
+
+    deploying = approve(preview, "profile_deploy")
+    assert render(reply(deploying, :ok)) =~ "verified the service is running"
+
+    assert render(reply(deploying, {:error, :rolled_back})) =~
+             "restored the previous configuration"
+
+    assert render(reply(deploying, {:error, :unknown})) =~ "Outcome unknown"
+
+    for invalid <- [%{data | "previous" => @current}, %{data | "content" => @older}] do
+      refute approve(reply(reading, decode.(invalid)), "profile_deploy").assigns.working
+    end
+  end
+
+  @lease %{
+    "mac" => "02:00:00:00:00:42",
+    "hostname" => "printer",
+    "address" => "192.0.2.42",
+    "expires" => 1_700_000_000
+  }
+  test "bounded lease reads strip unapproved data and clear when switching daemons", %{panel: p} do
+    for name <- ~w(dnsmasq kea) do
+      s = p |> section("leases") |> event("profile", %{"profile" => name})
+      assert event(s, "profile", %{"profile" => "unbound"}).assigns.profile == name
+
+      data = %{
+        "service" => name,
+        "leases" => [
+          Map.put(@lease, "context", @secret),
+          %{@lease | "expires" => 0, "hostname" => "", "mac" => ""}
+        ],
+        "truncated" => true
+      }
+
+      decode = &ServicePlan.decode(["leases", name], &1)
+      read = s |> approve("leases") |> reply(decode.(data))
+      html = render(read)
+      assert html =~ "printer"
+      assert html =~ "2023-11-14 22:13:20 UTC"
+      assert html =~ "Unlimited"
+      assert html =~ "first 128 leases"
+      refute inspect(read.assigns.leases) =~ @secret
+      refute section(read, "versions").assigns.leases
+
+      for rows <- [
+            List.duplicate(@lease, 129),
+            [%{@lease | "hostname" => "<script>"}],
+            [%{@lease | "address" => "::1"}],
+            [%{@lease | "expires" => -1}]
+          ] do
+        assert {:error, :unknown} = decode.(%{data | "leases" => rows})
+      end
+    end
+  end
+
+  test "history and comparison projections reject malformed rows and unexpected targets" do
+    for data <- [
+          %{@saved | "service" => "kea"},
+          %{@saved | "current" => "\0"},
+          %{@saved | "params" => %{"private" => @secret}},
+          %{@saved | "revisions" => @saved["revisions"] ++ @saved["revisions"]}
+        ] do
+      assert {:error, :unknown} = ServicePlan.decode(["profile_history", "dnsmasq"], data)
+    end
+
+    for data <- [
+          %{@comparison | "id" => "6"},
+          %{@comparison | "sha256" => "short"},
+          %{@comparison | "current" => String.duplicate("x", 16_385)}
+        ] do
+      assert {:error, :unknown} = ServicePlan.decode(["profile_compare", "dnsmasq", "7"], data)
+    end
+
+    current = %{
+      @saved
+      | "service" => "unbound",
+        "params" => %{"hosts" => [@host], "forwards" => [@forward]}
+    }
+
+    assert {:ok, %{deployable: false, fields: %{"hosts" => [@host]}}} =
+             ServicePlan.decode(["profile_history", "unbound"], current)
+  end
+
   test "the framed edit client rejects invalid profile and mismatched service replies" do
     plan = ["profile_plan", "unbound", "{}"]
     publish = ["profile_publish", "unbound", @digest, "{}"]
@@ -307,6 +558,23 @@ defmodule GaoSenseWeb.ServicePanelTest do
           {service, operation, {:ok, "running"}},
           {service, %{operation | operation: "stop"}, {:error, :unknown}},
           {service, %{operation | status: "stopped"}, {:error, :unknown}},
+          {["leases", "kea"], %{"service" => "kea", "leases" => [], "truncated" => false},
+           {:ok, %{rows: [], truncated: false}}},
+          {["profile_history", "dnsmasq"], @saved,
+           ServicePlan.decode(["profile_history", "dnsmasq"], @saved)},
+          {["profile_compare", "dnsmasq", "7"], @comparison,
+           ServicePlan.decode(["profile_compare", "dnsmasq", "7"], @comparison)},
+          {["profile_restore", "dnsmasq", "7", @digest], %{service: "dnsmasq", sha256: @digest},
+           :ok},
+          {["profile_preview", "dnsmasq"],
+           %{service: "dnsmasq", sha256: @digest, previous: "", content: @current},
+           {:ok, %{digest: @digest, previous: "", content: @current, allowed: true}}},
+          {["profile_deploy", "dnsmasq", @digest],
+           %{service: "dnsmasq", sha256: @digest, status: "running"}, :ok},
+          {["profile_deploy", "dnsmasq", @digest],
+           %{service: "dnsmasq", sha256: @digest, status: "stopped"}, {:error, :unknown}},
+          {["profile_deploy", "dnsmasq", @digest],
+           %{service: "dnsmasq", sha256: @hash, status: "running"}, {:error, :unknown}},
           {["audit"], [], {:ok, []}}
         ] do
       server =

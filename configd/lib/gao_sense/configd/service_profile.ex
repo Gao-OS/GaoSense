@@ -1,8 +1,11 @@
 defmodule GaoSense.Configd.ServiceProfile do
   @moduledoc """
-  Compile one local A record or one IPv4 pool against the current OPNsense
-  XML. Unbound and dnsmasq consume include fragments. Kea consumes a full
-  DHCPv4 file for a single subnet in manual configuration mode.
+  Compile Unbound A records and forwarding zones, or DHCPv4 pools and
+  reservations for a single assigned subnet. Unbound and dnsmasq consume
+  include fragments. Kea consumes a full file in manual configuration mode.
+
+  Lists are complete replacements. The original single-host and single-pool
+  wire formats still produce byte-identical files for existing revisions.
 
   Rendering is pure. The caller checks the result with the daemon's parser
   and rebuilds it from fresh XML before accepting a reviewed digest.
@@ -11,7 +14,11 @@ defmodule GaoSense.Configd.ServiceProfile do
   alias GaoSense.Configd.{Config, NetworkAdapter}
 
   @templates Path.expand("../../../priv/templates", __DIR__)
-  EEx.function_from_file(:defp, :unbound, Path.join(@templates, "service_unbound.eex"), [:record])
+  EEx.function_from_file(:defp, :unbound, Path.join(@templates, "service_unbound.eex"), [
+    :hosts,
+    :forwards
+  ])
+
   EEx.function_from_file(:defp, :dnsmasq, Path.join(@templates, "service_dnsmasq.eex"), [:pool])
   EEx.function_from_file(:defp, :kea, Path.join(@templates, "service_kea.eex"), [:pool])
 
@@ -21,7 +28,10 @@ defmodule GaoSense.Configd.ServiceProfile do
   def render(service, params, xml) when service in ~w(unbound dnsmasq kea) and is_binary(xml) do
     with {:ok, fields} <- decode(params),
          {:ok, tree} <- Config.parse(xml) do
-      content = compile(service, fields, tree)
+      # Omit blank EEx control lines, keeping the final LF of historical files.
+      lines = String.split(compile(service, fields, tree), "\n", trim: true)
+      content = Enum.join(lines, "\n") <> "\n"
+      true = not is_map(params) or byte_size(JSON.encode!(params)) <= 4096
       digest = :crypto.hash(:sha256, [service, 0, xml, 0, content])
       {:ok, %{service: service, content: content, sha256: Base.encode16(digest, case: :lower)}}
     else
@@ -48,33 +58,45 @@ defmodule GaoSense.Configd.ServiceProfile do
     _, _ -> {:error, :invalid_parameters}
   end
 
-  defp decode(params) when is_map(params) and map_size(params) in [3, 5] do
-    if Enum.all?(params, fn {_, v} -> is_binary(v) and byte_size(v) in 1..254 end),
-      do: {:ok, params},
-      else: {:error, :invalid_parameters}
-  end
-
+  defp decode(params) when is_map(params) and map_size(params) in 2..5, do: {:ok, params}
   defp decode(_), do: {:error, :invalid_parameters}
 
-  defp compile("unbound", %{"domain" => domain, "address" => ip, "ttl" => ttl} = fields, tree)
-       when map_size(fields) == 3 do
-    name = canonical(domain)
-    true = byte_size(name) <= 253
-    [_, _ | _] = labels = String.split(name, ".")
-    true = Enum.all?(labels, &Regex.match?(~r/\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/, &1))
-    false = Regex.match?(~r/\A[0-9.]+\z/, name)
-    false = registered?(tree, name)
-    ipv4(ip)
-    unbound(%{domain: name, address: ip, ttl: seconds(ttl, 60..86_400)})
+  defp compile("unbound", %{"domain" => _} = host, tree),
+    do: compile("unbound", %{"hosts" => [host], "forwards" => []}, tree)
+
+  defp compile("unbound", %{"hosts" => hosts, "forwards" => forwards} = fields, tree)
+       when map_size(fields) == 2 and length(hosts) <= 16 and length(forwards) <= 8 and
+              (hosts != [] or forwards != []) do
+    hosts = Enum.map(hosts, &record/1)
+    local = local_addresses(tree)
+    forwards = Enum.map(forwards, &forward(&1, local))
+    names = Enum.map(hosts ++ forwards, & &1.domain)
+    true = distinct?(names)
+    false = registered?(tree, names)
+    false = existing_zone?(tree, Enum.map(forwards, & &1.domain))
+
+    unbound(hosts, forwards)
+  end
+
+  defp compile(service, %{"start" => _, "end" => _} = fields, tree)
+       when service in ~w(dnsmasq kea) and map_size(fields) == 5 do
+    {range, options} = Map.split(fields, ~w(start end))
+    compile(service, Map.merge(options, %{"pools" => [range], "reservations" => []}), tree)
   end
 
   defp compile(
          service,
-         %{"interface" => id, "start" => first, "end" => last, "lease" => lease, "dns" => dns} =
-           fields,
+         %{
+           "interface" => id,
+           "lease" => lease,
+           "dns" => dns,
+           "pools" => pools,
+           "reservations" => reservations
+         } = fields,
          tree
        )
-       when service in ["dnsmasq", "kea"] and map_size(fields) == 5 do
+       when service in ~w(dnsmasq kea) and map_size(fields) == 5 and
+              length(pools) in 1..8 and length(reservations) <= 16 do
     {nic, device} = assignment(tree, id)
     router = field(nic, "ipaddr")
     local = ipv4(router)
@@ -83,20 +105,20 @@ defmodule GaoSense.Configd.ServiceProfile do
       NetworkAdapter.network(router <> "/" <> field(nic, "subnet"))
 
     true = width in 8..30 and net < local and local < broadcast
-    low = ipv4(first)
-    high = ipv4(last)
     server = ipv4(dns)
-    true = net < low and low <= high and high < broadcast
-    false = local in low..high or server in low..high or server in [net, broadcast]
-    false = reserved?(tree, low, high)
-    if service == "dnsmasq", do: check_ranges(tree, low, high)
+    false = server in [net, broadcast]
+    ranges = Enum.map(pools, &range/1)
+    bindings = Enum.map(reservations, &reservation/1)
+    check_addresses(service, tree, ranges, bindings, net, broadcast, server)
+    check_identities(tree, bindings)
+    if service == "dnsmasq", do: check_options(tree, id)
 
     pool = %{
       device: device,
       network: format(net) <> "/" <> Integer.to_string(width),
       mask: format(0xFFFFFFFF - (broadcast - net)),
-      first: first,
-      last: last,
+      ranges: ranges,
+      reservations: bindings,
       router: router,
       dns: dns,
       lease: seconds(lease, 600..604_800)
@@ -105,7 +127,46 @@ defmodule GaoSense.Configd.ServiceProfile do
     if service == "kea", do: kea(pool), else: dnsmasq(pool)
   end
 
-  defp assignment(tree, id) do
+  @label ~r/\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/
+
+  defp domain(text) when byte_size(text) in 1..254 do
+    name = canonical(text)
+    true = byte_size(name) <= 253
+    [_, _ | _] = labels = String.split(name, ".")
+    true = Enum.all?(labels, &Regex.match?(@label, &1))
+    false = Regex.match?(~r/\A[0-9.]+\z/, name)
+    name
+  end
+
+  defp record(%{"domain" => name, "address" => ip, "ttl" => ttl} = row)
+       when map_size(row) == 3 do
+    ipv4(ip)
+    %{domain: domain(name), address: ip, ttl: seconds(ttl, 60..86_400)}
+  end
+
+  defp forward(%{"domain" => name, "address" => ip} = row, local) when map_size(row) == 2 do
+    false = ipv4(ip) in local
+    %{domain: domain(name), address: ip}
+  end
+
+  defp range(%{"start" => first, "end" => last} = row) when map_size(row) == 2,
+    do: %{first: first, last: last}
+
+  defp reservation(%{"mac" => mac, "address" => ip, "hostname" => host} = row)
+       when map_size(row) == 3 and byte_size(mac) == 17 and byte_size(host) in 1..63 do
+    mac = String.downcase(mac, :ascii)
+    true = Regex.match?(~r/\A[a-f0-9][02468ace](?::[a-f0-9]{2}){5}\z/, mac)
+    false = mac == "00:00:00:00:00:00"
+    host = String.downcase(host, :ascii)
+    true = Regex.match?(@label, host)
+    # These tokens are directives or lease durations in dnsmasq's dhcp-host syntax.
+    false = host in ["ignore", "infinite", "wpad"] or Regex.match?(~r/\A[0-9]+[wdhms]?\z/, host)
+    %{mac: mac, address: ip, hostname: host}
+  end
+
+  defp distinct?(items), do: length(items) == MapSet.size(MapSet.new(items))
+
+  defp assignment(tree, id) when byte_size(id) in 3..8 do
     true = Regex.match?(~r/\A(?:lan|opt[1-9][0-9]{0,4})\z/, id)
     [interfaces] = Config.select(tree, ["interfaces"])
     [nic] = Config.select(interfaces, [id])
@@ -119,7 +180,7 @@ defmodule GaoSense.Configd.ServiceProfile do
 
   defp canonical(name), do: name |> String.downcase(:ascii) |> String.replace_suffix(".", "")
 
-  defp registered?(tree, name) do
+  defp registered?(tree, names) do
     entries =
       Config.select(tree, ["system"]) ++
         Config.select(tree, ~w(OPNsense unboundplus hosts host)) ++
@@ -129,51 +190,135 @@ defmodule GaoSense.Configd.ServiceProfile do
       host = field(node, "hostname")
       zone = field(node, "domain") || ""
       fqdn = if host in [nil, ""], do: zone, else: host <> "." <> zone
-      field(node, "enabled") != "0" and canonical(fqdn) == name
+
+      field(node, "enabled") != "0" and
+        (canonical(fqdn) in names or
+           (host == "*" and Enum.any?(names, &String.ends_with?(&1, "." <> canonical(zone)))))
+    end)
+  end
+
+  defp existing_zone?(_, []), do: false
+
+  defp existing_zone?(tree, names) do
+    entries =
+      Config.select(tree, ~w(OPNsense unboundplus dots dot)) ++
+        Config.select(tree, ~w(OPNsense unboundplus domains domain))
+
+    Enum.any?(entries, fn node ->
+      field(node, "enabled") != "0" and canonical(field(node, "domain") || "") in names
+    end)
+  end
+
+  # Check pools and single-address reservations together. Adjacent ranges are
+  # valid, sharing even one endpoint would allow competing offers.
+  defp check_addresses(service, tree, ranges, bindings, net, broadcast, dns) do
+    intervals =
+      Enum.map(ranges, &{ipv4(&1.first), ipv4(&1.last)}) ++
+        Enum.map(bindings, fn %{address: ip} ->
+          n = ipv4(ip)
+          {n, n}
+        end)
+
+    reserved =
+      [dns | local_addresses(tree)] ++
+        addresses(
+          values(tree, [
+            ~w(dnsmasq hosts ip),
+            ~w(OPNsense Kea dhcp4 reservations reservation ip_address),
+            ~w(OPNsense Gateways gateway_item gateway)
+          ])
+        )
+
+    Enum.reduce(Enum.sort(intervals), net, fn {low, high}, previous ->
+      true = previous < low and low <= high and high < broadcast
+      false = Enum.any?(reserved, &(&1 in low..high))
+      high
+    end)
+
+    if service == "dnsmasq", do: check_ranges(tree, intervals)
+  end
+
+  defp check_identities(_, []), do: :ok
+
+  defp check_identities(tree, bindings) do
+    macs = Enum.map(bindings, & &1.mac)
+    hosts = Enum.map(bindings, & &1.hostname)
+    true = distinct?(macs) and distinct?(hosts)
+
+    existing_macs =
+      values(tree, [
+        ~w(dnsmasq hosts hwaddr),
+        ~w(OPNsense Kea dhcp4 reservations reservation hw_address)
+      ])
+
+    existing_hosts =
+      values(tree, [
+        ~w(system hostname),
+        ~w(dnsmasq hosts host),
+        ~w(OPNsense Kea dhcp4 reservations reservation hostname)
+      ])
+
+    false =
+      Enum.any?(existing_macs, fn mac ->
+        (mac |> String.downcase(:ascii) |> String.replace("-", ":")) in macs
+      end)
+
+    false =
+      Enum.any?(existing_hosts, fn host ->
+        (host |> canonical() |> String.split(".", parts: 2) |> hd()) in hosts
+      end)
+  end
+
+  # In dnsmasq a tag derived from the interface or a host takes priority
+  # over a range tag. Untagged defaults can coexist with our scoped options.
+  defp check_options(tree, id) do
+    Enum.each(Config.select(tree, ~w(dnsmasq dhcp_options)), fn option ->
+      if field(option, "type") == "set" and field(option, "option") in ["3", "6"] do
+        interface = field(option, "interface")
+        tagged = field(option, "tag") not in [nil, ""]
+        false = interface == id or (interface in [nil, ""] and tagged)
+      end
     end)
   end
 
   # Dnsmasq loads all local fragments alongside the generated ranges. Kea
   # is a standalone replacement and never inherits those ranges.
-  defp check_ranges(tree, low, high) do
-    for pool <- Config.select(tree, ~w(dnsmasq dhcp_ranges)) do
+  defp check_ranges(tree, intervals) do
+    Enum.each(Config.select(tree, ~w(dnsmasq dhcp_ranges)), fn pool ->
       first = field(pool, "start_addr")
 
       unless String.contains?(first, ":") do
         left = ipv4(first)
         last = field(pool, "end_addr")
         right = if last in [nil, ""], do: left, else: ipv4(last)
-        true = left <= right and (right < low or left > high)
+        true = left <= right
+        true = Enum.all?(intervals, fn {low, high} -> right < low or left > high end)
       end
-    end
+    end)
   end
 
-  defp reserved?(tree, low, high) do
-    paths = [
-      ~w(dnsmasq hosts ip),
-      ~w(OPNsense Kea dhcp4 reservations reservation ip_address),
-      ~w(OPNsense Gateways gateway_item gateway),
-      ~w(virtualip vip subnet)
-    ]
-
-    [interfaces] = Config.select(tree, ["interfaces"])
-
+  defp local_addresses(tree) do
     assigned =
-      for %Config{} = nic <- interfaces.content, ip <- Config.select(nic, ["ipaddr"]), do: ip
+      for section <- Config.select(tree, ["interfaces"]),
+          %Config{} = nic <- section.content,
+          ip <- Config.select(nic, ["ipaddr"]),
+          do: ip
 
-    (assigned ++ Enum.flat_map(paths, &Config.select(tree, &1)))
-    |> Enum.any?(fn node ->
-      Config.text(node)
-      |> String.split(",", trim: true)
-      |> Enum.any?(fn value ->
-        ip = String.trim(value)
+    addresses(values(assigned ++ Config.select(tree, ~w(virtualip vip subnet))))
+  end
 
-        case NetworkAdapter.network(ip <> "/32") do
-          {_, _, n, 32} -> n in low..high
-          _ -> false
-        end
-      end)
-    end)
+  defp addresses(values) do
+    for ip <- values,
+        {_, _, n, 32} <- [NetworkAdapter.network(ip <> "/32")],
+        do: n
+  end
+
+  defp values(tree, paths), do: values(Enum.flat_map(paths, &Config.select(tree, &1)))
+
+  defp values(nodes) do
+    for node <- nodes,
+        value <- String.split(Config.text(node), ",", trim: true),
+        do: String.trim(value)
   end
 
   defp field(tree, key) do
@@ -183,7 +328,7 @@ defmodule GaoSense.Configd.ServiceProfile do
     end
   end
 
-  defp seconds(text, allowed) do
+  defp seconds(text, allowed) when byte_size(text) in 1..6 do
     true = Regex.match?(~r/\A[1-9][0-9]{0,5}\z/, text)
     n = String.to_integer(text)
     true = n in allowed

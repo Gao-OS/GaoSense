@@ -144,6 +144,41 @@ client() {
     /usr/sbin/chroot -u "$account" -g _gaosense -G _gaosense / \
         /usr/local/bin/python3 -I -B -c "$(cat "$media/edit.py")" "$(id -u "$account")" "$@"
 }
+deploy_dhcp() {
+    step "Enabling the lab DHCPv4 deployment marker"
+    profiles=/usr/local/etc/gaosense-services/dnsmasq
+    fragment=/usr/local/etc/dnsmasq.conf.d/gaosense.conf
+    rc=/usr/local/etc/rc.d/dnsmasq
+    test ! -e "$fragment"
+    "$rc" status
+    printf '%s\n' dnsmasq-v1 > "$profiles/enable-live"
+    cat "$operator" "$secret" | client _gaosense activate
+    test "$(stat -f '%u/%Lp/%l' "$fragment")" = 0/600/1
+    cmp "$profiles/current.conf" "$fragment"
+    step "Injecting one failed restart in the disposable guest"
+    # Restore the real script before reporting failure. The rollback has to
+    # put back the first fragment and actually restart the packaged service.
+    cp -p "$rc" "$rc.gs-original"
+    cat > "$rc" <<'FAILED_RESTART'
+#!/bin/sh
+if [ "$1" = restart ]; then
+    /bin/mv -f "$0.gs-original" "$0"
+    exit 1
+fi
+exec "$0.gs-original" "$@"
+FAILED_RESTART
+    cat "$operator" "$secret" | client _gaosense rollback
+    test ! -e "$rc.gs-original"
+    "$rc" status
+    cmp "$profiles/current.conf" "$fragment"
+    grep -qF '192.168.1.42,printer,3600' "$fragment"
+    rm "$profiles/enable-live"
+    step "DHCP client on $nic"
+    read -r result
+    test "$result" = GS-LEASED
+    gaosense-gateway leases dnsmasq | grep -qF '192.168.1.42'
+    step "Verified active lease through the watchdog"
+}
 stage_policy() {
     step "Planning the isolated TCP block rule"
     summary=$(gaosense-pf plan < "$media/policy.json")
@@ -261,6 +296,7 @@ first)
     test "$(sha256 -q "$backups"/config-*.xml)" = "$before"
     grep -qF '<ipaddr>192.168.1.9</ipaddr>' "$xml"
     stage_policy
+    deploy_dhcp
     step "Reloading the stock parent and checking the single delegation"
     reload
     check_hooks 1
@@ -291,6 +327,10 @@ second)
     test "$(stat -f '%u/%Lp' /usr/local/etc/gaosense-audit)" = 0/700
     gaosense-gateway audit | grep -qF '"action":"profile.publish"'
     gaosense-gateway audit | grep -qF '"action":"firewall.confirm"'
+    step "Checking persistent DNS revisions and DHCP deployment"
+    gaosense-gateway profile_compare unbound 2 | grep -qF 'corp.example.org'
+    cmp /usr/local/etc/gaosense-services/dnsmasq/current.conf /usr/local/etc/dnsmasq.conf.d/gaosense.conf
+    /usr/local/etc/rc.d/dnsmasq status
     step "Verifying disabled edit listener after reboot"
     client _gaosense disabled
     step "Restoring the previous empty policy after reboot"
@@ -303,6 +343,8 @@ second)
     empty_anchor
     check_hooks 1
     "$watchdog" onestop
+    rm /usr/local/etc/dnsmasq.conf.d/gaosense.conf
+    /usr/local/etc/rc.d/dnsmasq restart
     rm "$marker" "$operator" /etc/rc.conf.d/gaosense_gateway
     reload
     check_hooks 0

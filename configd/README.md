@@ -19,7 +19,10 @@ kernel data or legacy output compatibility.
 
 | Operation | Inputs and result |
 | --- | --- |
-| `system.overview` | Independent of import. CPU usage over 200 ms, CPU count, memory totals, FreeBSD release and uptime. The upstream `system.status` action remains with OPNsense. |
+| `system.overview` | Independent of import. CPU usage over 200 ms, CPU count, memory totals, FreeBSD release and uptime |
+| `system.status` | Disk-space severity for the root mount only. Uses the OPNsense warning and critical thresholds. Other alert providers stay with OPNsense. |
+| `system.sysctl.defaults` | 55 literal numeric defaults shared by the pinned snapshots. Omits three settings dependent on live XML. |
+| `openssh.query` | Five lists from the local SSH client, covering key exchange, MACs, ciphers, keys and key signatures |
 | `system.diag.disk`, `system.show.swapinfo`, `system.show.vmstat_mem` | Mounted filesystem usage, swap devices and allocator or zone data from fixed FreeBSD probes |
 | `system.cpu.stream` | No argument or `1`. Returns one CPU sample over one second. No open stream. |
 | `system.sysctl.values`, `system.sysctl.gather` | Select a comma-separated subset of the 11 [permitted fields](lib/gao_sense/configd/system_info.ex), or gather all 11 with no arguments |
@@ -36,7 +39,7 @@ kernel data or legacy output compatibility.
 | `interface.show.sockets`, `interface.dump.sockstat` | Protocol counts limited to visible kernel sockets or descriptors. Peer addresses, ports and processes are omitted. |
 | `interface.settings.gen_duid` | Preview DUIDs for a local MAC or an IPv4 neighbor already in the ARP table. No client file is installed. |
 | `services.list` | Independent of import. Discover installed programs from the fixed registry. Operations describe capabilities, subject to definition checks. |
-| `*.status` for eight [registered names](../docs/action-migration.md#native-30) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
+| `*.status` for eight [registered names](../docs/action-migration.md#native-31) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
 | `configd.lookup`, `configd.actions` | Look up a dotted or space-separated name, or list the sanitized catalog with no argument or `json` |
 | `dnsmasq.list.dhcp_options`, `dnsmasq.list.dhcp_options6`, `kea.list.dhcp_options`, `kea.list.dhcp_options6` | Installed IANA DHCP option catalogs for IPv4 and IPv6. Dnsmasq also merges its own help output. |
 | `hostwatch.dump`, `hostwatch.dump_full` | Current passive ARP/NDP neighbors. The full view also adds vendor names. No archived discovery data. |
@@ -84,6 +87,40 @@ for PF diagnostics, `interface.show.bpf` and these bounded reads.
 | `ntpd.status`, `syslog.stats` | Numeric NTP peer view or syslog-ng counters without source IDs |
 | `wireguard.show`, `wireguard.showhandshake` | Peer transfer bytes or latest handshake timestamps. Never requests a key dump. |
 | `firmware.local`, `zfs.snapshot.supported`, `zfs.snapshot.list` | Installed package metadata, root filesystem support or boot environments. No remote package checks or ZFS writes. |
+
+The following operator reads also require exact action definitions. Run
+`gaosense-filter ACTION [ARG]` on the appliance as root. Each call returns one
+JSON value. The [probe list](lib/gao_sense/configd/operator_probe.ex) fixes
+every source. An absent package, insufficient permissions or an oversized
+response may make a diagnostic unavailable.
+
+| Operation | Result and optional limits |
+| --- | --- |
+| `auth.list.groups` | Local groups, numeric GIDs and resolved member names from XML |
+| `captiveportal.status`, `monit.check` | Captive portal API dispatcher process status, or syntax check on the existing Monit file. No setup, chmod or restart. |
+| `interface.gateways.status` | Read up to 32 dpinger sockets for measured delay, variation and packet loss. No threshold inference for gateways without a sample. |
+| `interface.capture.list`, `interface.ping.list`, `interface.ping.view UUID` | Job UUIDs, settings file sizes and timestamps, or up to 100 ping summaries from the local log. No new packets or signals. |
+| `ipsec.list.pools`, `ipsec.list.leases` | Pool counts or assigned addresses and online flags. No lease identities. |
+| `ipsec.list.legacy_vti`, `ipsec.list.status`, `ipsec.list.spd` | Enabled legacy route-based XML pairs, active IKE association headers or policy selectors |
+| `wireguard.showconf` | Interface names, listen ports and marks. Reads individual fields without requesting keys. |
+| `shaper.stats`, `netflow.cache.stats` | IPFW pipe and queue rule counters, or counts of distinct sources, destinations and packets for up to 16 NetFlow nodes |
+| `health.list`, `health.fetch NAME` | Installed RRD names and topics, or one hour of AVERAGE samples. Unknown values remain null. |
+| `ids.list.alertlogs`, `ids.query.alerts [N]` | Suricata file metadata, or recent event times, signature IDs, actions and severities |
+| `filter.read.log [N]`, `filter.stream.log [N]` | Recent filter decisions or one second of new decisions. Omits endpoints, ruleset labels and payloads. |
+| `system.diag.log [N]`, `system.diag.log_stream [N]`, `system.diag.log_live [N]` | Recent RFC 5424 headers, a tabular text projection or a one-second sample. The three names stay catalog-only on stock 26.7 because access groups differ. |
+
+Log samples use the newest file and up to 512 KiB of complete lines.
+`N` defaults to 50 and may range from 1 to 200. The stream operations
+finish after a single bounded response.
+
+| Offline firmware read | Result |
+| --- | --- |
+| `firmware.product`, `firmware.plugin NAME` | Public product identity fields or a named installed version marker |
+| `firmware.changelog.current`, `firmware.changelog.latest`, `firmware.changelog.list` | Installed version without patch suffix, highest local version in the current series or the cached index |
+| `firmware.changelog.date VERSION`, `firmware.changelog.text VERSION`, `firmware.changelog.html VERSION` | Date or document for an indexed version. Treat document content as data. |
+| `firmware.details PACKAGE`, `firmware.remote`, `firmware.tiers` | Package summary, repository inventory or product-tier annotations. Uses cached pkg metadata with updates disabled. |
+| `firmware.license PACKAGE` | Installed package license texts, up to 16 files |
+| `firmware.status`, `firmware.log.show` | Up to 100 recognized events from the progress file or retained log. Excludes log lines, URLs and credentials. |
 
 ### Local network operations
 

@@ -39,6 +39,17 @@ defmodule GaoSense.Configd.PrivateFiles do
     end
   end
 
+  # A rename may be visible even if the directory sync subsequently fails.
+  def replace(path, body) do
+    dir = Path.dirname(path)
+
+    with :ok <- temporary(dir, body, &File.rename(&1, path)) do
+      if sync(dir) == :ok, do: :ok, else: {:error, :unconfirmed}
+    else
+      _ -> {:error, :storage}
+    end
+  end
+
   def temporary(dir, body, use_file) do
     path = Path.join(dir, ".stage-" <> Base.url_encode64(:crypto.strong_rand_bytes(18)))
 

@@ -1,0 +1,90 @@
+#!/bin/sh
+# PID 1 inside the disposable initramfs only.
+[ "$$" -eq 1 ] && [ -f /veth.ko ] && [ -f /kea ] || exit 1
+set -eu
+export PATH=/bin KEA_LOCKFILE_DIR=/run/kea KEA_PIDFILE_DIR=/run/kea
+/bin/busybox --install -s /bin
+trap 'poweroff -f' EXIT
+mount -t devtmpfs dev /dev
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+printf 'root:x:0:0:root:/:/bin/sh\nunbound:x:102:102::/:/bin/false\nnobody:x:65534:65534::/:/bin/false\n' >/etc/passwd
+printf 'root:x:0:\nunbound:x:102:\nnogroup:x:65534:\n' >/etc/group
+
+# veth0 emulates DHCP clients. The guest has no physical or virtual uplink.
+insmod /veth.ko
+ip link add vtnet0 type veth
+ip addr add 192.168.1.9/24 dev vtnet0
+ip addr add 192.168.1.2/24 dev vtnet0
+ip link set vtnet0 up
+ip link set lo up
+unbound-checkconf /unbound
+dnsmasq --test --conf-file=/dnsmasq
+kea-dhcp4 -t /kea
+
+cat >/report <<'END'
+#!/bin/sh
+if [ "$1" = bound ]; then
+    echo "$ip $hostname $router $dns $lease" >>/tmp/leases
+fi
+END
+chmod 755 /report
+probe() {
+    : >/tmp/leases
+    for suffix in 42 43 44 45; do
+        ip link set veth0 down
+        ip link set veth0 address 02:00:00:00:00:$suffix
+        ip link set veth0 up
+        udhcpc -i veth0 -B -q -t 3 -T 2 -n -s /report
+    done
+    cat /tmp/leases
+    # The two dynamic clients can acquire the singleton pools in either order.
+    [ "$(sed -n 1p /tmp/leases)" = "192.168.1.42 printer 192.168.1.9 192.168.1.9 3600" ]
+    [ "$(sed -n 2p /tmp/leases)" = "192.168.1.43 fax 192.168.1.9 192.168.1.9 3600" ]
+    grep -Fxq "192.168.1.210  192.168.1.9 192.168.1.9 3600" /tmp/leases
+    grep -Fxq "192.168.1.235  192.168.1.9 192.168.1.9 3600" /tmp/leases
+    echo "$1 reservations, both pools and DHCP options passed"
+}
+
+cat >/unbound.conf <<'END'
+server:
+    directory: "/etc/unbound"
+    use-syslog: no
+    interface: 127.0.0.1
+    do-ip6: no
+    module-config: "iterator"
+    pidfile: /tmp/unbound.pid
+include: "/unbound"
+END
+mkdir /etc/dnsmasq.conf.d
+cp /dnsmasq /etc/dnsmasq.conf.d/gaosense.conf
+cat >/dnsmasq.conf <<'END'
+conf-dir=/etc/dnsmasq.conf.d,*.conf
+dhcp-option=6,0.0.0.0
+END
+dnsmasq --no-daemon --listen-address=192.168.1.2 --except-interface=lo --bind-interfaces \
+    --no-resolv --no-hosts --conf-file=/dnsmasq.conf --no-ping --address=/corp.example.org/192.168.1.47 &
+dns=$!
+unbound -d -c /unbound.conf &
+unb=$!
+sleep 1
+query() {
+    nslookup -type=A -retry=2 -timeout=2 "$1" 127.0.0.1 >/tmp/answer
+    cat /tmp/answer
+    grep -Fxq "Address: $2" /tmp/answer
+}
+query edge.example.test 192.168.1.10
+query printer.example.test 192.168.1.42
+query web.corp.example.org 192.168.1.47
+probe dnsmasq
+kill "$dns" "$unb"
+wait "$dns"
+wait "$unb"
+
+kea-dhcp4 -c /kea &
+kea=$!
+sleep 2
+probe Kea
+kill "$kea"
+wait "$kea"
+echo 'GaoSense profile packet trial passed'

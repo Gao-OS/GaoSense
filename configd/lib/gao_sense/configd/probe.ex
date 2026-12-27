@@ -35,10 +35,18 @@ defmodule GaoSense.Configd.Probe do
     mbuf: ~w(/usr/bin/netstat -m --libxo json)
   }
 
-  def run(id) when is_map_key(@commands, id) do
+  def run({:ssh, query}) when query in ~w(kex mac cipher key key-sig) do
+    path = if File.regular?("/usr/local/bin/ssh"), do: "/usr/local/bin/ssh", else: "/usr/bin/ssh"
+    command([path, "-Q", query])
+  end
+
+  def run(id) when is_map_key(@commands, id), do: command(Map.fetch!(@commands, id))
+  def run(_), do: {:error, :unsupported}
+
+  defp command(argv) do
     if :os.type() == {:unix, :freebsd} do
       env = for {key, _} <- System.get_env(), do: {key, nil}
-      args = ["-k", "1", "2" | Map.fetch!(@commands, id)]
+      args = ["-k", "1", "2" | argv]
 
       case System.cmd("/bin/timeout", args,
              env: env,
@@ -55,6 +63,4 @@ defmodule GaoSense.Configd.Probe do
     :throw, :too_large -> {:error, :too_large}
     _, _ -> {:error, :unavailable}
   end
-
-  def run(_), do: {:error, :unsupported}
 end

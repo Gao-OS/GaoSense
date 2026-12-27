@@ -124,6 +124,53 @@ defmodule GaoSense.Configd.Services do
       Actions.mode(action, definition) == :local
   end
 
+  # A service profile changes DHCP behavior. Require the rc.d process to
+  # own a DHCPv4 listener, not just a pidfile or a successful exit code.
+  @doc false
+  def dnsmasq_pid do
+    with :ok <- approved_restart(),
+         {:ok, %{status: :running}} <- status("dnsmasq", :full),
+         {:ok, 0, text} <- invoke("/usr/bin/sockstat", ~w(-4 -l -P udp -p 67), "3", true),
+         [pid] <- dnsmasq_listeners(text),
+         {:ok, %{type: :regular, size: n}} when n in 1..32 <- File.lstat("/var/run/dnsmasq.pid"),
+         {:ok, bytes} <- File.read("/var/run/dnsmasq.pid"),
+         true <- String.trim(bytes) == pid do
+      {:ok, pid}
+    else
+      _ -> {:error, :unavailable}
+    end
+  end
+
+  @doc false
+  def dnsmasq_listeners(text) do
+    for row <- String.split(text, "\n"),
+        [_, "dnsmasq", pid, _, "udp4", addr | _] <- [String.split(row)],
+        Regex.match?(~r/\A[1-9][0-9]*\z/, pid),
+        String.ends_with?(addr, ":67"),
+        uniq: true,
+        do: pid
+  end
+
+  defp approved_restart do
+    with {:ok, definitions} <- Import.inventory(@actions),
+         true <- authorized?("dnsmasq.restart", definitions["dnsmasq.restart"]) do
+      :ok
+    else
+      _ -> {:error, :denied}
+    end
+  end
+
+  @doc false
+  def restart_dnsmasq do
+    with {:ok, exe, "restart"} <- resolve("dnsmasq", "restart"),
+         :ok <- approved_restart(),
+         {:ok, 0, _} <- run(exe, "restart") do
+      :ok
+    else
+      _ -> {:error, :unconfirmed}
+    end
+  end
+
   # Never retry a mutation, even when the postcondition cannot be confirmed.
   defp verify({:ok, 0, _}, verb) when verb in ~w(start restart reload), do: :ok
 

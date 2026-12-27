@@ -210,6 +210,7 @@ defmodule GaoSense.Configd.Inspection do
     packages: ["/usr/local/sbin/pkg", "query", "%n %v %o %k %a"]
   }
   @pids %{
+    portal_pid: "/var/run/lighttpd-api-dispatcher.pid",
     charon_pid: "/var/run/charon.pid",
     radvd_pid: "/var/run/radvd.pid",
     flowd_pid: "/var/run/flowd_aggregate.pid"
@@ -251,6 +252,8 @@ defmodule GaoSense.Configd.Inspection do
     true = verb in Map.values(@unbound)
     command(["/usr/local/sbin/unbound-control", "-c", "/var/unbound/unbound.conf", verb])
   end
+
+  def read(id), do: GaoSense.Configd.OperatorProbe.read(id, &command/1, &regular/2)
 
   defp command(args) do
     env = for {key, _} <- System.get_env(), do: {key, nil}

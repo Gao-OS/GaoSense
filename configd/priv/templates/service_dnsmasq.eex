@@ -1,3 +1,8 @@
-dhcp-range=tag:<%= pool.device %>,set:gaosense,<%= pool.first %>,<%= pool.last %>,<%= pool.mask %>,<%= pool.lease %>
+<%= for range <- pool.ranges do %>
+dhcp-range=tag:<%= pool.device %>,set:gaosense,<%= range.first %>,<%= range.last %>,<%= pool.mask %>,<%= pool.lease %>
+<% end %>
+<%= for host <- pool.reservations do %>
+dhcp-host=<%= host.mac %>,set:gaosense,tag:<%= pool.device %>,<%= host.address %>,<%= host.hostname %>,<%= pool.lease %>
+<% end %>
 dhcp-option=tag:gaosense,option:router,<%= pool.router %>
 dhcp-option=tag:gaosense,option:dns-server,<%= pool.dns %>

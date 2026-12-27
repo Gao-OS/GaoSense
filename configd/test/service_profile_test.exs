@@ -186,4 +186,264 @@ defmodule GaoSense.Configd.ServiceProfileTest do
     assert {:error, :invalid_parameters} = render("dnsmasq", overlapping)
     assert {:ok, _} = render("kea", overlapping)
   end
+
+  @forward %{"domain" => "Corp.Example.org.", "address" => "192.168.1.208"}
+  @dns %{"hosts" => [@host], "forwards" => [@forward]}
+  @range Map.take(@pool, ~w(start end))
+  @extra %{"start" => "192.168.1.230", "end" => "192.168.1.250"}
+  @printer %{"mac" => "02:00:00:00:00:AB", "address" => "192.168.1.201", "hostname" => "Printer"}
+  @fax %{"mac" => "02:00:00:00:00:AC", "address" => "192.168.1.202", "hostname" => "Fax"}
+  @dhcp Map.merge(Map.drop(@pool, ~w(start end)), %{
+          "pools" => [@range, @extra],
+          "reservations" => [@printer, @fax]
+        })
+
+  test "single-item lists preserve historical content and review hashes for each service" do
+    assert {:ok, old} = render("unbound", @host)
+    assert {:ok, ^old} = render("unbound", %{@dns | "forwards" => []})
+
+    for svc <- ~w(kea dnsmasq) do
+      assert {:ok, old} = render(svc, @pool)
+      assert {:ok, ^old} = render(svc, %{@dhcp | "pools" => [@range], "reservations" => []})
+    end
+  end
+
+  test "Unbound canonicalizes multiple local and forwarding records without changing DNSSEC" do
+    hosts = [@host, %{@host | "domain" => "fax.example.test", "address" => "192.168.1.202"}]
+    zones = [@forward, %{@forward | "domain" => "site.example.net"}]
+    data = JSON.encode!(%{"hosts" => hosts, "forwards" => zones})
+    assert {:ok, %{content: content, sha256: sha}} = render("unbound", data)
+
+    assert content == """
+           server:
+               local-data: "pc.example.test. 300 IN A 192.168.1.130"
+               local-data: "fax.example.test. 300 IN A 192.168.1.202"
+           forward-zone:
+               name: "corp.example.org."
+               forward-addr: 192.168.1.208
+           forward-zone:
+               name: "site.example.net."
+               forward-addr: 192.168.1.208
+           """
+
+    assert {:ok, %{content: "forward-zone:" <> _, sha256: changed}} =
+             render("unbound", %{@dns | "hosts" => []})
+
+    refute sha == changed
+  end
+
+  test "Unbound rejects conflicting DNS names, self-forwarding, malformed rows and nested duplicate keys" do
+    for bad <- [
+          %{"hosts" => [], "forwards" => []},
+          %{@dns | "hosts" => %{}},
+          %{@dns | "hosts" => [@host, %{@host | "domain" => "pc.example.test"}]},
+          %{@dns | "forwards" => [@forward, %{@forward | "domain" => "CORP.EXAMPLE.ORG"}]},
+          %{@dns | "forwards" => [%{@forward | "domain" => @host["domain"]}]},
+          %{@dns | "forwards" => [%{@forward | "address" => "192.168.1.129"}]},
+          %{@dns | "forwards" => [%{@forward | "address" => "192.168.1.2@853"}]},
+          %{@dns | "forwards" => [%{@forward | "domain" => "."}]},
+          %{@dns | "forwards" => [%{@forward | "domain" => "ok.test\nserver:"}]},
+          %{@dns | "forwards" => [Map.put(@forward, "port", "53")]},
+          Map.put(@dns, "extra", []),
+          ~s({"hosts":[],"forwards":[{"domain":"a.test","domain":"b.test","address":"10.0.0.1"}]})
+        ] do
+      assert {:error, :invalid_parameters} = render("unbound", bad)
+    end
+  end
+
+  test "Unbound protects active XML aliases, wildcard overrides, forwarding policies and local VIPs" do
+    for part <- [
+          "<dots><dot><enabled>1</enabled><domain>corp.example.org</domain><type>dot</type></dot></dots>",
+          "<domains><domain><enabled>1</enabled><domain>corp.example.org</domain></domain></domains>",
+          "<aliases><alias><enabled>1</enabled><hostname>PC</hostname><domain>example.test</domain></alias></aliases>",
+          "<hosts><host><enabled>1</enabled><hostname>*</hostname><domain>example.test</domain></host></hosts>"
+        ] do
+      xml =
+        String.replace(
+          @xml,
+          "</opnsense>",
+          "<OPNsense><unboundplus>#{part}</unboundplus></OPNsense></opnsense>"
+        )
+
+      assert {:error, :invalid_parameters} = render("unbound", @dns, xml)
+      disabled = String.replace(part, "<enabled>1</enabled>", "<enabled>0</enabled>")
+      assert {:ok, _} = render("unbound", @dns, String.replace(xml, part, disabled))
+    end
+
+    xml =
+      String.replace(
+        @xml,
+        "</opnsense>",
+        "<virtualip><vip><subnet>192.168.1.208</subnet></vip></virtualip></opnsense>"
+      )
+
+    assert {:error, :invalid_parameters} = render("unbound", @dns, xml)
+  end
+
+  test "dnsmasq only tags reservations for the intended device and Kea binds in the same subnet" do
+    data = JSON.encode!(@dhcp)
+    assert {:ok, %{content: text}} = render("dnsmasq", data)
+
+    assert text == """
+           dhcp-range=tag:vtnet0,set:gaosense,192.168.1.210,192.168.1.229,255.255.255.128,3600
+           dhcp-range=tag:vtnet0,set:gaosense,192.168.1.230,192.168.1.250,255.255.255.128,3600
+           dhcp-host=02:00:00:00:00:ab,set:gaosense,tag:vtnet0,192.168.1.201,printer,3600
+           dhcp-host=02:00:00:00:00:ac,set:gaosense,tag:vtnet0,192.168.1.202,fax,3600
+           dhcp-option=tag:gaosense,option:router,192.168.1.129
+           dhcp-option=tag:gaosense,option:dns-server,192.168.1.129
+           """
+
+    assert {:ok, %{content: json}} = render("kea", data)
+    [subnet] = JSON.decode!(json)["Dhcp4"]["subnet4"]
+
+    assert subnet["pools"] == [
+             %{"pool" => "192.168.1.210 - 192.168.1.229"},
+             %{"pool" => "192.168.1.230 - 192.168.1.250"}
+           ]
+
+    assert subnet["reservations"] == [
+             %{
+               "hw-address" => "02:00:00:00:00:ab",
+               "ip-address" => "192.168.1.201",
+               "hostname" => "printer"
+             },
+             %{
+               "hw-address" => "02:00:00:00:00:ac",
+               "ip-address" => "192.168.1.202",
+               "hostname" => "fax"
+             }
+           ]
+  end
+
+  test "pools and bindings share a single collision check including both endpoints and XML" do
+    for svc <- ~w(kea dnsmasq),
+        bad <- [
+          %{@dhcp | "pools" => []},
+          %{@dhcp | "pools" => [@range, %{@extra | "start" => "192.168.1.229"}]},
+          %{@dhcp | "pools" => [%{@extra | "start" => "192.168.1.251"}]},
+          %{@dhcp | "pools" => [Map.put(@range, "mode", "static")]},
+          %{@dhcp | "dns" => "192.168.1.201"},
+          %{@dhcp | "reservations" => [@printer, %{@fax | "hostname" => "PRINTER"}]},
+          %{@dhcp | "reservations" => [@printer, %{@fax | "mac" => "02:00:00:00:00:ab"}]},
+          %{@dhcp | "reservations" => [@printer, %{@fax | "address" => "192.168.1.201"}]},
+          %{@dhcp | "reservations" => [Map.put(@printer, "extra", "bad")]},
+          %{@dhcp | "reservations" => [Map.delete(@printer, "mac")]},
+          Map.put(@dhcp, "domain", "example.org")
+        ] do
+      assert {:error, :invalid_parameters} = render(svc, bad)
+    end
+
+    collides = %{@dhcp | "reservations" => [%{@printer | "address" => "192.168.1.199"}]}
+    assert {:error, :invalid_parameters} = render("dnsmasq", collides)
+    assert {:ok, _} = render("kea", collides)
+  end
+
+  test "MACs, hostnames and static addresses have strict DHCP syntax and scope" do
+    for {key, values} <- [
+          {"address",
+           ~w(192.168.1.1 192.168.1.128 192.168.1.129 192.168.1.209 192.168.1.210 192.168.1.250 192.168.1.255 192.168.2.1 192.168.1.01)},
+          {"mac",
+           [
+             "ff:ff:ff:ff:ff:ff",
+             "01:00:00:00:00:01",
+             "00:00:00:00:00:00",
+             "00:11:22:33:44",
+             "02:00:00:00:00:zz"
+           ]},
+          {"hostname",
+           [
+             "ignore",
+             "Infinite",
+             "wpad",
+             "42",
+             "20h",
+             "router",
+             "host.test",
+             "bad,name",
+             "x\nserver=",
+             "-printer",
+             String.duplicate("x", 64)
+           ]}
+        ],
+        value <- values,
+        svc <- ~w(kea dnsmasq) do
+      bad = %{@dhcp | "reservations" => [Map.put(@printer, key, value)]}
+      assert {:error, :invalid_parameters} = render(svc, bad)
+    end
+  end
+
+  test "stock reservation MAC, hostname and address are reserved across services" do
+    for entry <- [
+          "<hw_address>02:00:00:00:00:ab</hw_address>",
+          "<hostname>Printer.example.test</hostname>",
+          "<ip_address>192.168.1.201</ip_address>"
+        ],
+        svc <- ~w(kea dnsmasq) do
+      xml =
+        String.replace(@xml, "</opnsense>", """
+        <OPNsense><Kea><dhcp4><reservations><reservation>#{entry}</reservation></reservations></dhcp4></Kea></OPNsense>
+        </opnsense>
+        """)
+
+      assert {:error, :invalid_parameters} = render(svc, @dhcp, xml)
+    end
+
+    xml =
+      String.replace(
+        @xml,
+        "<hosts>",
+        "<hosts><hwaddr>02:00:00:00:01:02,02:00:00:00:00:ac</hwaddr>"
+      )
+
+    assert {:error, :invalid_parameters} = render("dnsmasq", @dhcp, xml)
+  end
+
+  test "dnsmasq protects higher-priority tagged options and permits the stock DNS default" do
+    for {scope, key, result} <- [
+          {"<interface>lan</interface>", "3", :error},
+          {"<tag>abc</tag>", "6", :error},
+          {"<interface>opt1</interface>", "6", :ok},
+          {"<interface>lan</interface>", "15", :ok},
+          {"", "6", :ok}
+        ] do
+      xml =
+        String.replace(@xml, "</dnsmasq>", """
+        <dhcp_options><type>set</type>#{scope}<option>#{key}</option><value>0.0.0.0</value></dhcp_options>
+        </dnsmasq>
+        """)
+
+      assert {^result, _} = render("dnsmasq", @dhcp, xml)
+      assert {:ok, _} = render("kea", @dhcp, xml)
+    end
+  end
+
+  test "bounded host, forward, pool and binding lists enforce row limits" do
+    hosts = for i <- 1..16, do: %{@host | "domain" => "host#{i}.test"}
+    forwards = for i <- 1..8, do: %{@forward | "domain" => "zone#{i}.org"}
+    dns = %{"hosts" => hosts, "forwards" => forwards}
+    assert {:ok, _} = render("unbound", dns)
+
+    assert {:error, :invalid_parameters} =
+             render("unbound", %{"hosts" => [@host | hosts], "forwards" => []})
+
+    assert {:error, :invalid_parameters} =
+             render("unbound", %{"hosts" => [], "forwards" => [@forward | forwards]})
+
+    pools = for n <- 210..217, do: %{"start" => "192.168.1.#{n}", "end" => "192.168.1.#{n}"}
+
+    reservations =
+      for n <- 220..235,
+          do: %{
+            "mac" => "02:00:00:00:00:#{Integer.to_string(n, 16)}",
+            "address" => "192.168.1.#{n}",
+            "hostname" => "device#{n}"
+          }
+
+    dhcp = %{@dhcp | "pools" => pools, "reservations" => reservations}
+    assert {:ok, _} = render("dnsmasq", dhcp)
+    assert {:error, :invalid_parameters} = render("kea", %{@dhcp | "pools" => [@extra | pools]})
+
+    assert {:error, :invalid_parameters} =
+             render("kea", %{dhcp | "reservations" => [@printer | reservations]})
+  end
 end

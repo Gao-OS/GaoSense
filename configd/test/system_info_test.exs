@@ -91,7 +91,8 @@ defmodule GaoSense.Configd.SystemInfoTest do
           {"system.show.vmstat_mem", ["-z"]},
           {"system.diag.disk", ["extra"]},
           {"system.show.swapinfo", ["extra"]},
-          {"system.status", []}
+          {"system.status", ["dismiss"]},
+          {"system.sysctl.defaults", ["hw.ncpu"]}
         ] do
       assert {:error, :invalid_parameters} = SystemInfo.invoke(name, args, %{}, %{})
     end

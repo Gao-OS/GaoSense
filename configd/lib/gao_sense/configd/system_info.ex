@@ -10,6 +10,65 @@ defmodule GaoSense.Configd.SystemInfo do
            kern.cp_time vm.stats.vm.v_free_count vm.stats.vm.v_active_count
            vm.stats.vm.v_inactive_count vm.stats.vm.v_wire_count)
   @filesystems ~w(cd9660 msdosfs tmpfs ufs zfs)
+  # Literal numeric defaults shared by both pinned versions of system.inc.
+  # Omit the three settings that are computed from the running config.xml.
+  @defaults %{
+    "debug.kassert.warn_only" => "1",
+    "hw.ixl.enable_head_writeback" => "0",
+    "hw.syscons.kbd_reboot" => "0",
+    "hw.vtnet.csum_disable" => "1",
+    "kern.coredump" => "0",
+    "kern.ipc.maxsockbuf" => "4262144",
+    "kern.msgbuf_show_timestamp" => "1",
+    "kern.randompid" => "1",
+    "net.enc.in.ipsec_bpf_mask" => "2",
+    "net.enc.in.ipsec_filter_mask" => "2",
+    "net.enc.out.ipsec_bpf_mask" => "1",
+    "net.enc.out.ipsec_filter_mask" => "1",
+    "net.inet.carp.senderr_demotion_factor" => "0",
+    "net.inet.icmp.drop_redirect" => "1",
+    "net.inet.icmp.icmplim" => "0",
+    "net.inet.icmp.log_redirect" => "0",
+    "net.inet.icmp.reply_from_interface" => "1",
+    "net.inet.ip.accept_sourceroute" => "0",
+    "net.inet.ip.forwarding" => "1",
+    "net.inet.ip.intr_queue_maxlen" => "1000",
+    "net.inet.ip.portrange.first" => "1024",
+    "net.inet.ip.random_id" => "1",
+    "net.inet.ip.redirect" => "0",
+    "net.inet.ip.sourceroute" => "0",
+    "net.inet.tcp.blackhole" => "2",
+    "net.inet.tcp.delayed_ack" => "0",
+    "net.inet.tcp.drop_synfin" => "1",
+    "net.inet.tcp.log_debug" => "0",
+    "net.inet.tcp.recvspace" => "65228",
+    "net.inet.tcp.sendspace" => "65228",
+    "net.inet.tcp.syncookies" => "1",
+    "net.inet.tcp.tso" => "1",
+    "net.inet.udp.blackhole" => "1",
+    "net.inet.udp.checksum" => "1",
+    "net.inet.udp.maxdgram" => "57344",
+    "net.inet6.ip6.forwarding" => "1",
+    "net.inet6.ip6.intr_queue_maxlen" => "1000",
+    "net.inet6.ip6.log_cannot_forward" => "0",
+    "net.inet6.ip6.prefer_tempaddr" => "0",
+    "net.inet6.ip6.redirect" => "0",
+    "net.inet6.ip6.use_tempaddr" => "0",
+    "net.link.bridge.pfil_bridge" => "0",
+    "net.link.bridge.pfil_local_phys" => "0",
+    "net.link.bridge.pfil_member" => "1",
+    "net.link.bridge.pfil_onlyip" => "0",
+    "net.link.tap.user_open" => "1",
+    "net.link.vlan.mtag_pcp" => "1",
+    "net.local.dgram.maxdgram" => "8192",
+    "net.route.multipath" => "0",
+    "security.bsd.see_other_gids" => "0",
+    "security.bsd.see_other_uids" => "0",
+    "vfs.read_max" => "32",
+    "vfs.zfs.dirty_data_sync_percent" => "5",
+    "vfs.zfs.txg.timeout" => "90",
+    "vm.numa.disabled" => "1"
+  }
   @jobs %{
     "system.diag.disk" => :disk,
     "system.show.swapinfo" => :swap,
@@ -55,6 +114,31 @@ defmodule GaoSense.Configd.SystemInfo do
     end
   rescue
     _ -> {:error, :invalid_response}
+  end
+
+  def read("system.sysctl.defaults", [], _, _) do
+    {:ok, Map.new(@defaults, fn {key, value} -> {key, %{default: value}} end)}
+  end
+
+  # Match the disk space thresholds in OPNsense DiskSpaceStatus. Explicitly
+  # report the checked scope so an empty alert list cannot imply system health.
+  def read("system.status", [], probe, _) do
+    with {:ok, %{devices: devices}} <- read("system.diag.disk", [], probe, nil),
+         [%{available_bytes: free, used_bytes: used}] <-
+           Enum.filter(devices, &(&1.mountpoint == "/")),
+         total when total > 0 <- free + used do
+      severity =
+        cond do
+          free <= min(5 * 1_073_741_824, total / 10) -> :error
+          free <= min(10 * 1_073_741_824, total / 5) -> :warning
+          true -> :ok
+        end
+
+      {:ok, %{scope: "diskspace", mountpoint: "/", severity: severity, available_bytes: free}}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :invalid_response}
+    end
   end
 
   # Only return the existing allowlist. A whole-kernel dump can contain

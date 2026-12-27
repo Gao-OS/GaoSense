@@ -7,6 +7,7 @@ defmodule GaoSense.Configd.ApplianceInspection do
   alias GaoSense.Configd.ResolverRead
 
   @pids %{
+    "captiveportal.status" => {:portal_pid, ~r/\Alighttpd\z/},
     "ipsec.status" => {:charon_pid, ~r/\Acharon\z/},
     "radvd.status" => {:radvd_pid, ~r/\Aradvd\z/},
     "netflow.aggregate.status" => {:flowd_pid, ~r/\A(?:python[0-9.]*|flowd_aggregate(?:\.py)?)\z/}
@@ -160,7 +161,16 @@ defmodule GaoSense.Configd.ApplianceInspection do
     end
   end
 
-  def dispatch(_, _, _), do: throw(:invalid_parameters)
+  def dispatch("firmware." <> _ = name, args, probe),
+    do: GaoSense.Configd.FirmwareRead.dispatch(name, args, probe)
+
+  def dispatch(name, args, probe)
+      when name in ~w(auth.list.groups interface.gateways.status ipsec.list.legacy_vti ipsec.list.leases
+        ipsec.list.pools ipsec.list.status ipsec.list.spd wireguard.showconf monit.check shaper.stats netflow.cache.stats),
+      do: GaoSense.Configd.NetworkRead.dispatch(name, args, probe)
+
+  def dispatch(name, args, probe),
+    do: GaoSense.Configd.EventRead.dispatch(name, args, probe)
 
   defp peer_key(key) do
     {:ok, <<_::256>>} = Base.decode64(key)

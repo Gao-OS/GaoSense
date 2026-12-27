@@ -1,12 +1,19 @@
 defmodule GaoSenseWeb.ServicePanel do
   @moduledoc "Session-local service edits. Every privileged step needs a fresh approval."
   use Phoenix.LiveComponent
-  import DuskmoonPhoenix.Component.Action.Button, only: [dm_btn: 1]
   import DuskmoonPhoenix.Component.DataDisplay.Badge, only: [dm_badge: 1]
   import GaoSenseWeb.OperatorApproval, only: [approval: 1]
-  alias GaoSenseWeb.{EditClient, Poller, ServicePlan, Source}
+  import GaoSenseWeb.ServiceEditor, only: [editor: 1]
+  import GaoSenseWeb.ServiceRecords, only: [versions: 1, leases: 1, picker: 1]
+  alias GaoSenseWeb.{EditClient, Poller, ServiceDraft, ServicePlan, Source}
 
-  @sections [{"profile", "DNS & DHCP"}, {"service", "Lifecycle"}, {"audit", "Audit log"}]
+  @sections [
+    {"profile", "DNS & DHCP"},
+    {"versions", "Versions"},
+    {"leases", "Leases"},
+    {"service", "Lifecycle"},
+    {"audit", "Audit log"}
+  ]
   @profiles [{"unbound", "Unbound"}, {"dnsmasq", "Dnsmasq"}, {"kea", "Kea"}]
 
   @impl true
@@ -48,8 +55,8 @@ defmodule GaoSenseWeb.ServicePanel do
 
   defp reset(socket) do
     a = socket.assigns
-    defaults = ServicePlan.defaults(a.profile, a.mode == :demo, a.context.interfaces)
-    socket |> invalidate() |> assign(fields: defaults, audit: nil)
+    defaults = ServiceDraft.defaults(a.profile, a.mode == :demo, a.context.interfaces)
+    socket |> invalidate() |> assign(fields: defaults, history: nil, leases: nil, audit: nil)
   end
 
   defp invalidate(socket, notice \\ nil) do
@@ -68,11 +75,18 @@ defmodule GaoSenseWeb.ServicePanel do
     do: {:noreply, socket}
 
   def handle_event("section", %{"section" => section}, socket)
-      when section in ~w(profile service audit),
-      do: {:noreply, socket |> assign(:section, section) |> reset()}
+      when section in ~w(profile versions leases service audit) do
+    profile =
+      if section == "leases" and socket.assigns.profile == "unbound",
+        do: "dnsmasq",
+        else: socket.assigns.profile
 
-  def handle_event("profile", %{"profile" => profile}, %{assigns: %{section: "profile"}} = socket)
-      when profile in ~w(unbound dnsmasq kea),
+    {:noreply, socket |> assign(section: section, profile: profile) |> reset()}
+  end
+
+  def handle_event("profile", %{"profile" => profile}, %{assigns: %{section: section}} = socket)
+      when (section in ~w(profile versions) and profile in ~w(unbound dnsmasq kea)) or
+             (section == "leases" and profile in ~w(dnsmasq kea)),
       do: {:noreply, socket |> assign(:profile, profile) |> reset()}
 
   def handle_event("discard", _, socket), do: {:noreply, invalidate(socket)}
@@ -82,33 +96,69 @@ defmodule GaoSenseWeb.ServicePanel do
       when section != "audit",
       do: {:noreply, socket}
 
-  def handle_event(event, %{"fields" => fields}, %{assigns: %{section: "profile"} = a} = socket)
+  def handle_event(
+        event,
+        %{"group" => group} = params,
+        %{assigns: %{section: "profile", fields: fields}} = socket
+      )
+      when event in ~w(add remove) do
+    rows =
+      case event do
+        "add" -> ServiceDraft.add(fields, group)
+        "remove" -> ServiceDraft.remove(fields, group, params["index"])
+      end
+
+    {:noreply, socket |> invalidate() |> assign(fields: rows)}
+  end
+
+  def handle_event(event, params, %{assigns: %{section: "profile"} = a} = socket)
       when event in ~w(change review) do
     socket = invalidate(socket)
 
-    valid =
-      is_map(fields) and Enum.sort(Map.keys(fields)) == Enum.sort(ServicePlan.fields(a.profile)) and
-        Enum.all?(fields, fn {_, value} -> is_binary(value) and byte_size(value) <= 254 end)
-
-    socket = if valid, do: assign(socket, :fields, fields), else: socket
-
-    cond do
-      not valid ->
+    case ServiceDraft.change(a.fields, params["fields"]) do
+      :error ->
         {:noreply, assign(socket, notice: "Check the profile fields and lengths.")}
 
-      event == "change" ->
-        {:noreply, socket}
+      {:ok, fields} when event == "change" ->
+        {:noreply, assign(socket, fields: fields)}
 
-      true ->
-        case ServicePlan.draft(a.profile, fields, a.context.interfaces) do
-          {:ok, json} ->
-            {:noreply, assign(socket, :review, json)}
-
-          :error ->
-            {:noreply,
-             assign(socket, notice: "Check the hostname, IPv4 addresses, interface and duration.")}
+      {:ok, fields} ->
+        case ServiceDraft.encode(a.profile, fields, a.context.interfaces) do
+          {:ok, json} -> {:noreply, assign(socket, fields: fields, review: json)}
+          {:error, message} -> {:noreply, assign(socket, fields: fields, notice: message)}
         end
     end
+  end
+
+  def handle_event(
+        "edit-current",
+        _,
+        %{assigns: %{section: "versions", history: %{fields: fields}}} = socket
+      )
+      when is_map(fields) do
+    {:noreply, socket |> assign(section: "profile") |> reset() |> assign(fields: fields)}
+  end
+
+  def handle_event(
+        "revision",
+        %{"id" => id},
+        %{assigns: %{section: "versions", history: %{revisions: rows}}} = socket
+      ) do
+    socket = invalidate(socket)
+
+    case Enum.find(rows, &(&1.id == id)) do
+      nil -> {:noreply, socket}
+      row -> {:noreply, assign(socket, review: {:revision, row})}
+    end
+  end
+
+  def handle_event(
+        "deploy",
+        _,
+        %{assigns: %{section: "versions", profile: "dnsmasq", history: %{deployable: true}}} =
+          socket
+      ) do
+    {:noreply, socket |> invalidate() |> assign(review: :deploy)}
   end
 
   def handle_event(
@@ -156,7 +206,7 @@ defmodule GaoSenseWeb.ServicePanel do
   end
 
   defp request(op, %{section: "profile", review: json} = a) when is_binary(json) do
-    with {:ok, ^json} <- ServicePlan.draft(a.profile, a.fields, a.context.interfaces) do
+    with {:ok, ^json} <- ServiceDraft.encode(a.profile, a.fields, a.context.interfaces) do
       case {op, a.checked} do
         {"profile_plan", nil} -> {:ok, [op, a.profile, json]}
         {"profile_publish", %{digest: sha}} -> {:ok, [op, a.profile, sha, json]}
@@ -166,6 +216,44 @@ defmodule GaoSenseWeb.ServicePanel do
       _ -> :error
     end
   end
+
+  defp request("leases", %{section: "leases", profile: name}) when name in ~w(dnsmasq kea),
+    do: {:ok, ["leases", name]}
+
+  defp request("profile_history", %{section: "versions", profile: name, review: nil}),
+    do: {:ok, ["profile_history", name]}
+
+  defp request("profile_compare", %{
+         section: "versions",
+         profile: name,
+         review: {:revision, row},
+         checked: nil
+       }),
+       do: {:ok, ["profile_compare", name, row.id]}
+
+  defp request("profile_restore", %{
+         section: "versions",
+         profile: name,
+         review: {:revision, row},
+         checked: %{allowed: true, digest: sha}
+       }),
+       do: {:ok, ["profile_restore", name, row.id, sha]}
+
+  defp request("profile_preview", %{
+         section: "versions",
+         profile: "dnsmasq",
+         review: :deploy,
+         checked: nil
+       }),
+       do: {:ok, ["profile_preview", "dnsmasq"]}
+
+  defp request("profile_deploy", %{
+         section: "versions",
+         profile: "dnsmasq",
+         review: :deploy,
+         checked: %{allowed: true, digest: sha}
+       }),
+       do: {:ok, ["profile_deploy", "dnsmasq", sha]}
 
   defp request("audit", %{section: "audit"}), do: {:ok, ["audit"]}
   defp request(_, _), do: :error
@@ -193,6 +281,53 @@ defmodule GaoSenseWeb.ServicePanel do
         "Saved #{socket.assigns.profile} to its private profile store. The running configuration is unchanged."
       )
 
+  defp finish(socket, "leases", {:ok, {:ok, leases}}),
+    do: socket |> invalidate() |> assign(leases: leases)
+
+  defp finish(socket, "profile_history", {:ok, {:ok, history}}),
+    do: socket |> invalidate() |> assign(history: history)
+
+  # A different operator may have saved another profile after this list
+  # was loaded. Show a comparison only for the exact selected version.
+  defp finish(socket, decision, {:ok, {:ok, preview}})
+       when decision in ~w(profile_preview profile_compare) do
+    a = socket.assigns
+
+    matches =
+      case a.review do
+        :deploy ->
+          preview.content == a.history.current
+
+        {:revision, row} ->
+          preview.previous == a.history.current and
+            Base.encode16(:crypto.hash(:sha256, preview.content), case: :lower) == row.digest
+      end
+
+    if matches do
+      socket |> invalidate() |> assign(review: a.review, checked: preview)
+    else
+      socket |> invalidate(message(:stale)) |> assign(history: nil)
+    end
+  end
+
+  defp finish(socket, "profile_restore", {:ok, :ok}) do
+    {:revision, row} = socket.assigns.review
+
+    socket
+    |> invalidate(
+      "Restored revision #{row.id} as the private profile. The running configuration is unchanged."
+    )
+    |> assign(history: nil)
+  end
+
+  defp finish(socket, "profile_deploy", {:ok, :ok}) do
+    Poller.refresh()
+
+    socket
+    |> invalidate("Deployed the Dnsmasq profile. The watchdog verified the service is running.")
+    |> assign(history: nil)
+  end
+
   defp finish(socket, "service", {:ok, {:ok, state}}) do
     {name, verb} = socket.assigns.review
     Poller.refresh()
@@ -202,8 +337,11 @@ defmodule GaoSenseWeb.ServicePanel do
   defp finish(socket, "audit", {:ok, {:ok, rows}}),
     do: socket |> invalidate() |> assign(:audit, rows)
 
-  defp finish(socket, _, {:ok, {:error, reason}}), do: invalidate(socket, message(reason))
-  defp finish(socket, _, _), do: invalidate(socket, message(:unknown))
+  defp finish(socket, _, {:ok, {:error, reason}}), do: failure(socket, reason)
+  defp finish(socket, _, _), do: failure(socket, :unknown)
+
+  defp failure(socket, reason),
+    do: socket |> invalidate(message(reason)) |> assign(history: nil, leases: nil)
 
   defp message(:denied), do: "Request denied. Check the action definition and change password."
   defp message(:busy), do: "The watchdog is busy or recovering. Check status before retrying."
@@ -214,6 +352,13 @@ defmodule GaoSenseWeb.ServicePanel do
 
   defp message(:validator),
     do: "The service syntax checker is unavailable. Check the installed package."
+
+  defp message(:rolled_back),
+    do:
+      "Deployment failed. The watchdog restored the previous configuration. Verify service health before retrying."
+
+  defp message(:service_unavailable),
+    do: "The requested service data or operation is unavailable. Check the gateway."
 
   defp message(:unavailable), do: "Cannot reach the local watchdog. Check the edit listener."
   defp message(:storage), do: "Storage error. Verify the profile and audit log before retrying."
@@ -260,101 +405,16 @@ defmodule GaoSenseWeb.ServicePanel do
               <div class="plan-grid">
                 <section class="panel plan-edit">
                   <h2>Service profile</h2>
-                  <div class="plan-kinds" role="group" aria-label="Profile type">
-                    <button
-                      :for={{key, label} <- @profiles}
-                      phx-click="profile"
-                      phx-target={@myself}
-                      phx-value-profile={key}
-                      aria-pressed={to_string(@profile == key)}
-                    >{label}</button>
-                  </div>
-                  <form
-                    id={"service-#{@profile}"}
-                    phx-no-unused-field
-                    phx-change="change"
-                    phx-submit="review"
-                    phx-target={@myself}
-                    autocomplete="off"
-                  >
-                    <%= if @profile == "unbound" do %>
-                      <p>Define one local IPv4 record for the resolver.</p>
-                      <label>
-                        Fully qualified domain name
-                        <input
-                          type="text"
-                          name="fields[domain]"
-                          value={@fields["domain"]}
-                          maxlength="254"
-                          placeholder="printer.example.test"
-                          required
-                          spellcheck="false"
-                        />
-                      </label>
-                      <div class="plan-pair">
-                        <.ip
-                          title="IPv4 address"
-                          name="address"
-                          example="192.0.2.10"
-                          fields={@fields}
-                        />
-                        <label>
-                          TTL in seconds
-                          <input
-                            name="fields[ttl]"
-                            value={@fields["ttl"]}
-                            type="number"
-                            min="60"
-                            max="86400"
-                            required
-                          />
-                        </label>
-                      </div>
-                    <% else %>
-                      <p>Choose a static IPv4 interface and an unused DHCP range on that subnet.</p>
-                      <label>
-                        DHCPv4 interface
-                        <select name="fields[interface]" required>
-                          <option
-                            :for={i <- @context.interfaces}
-                            value={i.id}
-                            selected={i.id == @fields["interface"]}
-                          >
-                            {String.upcase(i.id)} · {i.device} · {i.addresses}
-                          </option>
-                        </select>
-                      </label>
-                      <p :if={@context.interfaces == []} class="plan-error">
-                        No active LAN or OPT interface. Check assignments and run <code>gaosense-import</code>.
-                      </p>
-                      <div class="plan-pair">
-                        <.ip title="First lease" name="start" example="192.0.2.210" fields={@fields} />
-                        <.ip title="Last lease" name="end" example="192.0.2.229" fields={@fields} />
-                        <.ip title="DNS server" name="dns" example="192.0.2.1" fields={@fields} />
-                        <label>
-                          Lease in seconds
-                          <input
-                            name="fields[lease]"
-                            value={@fields["lease"]}
-                            type="number"
-                            min="600"
-                            max="604800"
-                            required
-                          />
-                        </label>
-                      </div>
-                    <% end %>
-                    <div class="plan-buttons">
-                      <.dm_btn
-                        id="profile-review"
-                        type="submit"
-                        variant="primary"
-                        disabled={@profile != "unbound" and @context.interfaces == []}
-                      >
-                        Review profile
-                      </.dm_btn>
-                    </div>
-                  </form>
+                  <.picker profiles={@profiles} profile={@profile} target={@myself} />
+                  <p :if={@live}>
+                    To edit a saved profile, open Versions and read the current configuration.
+                  </p>
+                  <.editor
+                    profile={@profile}
+                    fields={@fields}
+                    interfaces={@context.interfaces}
+                    target={@myself}
+                  />
                 </section>
 
                 <section class="panel plan-summary">
@@ -401,6 +461,28 @@ defmodule GaoSenseWeb.ServicePanel do
                   </div>
                 </section>
               </div>
+            <% "versions" -> %>
+              <.versions
+                profiles={@profiles}
+                profile={@profile}
+                label={profile_label(@profile)}
+                history={@history}
+                review={@review}
+                checked={@checked}
+                live={@live}
+                gate={@gate}
+                target={@myself}
+              />
+            <% "leases" -> %>
+              <.leases
+                profiles={Enum.reject(@profiles, &(elem(&1, 0) == "unbound"))}
+                profile={@profile}
+                label={profile_label(@profile)}
+                leases={@leases}
+                live={@live}
+                gate={@gate}
+                target={@myself}
+              />
             <% "service" -> %>
               <div class="plan-grid">
                 <section class="panel">
@@ -486,23 +568,6 @@ defmodule GaoSenseWeb.ServicePanel do
         <span class="plan-clipboard" aria-live="polite"></span>
       </div>
     </div>
-    """
-  end
-
-  defp ip(assigns) do
-    ~H"""
-    <label>
-      {@title}
-      <input
-        name={"fields[#{@name}]"}
-        type="text"
-        value={@fields[@name]}
-        maxlength="15"
-        required
-        placeholder={@example}
-        spellcheck="false"
-      />
-    </label>
     """
   end
 end

@@ -4,7 +4,7 @@ defmodule GaoSenseWeb.MixProject do
   def project do
     [
       app: :gao_sense_web,
-      version: "0.9.0",
+      version: "0.10.0",
       elixir: "~> 1.18",
       start_permanent: Mix.env() == :prod,
       releases: [gao_sense_web: [steps: [:assemble, &include_notices/1]]],

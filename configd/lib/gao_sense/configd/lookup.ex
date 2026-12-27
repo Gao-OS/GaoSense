@@ -41,6 +41,21 @@ defmodule GaoSense.Configd.Lookup do
 
   defp read(id), do: Probe.run(id)
 
+  defp dispatch("openssh.query", [], read) do
+    Enum.reduce_while(~w(kex mac cipher key key-sig), {:ok, %{}}, fn key, {:ok, acc} ->
+      case read.({:ssh, key}) do
+        {:ok, data} ->
+          names = String.split(data, "\n", trim: true)
+          true = length(names) in 1..1024
+          true = Enum.all?(names, &Regex.match?(~r/\A[a-zA-Z0-9._@+-]{1,192}\z/, &1))
+          {:cont, {:ok, Map.put(acc, key, names)}}
+
+        error ->
+          {:halt, error}
+      end
+    end)
+  end
+
   # The pinned utility lists the single registered IDPS divert target.
   # It does not claim that Suricata is running or listening.
   defp dispatch("filter.list.diverts", args, _) when args in [[], ["json"]],

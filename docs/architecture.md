@@ -106,7 +106,26 @@ binds typed inputs to the current appliance XML. The
 [profile store](../configd/lib/gao_sense/configd/profile_store.ex) adds
 the current private file digest to the review token. It runs the installed
 parser before preview and again before publication. A rename publishes
-the checked bytes. Generated files remain outside the daemon include paths.
+the checked bytes. Typed inputs are indexed by the digest of their output.
+Compare returns the two private files and a restore token bound to the chosen
+revision. Restoring requires the original inputs to regenerate the same bytes
+from current XML. Only the watchdog can read the source files directly.
+
+A separate [deployment transaction](../configd/lib/gao_sense/configd/profile_deploy.ex)
+is available for Dnsmasq. It checks explicit root consent, the running DHCP
+listener, installed action definition, generated parent and current managed
+fragment. The preview binds their configuration digests. The watchdog checks
+combined syntax before publication, records both versions in a synced private
+journal, atomically replaces one fragment, checks the installed configuration,
+then restarts the service and verifies a new PID on UDP 67. If interrupted
+with a pending journal it restores the predecessor on startup. The journal
+never authorizes overwriting an unknown fragment. Unverified rollback leaves
+a pending entry and blocks further changes until recovery.
+
+[Lease views](../configd/lib/gao_sense/configd/lease_view.ex) read the existing
+Dnsmasq lease file and Kea control socket through fixed probes. Only approved
+operator requests can retrieve normalized IPv4 addresses, MAC addresses,
+hostnames and expirations. They never enter the shared monitor snapshot.
 
 The watchdog serializes service commands and profile saves with gateway
 trials. A pending trial prevents new service commands from occupying the

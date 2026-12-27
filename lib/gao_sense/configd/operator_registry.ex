@@ -1,0 +1,257 @@
+defmodule GaoSense.Configd.OperatorRegistry do
+  @moduledoc "Read signatures only. Imported commands and parameters are never executed."
+  def definitions do
+    [
+      {"auth.list.groups", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/auth/list_group_members.php",
+         "parameters" => "",
+         "type" => "script_output",
+         "allowed_groups" => "wheel,wwwonly"
+       }},
+      {"captiveportal.status", :local, :filter,
+       %{
+         "command" => "/usr/local/sbin/pluginctl -s captiveportal status",
+         "parameters" => "",
+         "type" => "script_output"
+       }},
+      {"filter.read.log", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/filter/read_log.py",
+         "parameters" => "--limit %s --digest %s",
+         "type" => "script_output"
+       }},
+      {"filter.stream.log", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/filter/read_log.py --stream",
+         "parameters" => "",
+         "type" => "stream_output"
+       }},
+      {"firmware.changelog.current", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/firmware/latest.php now",
+         "parameters" => "",
+         "type" => "script_output"
+       }},
+      {"firmware.changelog.date", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/firmware/changelog-date.php",
+         "parameters" => "%s",
+         "type" => "script_output"
+       }},
+      {"firmware.changelog.html", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/firmware/launcher.sh",
+         "parameters" => "-u changelog html %s",
+         "type" => "script_output"
+       }},
+      {"firmware.changelog.latest", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/firmware/latest.php",
+         "parameters" => "",
+         "type" => "script_output"
+       }},
+      {"firmware.changelog.list", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/firmware/launcher.sh",
+         "parameters" => "-u changelog list",
+         "type" => "script_output"
+       }},
+      {"firmware.changelog.text", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/firmware/launcher.sh",
+         "parameters" => "-u changelog text %s",
+         "type" => "script_output"
+       }},
+      {"firmware.details", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/firmware/launcher.sh -u details",
+         "parameters" => "%s",
+         "type" => "script_output"
+       }},
+      {"firmware.license", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/firmware/license.sh",
+         "parameters" => "%s",
+         "type" => "script_output"
+       }},
+      {"firmware.log.show", :local, :filter,
+       %{
+         "command" => "/usr/local/sbin/opnsense-update -G",
+         "parameters" => "",
+         "type" => "script_output"
+       }},
+      {"firmware.plugin", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/firmware/plugin.sh",
+         "parameters" => "%s",
+         "type" => "script_output"
+       }},
+      {"firmware.product", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/firmware/product.php",
+         "parameters" => "",
+         "type" => "script_output"
+       }},
+      {"firmware.remote", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/firmware/launcher.sh -u query remote",
+         "parameters" => "",
+         "type" => "script_output"
+       }},
+      {"firmware.status", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/firmware/read.sh",
+         "parameters" => "",
+         "type" => "script_output"
+       }},
+      {"firmware.tiers", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/firmware/launcher.sh -u query tiers",
+         "parameters" => "",
+         "type" => "script_output"
+       }},
+      {"health.fetch", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/health/fetchData.py",
+         "parameters" => "%s",
+         "type" => "script_output"
+       }},
+      {"health.list", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/health/listReports.py",
+         "parameters" => "",
+         "type" => "script_output"
+       }},
+      {"ids.list.alertlogs", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/suricata/listAlertLogs.py",
+         "parameters" => "",
+         "type" => "script_output"
+       }},
+      {"ids.query.alerts", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/suricata/queryAlertLog.py",
+         "parameters" => "--limit %s --offset %s --filter=%s --fileid %s",
+         "type" => "script_output"
+       }},
+      {"interface.capture.list", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/interfaces/capture.py list",
+         "parameters" => "",
+         "type" => "script_output"
+       }},
+      {"interface.gateways.status", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/routes/gateway_status.php",
+         "type" => "script_output",
+         "parameters" => ""
+       }},
+      {"interface.ping.list", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/interfaces/ping.py list",
+         "parameters" => "",
+         "type" => "script_output"
+       }},
+      {"interface.ping.view", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/interfaces/ping.py",
+         "parameters" => "--job %s --detail %s view",
+         "type" => "script_output"
+       }},
+      {"ipsec.list.leases", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/ipsec/list_leases.py --leases",
+         "parameters" => "",
+         "type" => "script_output"
+       }},
+      {"ipsec.list.legacy_vti", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/ipsec/get_legacy_vti.php",
+         "parameters" => "",
+         "type" => "script_output"
+       }},
+      {"ipsec.list.pools", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/ipsec/list_leases.py",
+         "parameters" => "",
+         "type" => "script_output"
+       }},
+      {"ipsec.list.spd", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/ipsec/list_spd.py",
+         "parameters" => "",
+         "type" => "script_output"
+       }},
+      {"ipsec.list.status", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/ipsec/list_status.py",
+         "parameters" => "",
+         "type" => "script_output"
+       }},
+      {"monit.check", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/monit/setup.sh; /usr/local/bin/monit -t 2>&1",
+         "errors" => "no",
+         "type" => "script_output",
+         "parameters" => ""
+       }},
+      {"netflow.cache.stats", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/netflow/flowctl_stats.py",
+         "parameters" => "%s",
+         "type" => "script_output"
+       }},
+      {"openssh.query", :native, :lookup,
+       %{
+         "command" => "/usr/local/opnsense/scripts/openssh/ssh_query.py",
+         "parameters" => "",
+         "type" => "script_output"
+       }},
+      {"shaper.stats", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/shaper/dummynet_stats.py",
+         "parameters" => "",
+         "type" => "script_output"
+       }},
+      {"system.diag.log", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/syslog/queryLog.py",
+         "parameters" =>
+           "--limit %s --offset %s --filter %s  --module %s --filename %s --severity %s --valid_from %s",
+         "type" => "script_output",
+         "allowed_groups" => "wheel,wwwonly"
+       }},
+      {"system.diag.log_live", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/syslog/streamLog.py",
+         "parameters" => "--offset %s --filter %s  --module %s --filename %s --severity %s",
+         "type" => "stream_output",
+         "allowed_groups" => "wheel,wwwonly"
+       }},
+      {"system.diag.log_stream", :local, :filter,
+       %{
+         "command" => "/usr/local/opnsense/scripts/syslog/queryLog.py",
+         "parameters" =>
+           "--limit %s --offset %s --filter %s  --module %s --filename %s --severity %s --valid_from %s --output text",
+         "type" => "stream_output",
+         "allowed_groups" => "wheel,wwwonly"
+       }},
+      {"system.status", :partial, :system,
+       %{
+         "command" => "/usr/local/opnsense/scripts/system/status.php",
+         "parameters" => "%s",
+         "type" => "script_output"
+       }},
+      {"system.sysctl.defaults", :partial, :system,
+       %{
+         "command" => "/usr/local/opnsense/scripts/system/sysctl_defaults.php",
+         "type" => "script_output",
+         "cache_ttl" => "300",
+         "parameters" => ""
+       }},
+      {"wireguard.showconf", :local, :filter,
+       %{"command" => "/usr/bin/wg show all", "parameters" => "", "type" => "script_output"}}
+    ]
+  end
+end

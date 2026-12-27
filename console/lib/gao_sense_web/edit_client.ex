@@ -36,11 +36,14 @@ defmodule GaoSenseWeb.EditClient do
 
   @doc false
   def exchange(socket, password, [verb | _] = args) do
+    timeout = if verb == "profile_deploy", do: 85_000, else: 35_000
+
     with data when byte_size(data) <= 150_000 <- JSON.encode!([1, password, args]),
          :ok <- :gen_tcp.send(socket, data),
-         {:ok, raw} <- :gen_tcp.recv(socket, 0, 35_000) do
+         {:ok, raw} <- :gen_tcp.recv(socket, 0, timeout) do
       case JSON.decode!(raw) do
-        [1, "ok", result] when verb in ~w(profile_plan profile_publish service audit) ->
+        [1, "ok", result]
+        when verb in ~w(profile_plan profile_publish profile_history profile_compare profile_restore profile_preview profile_deploy leases service audit) ->
           ServicePlan.decode(args, result)
 
         [1, "ok", result] ->
@@ -64,6 +67,12 @@ defmodule GaoSenseWeb.EditClient do
 
         [1, "error", "validator_unavailable"] ->
           {:error, :validator}
+
+        [1, "error", "rolled_back"] ->
+          {:error, :rolled_back}
+
+        [1, "error", "unavailable"] ->
+          {:error, :service_unavailable}
 
         [1, "error", "storage"] ->
           {:error, :storage}

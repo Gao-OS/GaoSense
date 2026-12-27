@@ -6,7 +6,14 @@
     "subnet4": [{
       "id": 1,
       "subnet": "<%= pool.network %>",
-      "pools": [{"pool": "<%= pool.first %> - <%= pool.last %>"}],
+      "pools": [<%= for {range, i} <- Enum.with_index(pool.ranges) do %><%= if i > 0, do: ", " %>{"pool": "<%= range.first %> - <%= range.last %>"}<% end %>],
+<%= if pool.reservations != [] do %>
+      "reservations": [
+<%= for {host, i} <- Enum.with_index(pool.reservations, 1) do %>
+        {"hw-address": "<%= host.mac %>", "ip-address": "<%= host.address %>", "hostname": "<%= host.hostname %>"}<%= if i < length(pool.reservations), do: "," %>
+<% end %>
+      ],
+<% end %>
       "option-data": [
         {"name": "routers", "data": "<%= pool.router %>"},
         {"name": "domain-name-servers", "data": "<%= pool.dns %>"}

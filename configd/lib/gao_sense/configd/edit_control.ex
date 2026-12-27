@@ -27,7 +27,7 @@ defmodule GaoSense.Configd.EditControl do
            uid: uid,
            mode: 0o600,
            request_limit: @max,
-           handler_timeout: 32_000,
+           handler_timeout: 82_000,
            handler: &handle/1}
 
         [Supervisor.child_spec(child, id: __MODULE__)]
@@ -121,6 +121,27 @@ defmodule GaoSense.Configd.EditControl do
        when service in ~w(unbound dnsmasq kea) and byte_size(sha) == 64 and
               byte_size(json) in 1..4096,
        do: request.(args)
+
+  defp dispatch(["leases", service] = args, request, _) when service in ~w(kea dnsmasq),
+    do: request.(args)
+
+  defp dispatch(["profile_history", service] = args, request, _)
+       when service in ~w(unbound dnsmasq kea),
+       do: request.(args)
+
+  defp dispatch(["profile_preview", "dnsmasq"] = args, request, _), do: request.(args)
+
+  defp dispatch(["profile_deploy", "dnsmasq", sha] = args, request, _) when byte_size(sha) == 64,
+    do: request.(args)
+
+  defp dispatch([op, service, id | rest] = args, request, _)
+       when service in ~w(unbound dnsmasq kea) and
+              ((op == "profile_compare" and rest == []) or
+                 (op == "profile_restore" and length(rest) == 1 and byte_size(hd(rest)) == 64)) do
+    if Regex.match?(~r/\A[1-9][0-9]{0,17}\z/, id),
+      do: request.(args),
+      else: {:error, :invalid_request}
+  end
 
   defp dispatch([action, id] = args, request, _)
        when action in ~w(confirm cancel) and byte_size(id) == 48,

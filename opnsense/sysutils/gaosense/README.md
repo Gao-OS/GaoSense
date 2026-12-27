@@ -1,6 +1,6 @@
 # os-gaosense
 
-Version 0.9.0 ships two independently supervised Elixir releases for an
+Version 0.10.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. All services are disabled on first install.
 
 | rc.d service | Runs as | Role |
@@ -155,7 +155,7 @@ The ordinary Configd socket exposes none of these commands. Use a disposable lab
 or inspection services may affect connectivity.
 
 **Local reads** · `gaosense-filter ACTION [ARG]` loads the original action files
-and admits the following diagnostics only. Results are normalized JSON.
+and admits these and the additional [local diagnostic reads](../../../configd#local-diagnostic-reads). Results are normalized JSON.
 The tool returns aggregate or filtered data and does not delegate to stock
 configd. The FreeBSD account needs access to PF or BPF kernel data.
 
@@ -329,41 +329,100 @@ both flags and restart both services to return to local approvals.
 
 With the [watchdog](#gateway-trials) running, use **Manage → DNS & DHCP**
 through the [Web approvals](#web-approvals) setup, or use the root CLI.
-The planner reads at most 4096 bytes of JSON on stdin. All values are
-strings. The compiler uses the live XML and accepts only these fields.
+The planner reads one JSON object of at most 4096 bytes on stdin. Use
+strings for all scalar values, including lease times and TTLs. Each save
+replaces the entire selected private profile.
 
-| Profile | Fields | Result and installed syntax check |
+| Profile | Fields | Native syntax check |
 | --- | --- | --- |
-| `unbound` | `domain`, IPv4 `address`, `ttl` in seconds (60–86400) | One local A record fragment checked by `unbound-checkconf` |
-| `dnsmasq` | `interface`, `start`, `end`, `dns`, `lease` in seconds (600–604800) | One tagged DHCPv4 pool with gateway and DNS options checked by `dnsmasq --test` |
-| `kea` | Same as Dnsmasq | One complete standalone DHCPv4 subnet checked by `kea-dhcp4 -t` |
+| `unbound` | `hosts` with up to 16 objects containing `domain`, `address` and `ttl` (60–86400 seconds). `forwards` with up to 8 objects containing `domain` and `address`. Supply both arrays with at least one entry overall. | `unbound-checkconf` |
+| `dnsmasq` | `interface`, `dns`, `lease` (600–604800 seconds), `pools` with 1–8 `start` and `end` pairs, and `reservations` with up to 16 `mac`, `address` and `hostname` entries | `dnsmasq --test` |
+| `kea` | Same fields as Dnsmasq for a standalone DHCPv4 file | `kea-dhcp4 -t` |
 
-Use an enabled static LAN or OPT assignment for pools. Reserve the
-range and check other DHCP servers independently. The checker validates
-the generated file in isolation. It cannot detect every conflict with
-existing includes, running listeners, reservations or external networks.
+Use one enabled static LAN or OPT assignment per DHCP profile and supply
+an empty array for unused reservations. Keep reservations outside all
+dynamic ranges. Check the other DHCP servers and outstanding leases on the
+segment independently. Unbound forwarding uses plain DNS to IPv4 port 53.
+The original single-record and single-pool inputs remain supported.
+
+```json
+{"hosts":[{"domain":"edge.example.test","address":"192.168.1.10","ttl":"300"}],"forwards":[{"domain":"corp.example.org","address":"192.168.1.2"}]}
+```
+
+```json
+{"interface":"lan","dns":"192.168.1.9","lease":"3600","pools":[{"start":"192.168.1.210","end":"192.168.1.229"}],"reservations":[{"mac":"02:00:00:00:00:42","address":"192.168.1.42","hostname":"printer"}]}
+```
 
 ```sh
 gaosense-gateway profile_plan unbound < record.json
 gaosense-gateway profile_publish unbound "$reviewed_sha256" < record.json
+gaosense-gateway profile_history unbound
+gaosense-gateway profile_compare unbound 1
+gaosense-gateway profile_restore unbound 1 "$restore_sha256"
 gaosense-gateway audit
 ```
 
-Review the file contents and set `reviewed_sha256` to the returned digest.
-Publishing repeats rendering and validation. It requires the same XML,
-rendered content and current private output. A missing checker, conflicting
-edit or failed check prevents publication. Inspect the result locally at
-`/usr/local/etc/gaosense-services/<service>/current.conf`. The private
-directory retains 16 previous files as `revision-N.conf`, mode 0600.
-A newer version may replace an earlier file. Archive anything needed
-for longer-term recovery elsewhere.
+Review each plan before submitting the returned digest. Publication
+rechecks the JSON bytes, XML, output and previous private file. Under
+`/usr/local/etc/gaosense-services/<service>` the watchdog keeps
+`current.conf`, up to 16 prior `revision-N.conf` files and the typed
+inputs that generated them, all mode 0600. Compare returns both files.
+Restore re-renders the archived inputs against current XML, checks the
+exact output with the installed validator and saves it as a new private
+version. Older revisions without inputs can only be compared. Neither
+save nor restore activates a service. Unbound and Kea output stays
+private. The Kea file omits unrelated subnets, control sockets and hooks.
 
-Publication does **not** install, enable or restart any service.
-Unbound and Dnsmasq fragments require separate review before integration
-with the stock include directories. The Kea output is a full lab file.
-It omits the appliance's other subnets, reservations, control socket and
-hook libraries. Never replace the stock Kea configuration with it on a
-working gateway.
+**Manage → Leases** and `gaosense-gateway leases dnsmasq` or
+`gaosense-gateway leases kea` return up to 128 active IPv4 leases.
+A zero expiry indicates an unlimited lease. The Dnsmasq lease file or
+the Kea DHCPv4 control socket with lease commands must be available.
+Client IDs and free-form client metadata are omitted.
+
+### Live Dnsmasq deployment
+
+Use an isolated appliance with a recovery console. Deploying interrupts
+service. The stock daemon must already serve DHCPv4 on the selected
+interface using `/usr/local/etc/dnsmasq.conf` with its default
+`conf-dir`. The include directory must be root-owned and contain no
+other `.conf` files. Preserve the stock rc.d script and configuration
+path. Avoid concurrent changes from the stock GUI, CLI or other writers.
+
+After saving a private Dnsmasq profile, explicitly opt in as root.
+The marker is a single-link root-owned 0600 file. Enable it only for
+the deployment window.
+
+```sh
+cd /usr/local/etc/gaosense-services/dnsmasq
+(umask 077 && printf '%s\n' dnsmasq-v1 > enable-live)
+gaosense-gateway profile_preview dnsmasq
+gaosense-gateway profile_deploy dnsmasq "$deployment_sha256"
+rm enable-live
+```
+
+The same review is available under **Manage → Versions** with Web
+approvals enabled. Check the live and proposed fragments before using the
+deployment digest. Only `/usr/local/etc/dnsmasq.conf.d/gaosense.conf`
+changes in the live configuration. The watchdog validates the combined
+configuration, saves a durable rollback record, switches the fragment,
+checks the installed configuration and restarts Dnsmasq. It verifies the
+new PID, service status and UDP 67 listener. Verify a client lease on
+the intended LAN as well.
+
+A failed deployment returns `rolled_back` only after verifying the previous
+service. The private draft is retained. A watchdog restart recovers a
+pending transaction. If the outcome is `unconfirmed`, inspect the audit,
+`deployment.json`, file ownership and installed fragment locally before
+retrying. Unknown external changes block automatic replacement. Resolve
+the conflict at the recovery console and restart the watchdog to retry
+pending recovery. Never delete a pending journal to bypass this check.
+
+Removing the marker disables further deployments. A confirmed fragment
+survives reboot and package removal. To revert to another managed version,
+restore it privately and deploy it separately. To retire management, first
+resolve pending recovery and remove the marker. Stop the watchdog, archive
+the confirmed journal and matching fragment outside the include path,
+validate the stock configuration and restart Dnsmasq from the console.
 
 ### Service approvals and audit
 

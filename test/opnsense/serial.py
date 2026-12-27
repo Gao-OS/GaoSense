@@ -1,4 +1,4 @@
-"""Boot only the throwaway Nano disk created by run.sh. No network backend."""
+"""Boot only the throwaway Nano disk created by run.sh. No uplink."""
 
 import os
 import re
@@ -6,6 +6,8 @@ import sys
 import time
 
 import pexpect
+
+from dhcp import verify_lease
 
 
 KVM = os.access("/dev/kvm", os.R_OK | os.W_OK)
@@ -23,7 +25,11 @@ def qemu_args():
         "-smbios", "type=1,product=GaoSense-Disposable-26.7",
         "-drive", "file=system.raw,format=raw,if=virtio",
         "-drive", "file=trial.iso,format=raw,if=ide,index=2,media=cdrom,readonly=on",
-        # Two separate hubs with exactly one port each, no TAP or user networking.
+        # Isolated hubs. Only the LAN's private Unix stream gets a test peer.
+        "-netdev", "stream,id=client0,server=on,addr.type=unix,addr.path=nic0.sock",
+        "-netdev", "hubport,id=probe0,hubid=1,netdev=client0",
+        "-netdev", "stream,id=client1,server=on,addr.type=unix,addr.path=nic1.sock",
+        "-netdev", "hubport,id=probe1,hubid=2,netdev=client1",
         "-netdev", "hubport,id=lan,hubid=1",
         "-device", "virtio-net-pci,netdev=lan,mac=52:54:00:12:00:01",
         "-netdev", "hubport,id=wan,hubid=2",
@@ -43,18 +49,23 @@ def login(vm):
     vm.expect(r"#\s", timeout=30)
 
 
-def guest(vm, phase):
+def guest(vm, phase, directory):
     print(f"OPNsense {phase} boot reached the local console", flush=True)
     vm.send("/bin/sh -c 'mkdir -p /tmp/gslab && "
             "mount -t cd9660 -o ro /dev/cd0 /tmp/gslab && "
             f"/bin/sh /tmp/gslab/guest.sh {phase} {ACCEL} || {{ echo; echo GS-ERROR; }}'\r")
-    until = time.monotonic() + (240 if KVM else 1200)
+    until = time.monotonic() + (420 if KVM else 1500)
     while True:
         result = vm.expect([r"\nGS-STEP ([a-zA-Z0-9._ /-]{1,120})\r*\n",
                             rf"\nGS-DONE {phase}\r*\n", r"\nGS-ERROR\r*\n"],
                            timeout=max(1, until - time.monotonic()))
         if result == 0:
-            print("   ", vm.match.group(1), flush=True)
+            label = vm.match.group(1)
+            print("   ", label, flush=True)
+            if phase == "first" and re.fullmatch("DHCP client on vtnet[01]", label):
+                verify_lease(os.path.join(directory, f"nic{label[-1]}.sock"))
+                print("    Verified DHCP reservation, router, DNS and lifetime", flush=True)
+                vm.send("GS-LEASED\r")
         elif result == 1:
             vm.expect(r"#\s", timeout=30)
             return
@@ -90,11 +101,11 @@ def main(directory):
                        encoding="utf-8", codec_errors="replace", echo=False)
     try:
         login(vm)
-        guest(vm, "first")
+        guest(vm, "first", directory)
         print("Requesting a clean OPNsense reboot", flush=True)
         vm.send("/sbin/shutdown -r now\r")
         login(vm)
-        guest(vm, "second")
+        guest(vm, "second", directory)
         vm.send("/sbin/shutdown -p now\r")
         vm.expect(pexpect.EOF, timeout=120 if KVM else 360)
         vm.close()

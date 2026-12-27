@@ -5,7 +5,7 @@ defmodule GaoSenseWeb.ServicePlan do
   DNS and DHCP profiles against current XML and the daemon syntax checker.
   """
   alias GaoSense.Configd.ActionRegistry
-  alias GaoSenseWeb.NetworkPlan
+  alias GaoSenseWeb.{NetworkPlan, ServiceDraft}
 
   @profiles ~w(unbound dnsmasq kea)
   @verbs ~w(start stop restart reload)
@@ -46,71 +46,6 @@ defmodule GaoSenseWeb.ServicePlan do
 
   defp operations(_, _), do: []
 
-  def fields("unbound"), do: ~w(domain address ttl)
-  def fields(service) when service in ~w(dnsmasq kea), do: ~w(interface start end lease dns)
-
-  def defaults("unbound", demo, _) do
-    %{
-      "domain" => if(demo, do: "printer.example.test", else: ""),
-      "address" => if(demo, do: "192.0.2.10", else: ""),
-      "ttl" => "300"
-    }
-  end
-
-  def defaults(service, demo, interfaces) when service in ~w(dnsmasq kea) do
-    %{
-      "interface" => (List.first(interfaces) || %{})[:id] || "",
-      "start" => if(demo, do: "192.0.2.210", else: ""),
-      "end" => if(demo, do: "192.0.2.229", else: ""),
-      "lease" => "3600",
-      "dns" => if(demo, do: "192.0.2.1", else: "")
-    }
-  end
-
-  def draft(service, input, interfaces) when service in @profiles and is_map(input) do
-    if Enum.sort(Map.keys(input)) == Enum.sort(fields(service)) and
-         Enum.all?(input, fn {key, value} -> valid?(key, value, interfaces) end) do
-      {:ok, JSON.encode!(input)}
-    else
-      :error
-    end
-  end
-
-  def draft(_, _, _), do: :error
-
-  defp valid?(_, v, _) when not is_binary(v) or byte_size(v) not in 1..254, do: false
-  defp valid?("interface", id, interfaces), do: Enum.any?(interfaces, &(&1.id == id))
-  defp valid?("lease", seconds, _), do: duration?(seconds, 600..604_800)
-  defp valid?("ttl", seconds, _), do: duration?(seconds, 60..86_400)
-
-  defp valid?("domain", name, _) do
-    domain = String.replace_suffix(name, ".", "")
-
-    byte_size(domain) <= 253 and String.contains?(domain, ".") and
-      not Regex.match?(~r/\A[0-9.]+\z/, domain) and
-      Enum.all?(
-        String.split(domain, "."),
-        &Regex.match?(~r/\A[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\z/, &1)
-      )
-  end
-
-  defp valid?(_, ip, _) do
-    case :inet.parse_ipv4strict_address(String.to_charlist(ip)) do
-      {:ok, {a, b, _, _} = address} when a in 1..223 and a != 127 and {a, b} != {169, 254} ->
-        to_string(:inet.ntoa(address)) == ip
-
-      _ ->
-        false
-    end
-  end
-
-  defp duration?(seconds, range) do
-    case Integer.parse(seconds) do
-      {n, ""} -> n in range and Integer.to_string(n) == seconds
-      _ -> false
-    end
-  end
-
   # Project only the fields a particular request may display. Never show
   # a mismatched target, free-form diagnostic, or an unvalidated candidate.
   def decode(["profile_plan", service, _], %{
@@ -119,16 +54,85 @@ defmodule GaoSenseWeb.ServicePlan do
         "content" => text,
         "validated" => true
       })
-      when service in @profiles and is_binary(sha) and is_binary(text) and
-             byte_size(text) in 1..65_536 do
-    if Regex.match?(~r/\A[0-9a-f]{64}\z/, sha) and Regex.match?(~r/\A[\x20-\x7E\t\n]+\z/, text),
+      when service in @profiles do
+    if digest?(sha) and content?(text) and text != "",
       do: {:ok, %{digest: sha, content: text}},
       else: {:error, :unknown}
   end
 
+  def decode(["profile_history", service], %{
+        "service" => service,
+        "current" => current,
+        "params" => params,
+        "revisions" => revisions,
+        "deployable" => deployable
+      })
+      when service in @profiles and is_boolean(deployable) and is_list(revisions) and
+             length(revisions) <= 16 do
+    true = content?(current)
+    rows = Enum.map(revisions, &revision/1)
+    true = length(Enum.uniq_by(rows, & &1.id)) == length(rows)
+    fields = ServiceDraft.load(service, params)
+    true = is_nil(params) or (current != "" and is_map(fields))
+
+    {:ok,
+     %{
+       current: current,
+       fields: fields,
+       revisions: rows,
+       deployable: deployable and service == "dnsmasq" and not is_nil(fields)
+     }}
+  rescue
+    _ -> {:error, :unknown}
+  end
+
+  def decode(["profile_compare", service, id], %{
+        "service" => service,
+        "id" => id,
+        "current" => previous,
+        "content" => text,
+        "sha256" => sha,
+        "restorable" => restorable
+      })
+      when service in @profiles and is_boolean(restorable) do
+    comparison(sha, previous, text, restorable)
+  end
+
+  def decode(["profile_preview", "dnsmasq"], %{
+        "service" => "dnsmasq",
+        "previous" => previous,
+        "content" => text,
+        "sha256" => sha
+      }) do
+    comparison(sha, previous, text, true)
+  end
+
   def decode(["profile_publish", service, sha, _], %{"service" => service, "sha256" => sha})
-      when service in @profiles and is_binary(sha) and byte_size(sha) == 64,
-      do: :ok
+      when service in @profiles,
+      do: confirm(sha)
+
+  def decode(["profile_restore", service, _, sha], %{"service" => service, "sha256" => sha})
+      when service in @profiles,
+      do: confirm(sha)
+
+  def decode(["profile_deploy", "dnsmasq", sha], %{
+        "service" => "dnsmasq",
+        "sha256" => sha,
+        "status" => "running"
+      }),
+      do: confirm(sha)
+
+  def decode(["leases", service], %{
+        "service" => service,
+        "leases" => rows,
+        "truncated" => truncated
+      })
+      when service in ~w(kea dnsmasq) and is_list(rows) and length(rows) <= 128 and
+             is_boolean(truncated) do
+    {:ok, %{rows: Enum.map(rows, &lease/1), truncated: truncated}}
+  rescue
+    _ -> {:error, :unknown}
+  end
 
   def decode(["service", service, op], %{
         "service" => service,
@@ -147,6 +151,40 @@ defmodule GaoSenseWeb.ServicePlan do
 
   def decode(_, _), do: {:error, :unknown}
 
+  defp confirm(sha), do: if(digest?(sha), do: :ok, else: {:error, :unknown})
+
+  defp digest?(value), do: is_binary(value) and Regex.match?(~r/\A[0-9a-f]{64}\z/, value)
+
+  defp content?(text),
+    do:
+      is_binary(text) and byte_size(text) <= 16_384 and
+        Regex.match?(~r/\A[\x20-\x7E\t\n]*\z/, text)
+
+  defp revision(%{"id" => id, "sha256" => sha}) do
+    true = Regex.match?(~r/\A[1-9][0-9]{0,17}\z/, id) and digest?(sha)
+    %{id: id, digest: sha}
+  end
+
+  defp comparison(sha, previous, text, allowed) do
+    if digest?(sha) and content?(previous) and content?(text) and text != "" do
+      {:ok,
+       %{digest: sha, previous: previous, content: text, allowed: allowed and previous != text}}
+    else
+      {:error, :unknown}
+    end
+  end
+
+  defp lease(%{"address" => ip, "mac" => mac, "hostname" => host, "expires" => at})
+       when is_binary(ip) and byte_size(ip) <= 15 and is_binary(host) and is_binary(mac) and
+              is_integer(at) and at >= 0 do
+    true = ServiceDraft.ipv4?(ip)
+    true = mac == "" or Regex.match?(~r/\A[0-9a-f]{2}(?::[0-9a-f]{2}){5}\z/i, mac)
+    true = Regex.match?(~r/\A[a-zA-Z0-9._-]{0,254}\z/, host)
+    %{address: ip, mac: mac, hostname: host, expires: if(at == 0, do: "Unlimited", else: utc(at))}
+  end
+
+  defp utc(at), do: DateTime.from_unix!(at) |> Calendar.strftime("%Y-%m-%d %H:%M:%S UTC")
+
   defp audit_row(%{
          "seq" => seq,
          "time" => at,
@@ -158,7 +196,7 @@ defmodule GaoSenseWeb.ServicePlan do
        when is_integer(seq) and seq > 0 and is_integer(at) and at >= 0 and
               origin in ~w(web local system) and outcome in ~w(started ok failed unknown) do
     true = Enum.all?([action, target], &Regex.match?(~r/\A[a-z0-9._-]{1,48}\z/, &1))
-    time = DateTime.from_unix!(at) |> Calendar.strftime("%Y-%m-%d %H:%M:%S UTC")
+    time = utc(at)
     %{seq: seq, time: time, action: action, target: target, origin: origin, outcome: outcome}
   end
 end

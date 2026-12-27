@@ -1,2 +1,11 @@
+<%= if hosts != [] do %>
 server:
-    local-data: "<%= record.domain %>. <%= record.ttl %> IN A <%= record.address %>"
+<%= for host <- hosts do %>
+    local-data: "<%= host.domain %>. <%= host.ttl %> IN A <%= host.address %>"
+<% end %>
+<% end %>
+<%= for zone <- forwards do %>
+forward-zone:
+    name: "<%= zone.domain %>."
+    forward-addr: <%= zone.address %>
+<% end %>

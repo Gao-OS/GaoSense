@@ -242,6 +242,8 @@ CONTROL
   chmod 0755 /usr/local/sbin/dnsmasq /usr/local/sbin/unbound-control
   /usr/local/sbin/gaosense-filter unbound.stats | grep -qF '"total.num.queries":"73"'
   if /usr/local/sbin/gaosense-filter unbound.stats reset; then exit 1; fi
+  /usr/local/sbin/gaosense-filter firmware.changelog.current | grep -qF '"26.7.1"'
+  /usr/local/sbin/gaosense-filter auth.list.groups > /dev/null
   /usr/local/sbin/gaosense-filter filter.list.legacy_rules | grep -qF '[]'
 )
 configd_eval _gaosense "$(cat "$root/test/freebsd/actions.exs")"

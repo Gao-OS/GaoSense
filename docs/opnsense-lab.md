@@ -33,21 +33,29 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    the edit socket. Under the console account verify login password
    rejection, then use the separate operator credential to preview the
    same digest, stage the rule and cancel. Require an empty anchor.
-   Also validate an Unbound A record, a Dnsmasq pool and a Kea subnet
-   with the installed parsers. Publish one private profile, reject its
-   stale digest and check the audit origins and ordering.
+   Validate host records, a forward zone, two DHCP pools and a reservation
+   with the installed parsers. Save private files, compare and restore a
+   revision, reject stale approvals and check audit origins and ordering.
 6. Trial and confirm the same rule with the local CLI. Check the private
    checkpoint and capture the active rule from PF. Trial a second port,
    empty the guest's managed anchor and cancel. Verify restoration of
    the first rule. Reload the stock parent and check for the same policy
-   and a single set of call sites. Enable the
-   watchdog and disable both Web edit flags for the next boot.
+   and a single set of call sites. Enable the dedicated Dnsmasq marker,
+   deploy the saved fragment and inject one failed restart on a second
+   deployment. The guest restores the stock rc.d script before returning
+   that failure. Require automatic rollback, then request a lease from
+   the [isolated LAN client](../test/opnsense/dhcp.py). Verify the reserved
+   address, router, DNS and restored 3600-second lifetime, including the
+   address in the authenticated lease view. Enable the watchdog and
+   disable both Web edit flags for the next boot.
 7. Request a clean guest reboot on the same disk. Require a new boot time,
    the confirmed address in both XML and the kernel, and automatic startup
    of all three services. Check the kernel rule against the previous boot
    before issuing any operator request. Require the edit listener to be
    offline. Verify that the private profile and service and firewall
-   change records survived. Trial and confirm restoration of the previous empty snapshot.
+   change records survived. Check the saved Unbound revision, Dnsmasq
+   fragment and running daemon. Trial and confirm restoration of the
+   previous empty snapshot.
 8. Stop the watchdog, remove the opt-in marker and reload with the stock
    tool. Verify the hooks are gone. Uninstall the package and recheck the
    LAN configuration, stock configd, PF and the GUI.
@@ -71,8 +79,9 @@ with mode 0640.
 For live packet tests, see the separate FreeBSD VNET checks for
 [managed PF traffic](../test/freebsd/pf_preview.sh) and
 [network rollback](../test/freebsd/gateway_checks.sh). The QEMU guest
-has one isolated hub per interface. Neither hub has a peer, host network
-connection, port forward or uplink. A read-only CD carries the package and
+has one isolated hub per interface and a private Unix socket per hub.
+The DHCP client connects only to the hub identified by the guest as LAN.
+There is no TAP, routed host connection, port forward or uplink. A read-only CD carries the package and
 [guest checks](../test/opnsense/guest.sh). The [serial driver](../test/opnsense/serial.py)
 uses the factory console and prints progress markers and filtered diagnostics
 only. The guest generates separate random login and operator passwords.

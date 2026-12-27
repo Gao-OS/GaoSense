@@ -11,7 +11,7 @@ alias GaoSense.Configd.{ActionRegistry, Client}
 137 = Enum.count(actions, & &1.parameterized)
 
 counts = Enum.frequencies_by(actions, &ActionRegistry.support/1)
-%{native: 30, partial: 26, local: 76, catalog: 234} = counts
+%{native: 31, partial: 28, local: 114, catalog: 193} = counts
 IO.inspect(counts, label: "Pinned 366-action baseline")
 
 for a <- actions do
@@ -49,6 +49,9 @@ checks =
      fn %{"devices" => devices} ->
        Enum.any?(devices, &(&1["mountpoint"] == "/" and &1["total_bytes"] > 0))
      end},
+    {"system.status", [], &(&1["scope"] == "diskspace" and &1["mountpoint"] == "/")},
+    {"system.sysctl.defaults", [], &(&1["net.inet.ip.forwarding"]["default"] == "1")},
+    {"openssh.query", [], &match?(%{"kex" => [_ | _], "key-sig" => [_ | _]}, &1)},
     {"system.show.vmstat_mem", [], &match?(%{"malloc" => [_ | _], "zones" => [_ | _]}, &1)},
     {"system.show.swapinfo", [], &is_list(&1["swap"])},
     {"system.show.mbuf", [], &is_integer(&1.total)},
@@ -108,6 +111,9 @@ results =
 
     tested =
       case result do
+        {:error, :unavailable} when name == "openssh.query" ->
+          not File.regular?("/usr/bin/ssh") and not File.regular?("/usr/local/bin/ssh")
+
         {:ok, value} ->
           try do
             check.(if name == "system.overview", do: value, else: value.value)

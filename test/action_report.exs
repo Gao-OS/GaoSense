@@ -5,7 +5,7 @@ alias GaoSense.Configd.{ActionRegistry, Actions, Import}
 
 directory =
   case args do
-    [] -> Path.expand("../opnsense-fixtures/src/opnsense/service/conf", __DIR__)
+    [] -> Path.expand("../opnsense-fixtures/src/opnsense/service/conf/actions.d", __DIR__)
     [path] -> path
   end
 
@@ -46,11 +46,14 @@ summary = """
 - **Native** returns a normalized GaoSense result. Legacy wire and output formats may differ.
 - **Partial** supports a subset of the arguments, output or effects. Template reload stages a preview.
   Hostwatch uses current ARP and NDP entries. TLS inventory lists the local library's reported choices.
+  System alerts cover root disk space. Sysctl defaults exclude values derived from configuration.
 - **Local CLI** requires matching definitions and privileged execution. Includes firewall, interface and DNS reads,
   gateway trials and service operations. The dedicated edit socket can also request selected service operations.
   Kea lease reads return address metadata only. DNS queries use the system resolver for A and AAAA records.
   The four network configuration actions cover individual static IPv4, VLAN and route changes only.
   `filter.reload` updates the reserved GaoSense anchor only.
+  Local firmware queries use cached metadata. Log streams return bounded samples and omit messages.
+  Network and VPN reads project measurements and selected configuration fields without keys.
 - **Catalog only** can be inspected. GaoSense will refuse execution.
 
 Each name appears once. Separate GaoSense operations such as system overview, service discovery,

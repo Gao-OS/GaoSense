@@ -11,6 +11,7 @@ defmodule GaoSense.Configd.Gateway do
     Actions,
     ChangeAudit,
     ProfileStore,
+    ProfileDeploy,
     Services,
     GatewayAdapter,
     GatewayJournal,
@@ -20,6 +21,10 @@ defmodule GaoSense.Configd.Gateway do
     PFAnchor,
     PFCheckpoint
   }
+
+  @profiles ~w(profile_plan profile_publish profile_history profile_compare profile_restore
+               profile_preview profile_deploy leases)
+  @service_ops ["service" | @profiles]
 
   @network %{
     "address-set" => "interface.reconfigure",
@@ -39,6 +44,9 @@ defmodule GaoSense.Configd.Gateway do
   def request(pid, [verb, ticket], origin)
       when verb in ["confirm", "cancel"] and is_binary(ticket),
       do: GenServer.call(pid, {{verb, :crypto.hash(:sha256, ticket)}, now(), origin}, 30_000)
+
+  def request(pid, ["profile_deploy" | _] = args, origin),
+    do: GenServer.call(pid, {args, now(), origin}, 80_000)
 
   def request(pid, args, origin), do: GenServer.call(pid, {args, now(), origin}, 30_000)
   defp now, do: System.monotonic_time(:millisecond)
@@ -72,6 +80,9 @@ defmodule GaoSense.Configd.Gateway do
         digest: nil,
         draining: false
       }
+
+      if ProfileDeploy.recover(state.profiles, state.audit) != :ok,
+        do: Logger.error("DHCP rollback unconfirmed. Check the private deployment journal.")
 
       if state.checkpoint, do: send(self(), :reconcile)
 
@@ -153,7 +164,9 @@ defmodule GaoSense.Configd.Gateway do
       remaining_ms: if(s.deadline, do: max(s.deadline - now(), 0), else: 0),
       policy_persistent: not is_nil(s.checkpoint),
       policy_ready: s.policy_ready,
-      recovery_required: not s.policy_ready or (s.record.pending != nil and s.deadline == nil),
+      recovery_required:
+        ProfileDeploy.pending?(s.profiles) or not s.policy_ready or
+          (s.record.pending != nil and s.deadline == nil),
       draining: s.draining
     }
 
@@ -163,12 +176,13 @@ defmodule GaoSense.Configd.Gateway do
   defp dispatch(["audit"], s), do: {:reply, ChangeAudit.list(s.audit), s}
 
   # Keep long rc.d and validator calls away from an active rollback timer.
-  defp dispatch([verb | _] = args, s) when verb in ~w(service profile_plan profile_publish) do
+  defp dispatch([verb | _] = args, s) when verb in @service_ops do
     result =
       cond do
         s.draining -> {:error, :draining}
         not s.policy_ready -> {:error, :recovery_required}
         s.record.pending != nil -> {:error, :busy}
+        ProfileDeploy.pending?(s.profiles) -> {:error, :recovery_required}
         is_nil(s.audit) -> {:error, :unavailable}
         true -> service_request(args, s)
       end
@@ -248,7 +262,7 @@ defmodule GaoSense.Configd.Gateway do
   end
 
   defp service_request([verb | _] = args, s)
-       when verb in ~w(profile_plan profile_publish) and not is_nil(s.profiles),
+       when verb in @profiles and not is_nil(s.profiles),
        do: ProfileStore.request(s.profiles, args, s.audit, s.origin)
 
   defp service_request(_, _), do: {:error, :invalid_request}
@@ -269,7 +283,7 @@ defmodule GaoSense.Configd.Gateway do
       s.draining ->
         {:reply, {:error, :draining}, s}
 
-      not s.policy_ready ->
+      not s.policy_ready or ProfileDeploy.pending?(s.profiles) ->
         {:reply, {:error, :recovery_required}, s}
 
       s.record.pending != nil ->

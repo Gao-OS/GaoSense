@@ -167,7 +167,8 @@ defmodule GaoSense.Configd.ActionRegistry do
   @additional GaoSense.Configd.InterfaceRegistry.definitions() ++
                 GaoSense.Configd.FilterRegistry.definitions() ++
                 GaoSense.Configd.InspectionRegistry.definitions() ++
-                GaoSense.Configd.ApplianceRegistry.definitions() ++ @changes ++ @network
+                GaoSense.Configd.ApplianceRegistry.definitions() ++
+                GaoSense.Configd.OperatorRegistry.definitions() ++ @changes ++ @network
   @definitions Enum.reduce(@additional, @standard, fn {name, mode, handler, options}, acc ->
                  [topic, _] = String.split(name, ".", parts: 2)
                  if Map.has_key?(acc, name), do: raise("Duplicate action #{name}")
@@ -190,6 +191,7 @@ defmodule GaoSense.Configd.ActionRegistry do
     "kea.list.dhcp_options" => {"cache_ttl", "86400"},
     "kea.list.dhcp_options6" => {"cache_ttl", "86400"},
     "system.sensors" => {"cache_ttl", "86400"},
+    "ids.query.alerts" => {"parameters", "--limit %s --offset %s --filter %s --fileid %s"},
     "system.sysctl.gather" => {"ttl", nil},
     "dnsmasq.list.dhcp_options" => {"cache_ttl", "86400"},
     "dnsmasq.list.dhcp_options6" => {"cache_ttl", "86400"},
@@ -207,7 +209,7 @@ defmodule GaoSense.Configd.ActionRegistry do
 
       %{source: ^source, options: expected, mode: mode}
       when is_map_key(@release_reads, name) and
-             (mode in [:native, :partial] or name == "system.sensors") ->
+             (mode in [:native, :partial] or name in ["system.sensors", "ids.query.alerts"]) ->
         {key, value} = Map.fetch!(@release_reads, name)
 
         variant =
