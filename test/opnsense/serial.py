@@ -8,8 +8,12 @@ import time
 import pexpect
 
 
+KVM = os.access("/dev/kvm", os.R_OK | os.W_OK)
+ACCEL = "kvm" if KVM else "tcg"
+
+
 def qemu_args():
-    kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
+    kvm = KVM
     print("QEMU accelerator", "KVM" if kvm else "TCG", flush=True)
     return [
         "-machine", "pc,accel=kvm" if kvm else "pc,accel=tcg",
@@ -29,7 +33,7 @@ def qemu_args():
 
 def login(vm):
     # Leave the importer and default interface assignment countdown alone.
-    which = vm.expect([r"(?i)\blogin:\s*", r"Enter an option:"], timeout=360)
+    which = vm.expect([r"(?i)\blogin:\s*", r"Enter an option:"], timeout=360 if KVM else 1200)
     if which == 0:
         vm.send("root\r")
         vm.expect(r"(?i)password:", timeout=30)
@@ -43,8 +47,8 @@ def guest(vm, phase):
     print(f"OPNsense {phase} boot reached the local console", flush=True)
     vm.send("/bin/sh -c 'mkdir -p /tmp/gslab && "
             "mount -t cd9660 -o ro /dev/cd0 /tmp/gslab && "
-            f"/bin/sh /tmp/gslab/guest.sh {phase} || {{ echo; echo GS-ERROR; }}'\r")
-    until = time.monotonic() + 240
+            f"/bin/sh /tmp/gslab/guest.sh {phase} {ACCEL} || {{ echo; echo GS-ERROR; }}'\r")
+    until = time.monotonic() + (240 if KVM else 1200)
     while True:
         result = vm.expect([r"\nGS-STEP ([a-zA-Z0-9._ /-]{1,120})\r*\n",
                             rf"\nGS-DONE {phase}\r*\n", r"\nGS-ERROR\r*\n"],
@@ -92,7 +96,7 @@ def main(directory):
         login(vm)
         guest(vm, "second")
         vm.send("/sbin/shutdown -p now\r")
-        vm.expect(pexpect.EOF, timeout=120)
+        vm.expect(pexpect.EOF, timeout=120 if KVM else 360)
         vm.close()
         if vm.exitstatus != 0:
             raise RuntimeError("unexpected emulator exit")

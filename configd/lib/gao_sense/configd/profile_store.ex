@@ -119,7 +119,10 @@ defmodule GaoSense.Configd.ProfileStore do
            File.lstat(exe) do
       env = for {k, _} <- System.get_env(), k != "PATH", do: {k, nil}
 
-      case System.cmd("/bin/timeout", ["-k", "1", "6", exe | args],
+      # Cold-starting Kea on a software-emulated Nano takes over six seconds.
+      seconds = if name == "kea", do: "15", else: "6"
+
+      case System.cmd("/bin/timeout", ["-k", "1", seconds, exe | args],
              env: env,
              cd: "/",
              stderr_to_stdout: true,

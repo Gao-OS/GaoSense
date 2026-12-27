@@ -21,6 +21,12 @@ hook=/usr/local/etc/inc/plugins.inc.d/gaosense.inc
 marker=/usr/local/etc/gaosense-persist
 checkpoint=/usr/local/etc/gaosense-policy/confirmed
 expected=/root/gaosense-test-policy
+attempts=45
+http_timeout=4
+if [ "${2:-}" = tcg ]; then
+    attempts=180
+    http_timeout=12
+fi
 step() {
     printf '\nGS-STEP %s\n' "$1"
 }
@@ -28,7 +34,7 @@ wait_for() {
     count=0
     until "$@"; do
         count=$((count + 1))
-        [ "$count" -lt 45 ] || return 1
+        [ "$count" -lt "$attempts" ] || return 1
         sleep 1
     done
 }
@@ -49,7 +55,7 @@ stock() {
 }
 login() {
     printf 'user = "operator:%s"\n' "$(cat "$secret")" |
-        curl -fs --max-time 4 --config - http://127.0.0.1:4080/ > /tmp/gs-page &&
+        curl -fs --max-time "$http_timeout" --config - http://127.0.0.1:4080/ > /tmp/gs-page &&
         grep -Fq 'GaoSense.Configd' /tmp/gs-page &&
         grep -Fq '26.7' /tmp/gs-page
 }
