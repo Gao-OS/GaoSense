@@ -52,7 +52,7 @@ summary = """
 - **Local CLI** requires matching definitions and privileged execution. Includes firewall, interface and DNS reads,
   gateway trials and service operations. The dedicated edit socket can also request selected service operations.
   Kea lease reads return address metadata only. DNS queries use the system resolver for A and AAAA records.
-  The four network configuration actions cover individual static IPv4, VLAN and route changes only.
+  The four network configuration actions gate static IPv4, VLAN and route changes. The gateway also checks them for [coordinated trials](../opnsense/sysutils/gaosense#gateway-bundles).
   `filter.reload` updates the reserved GaoSense anchor only.
   The 15 additional `*.configure` previews in [network planning](../configd#network-configuration-previews) generate plans only.
   Captive Portal, NetFlow aggregate, Radvd and Syslog controls require a local operator.
