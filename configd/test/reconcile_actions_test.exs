@@ -134,6 +134,18 @@ defmodule GaoSense.Configd.ReconcileActionsTest do
     end
   end
 
+  test "portal status pins the dispatcher PID even with other lighttpd zones" do
+    call = fn "/bin/pgrep", ["-x", "lighttpd"], "2", true -> {:ok, 0, "31\n45\n"} end
+    assert {:ok, 0, "45"} = Services.portal_status(call, fn :portal_pid -> "45\n" end)
+    assert {:ok, 1, _} = Services.portal_status(call, fn :portal_pid -> nil end)
+    assert :error = Services.portal_status(call, fn :portal_pid -> "5" end)
+
+    assert :error =
+             Services.portal_status(call, fn :portal_pid ->
+               if Process.put(:pid_probe, true), do: "31", else: "45"
+             end)
+  end
+
   test "radvd checks the generated config and refuses a mismatched process or concurrent edit" do
     Process.put(:active, true)
     config = "/var/etc/radvd.conf"

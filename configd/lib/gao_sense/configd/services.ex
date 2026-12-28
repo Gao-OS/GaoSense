@@ -7,7 +7,7 @@ defmodule GaoSense.Configd.Services do
   import Bitwise, only: [band: 2]
   alias GaoSense.Configd.{ActionRegistry, Actions, ChangeAudit, GatewayCLI, Import, Limited}
 
-  alias GaoSense.Configd.{ApplianceInspection, Inspection, ReconcileRegistry}
+  alias GaoSense.Configd.{Inspection, ReconcileRegistry}
 
   @directory "/usr/local/etc/rc.d/"
   @actions "/usr/local/opnsense/service/conf"
@@ -244,17 +244,9 @@ defmodule GaoSense.Configd.Services do
   # actual dispatcher instead. OPNsense's stop verb is explicitly onestop.
   defp run(@portal, "stop"), do: invoke(@portal, ["onestop"], "18", false)
 
-  defp run(@portal, "status") do
-    case ApplianceInspection.dispatch("captiveportal.status", [], &Inspection.read/1) do
-      %{status: :running} -> {:ok, 0, ""}
-      %{status: :stopped} -> {:ok, 1, "not running"}
-      _ -> :error
-    end
-  catch
-    _, _ -> :error
-  end
+  defp run(@portal, "status"), do: portal_status(&invoke/4, &Inspection.read/1)
 
-  # The stock NetFlow aggregator forks before the pidfile becomes visible.
+  # The stock aggregator forks before its pidfile is visible.
   defp run(@aggregate, verb) when verb in ["start", "restart"] do
     with {:ok, 0, _} = result <- invoke(@aggregate, [verb], "18", false) do
       Process.sleep(1_000)
@@ -262,14 +254,35 @@ defmodule GaoSense.Configd.Services do
     end
   end
 
-  # Like Unbound, radvd runs outside rc.d. Use only the existing, protected
-  # appliance file. Match both the recorded PID and the daemon name, and
-  # refuse to operate if another instance is also running.
   defp run(@radvd, verb), do: radvd(verb, &invoke/4, &Inspection.regular(&1, true))
 
   defp run(program, operation) do
     status = operation == "status"
     invoke(program, [operation], if(status, do: "3", else: "18"), status)
+  end
+
+  # A machine can have many unrelated lighttpd processes. Match the exact
+  # controller PID on both sides of the probe and ignore other processes.
+  @doc false
+  def portal_status(call, read) do
+    case read.(:portal_pid) do
+      nil ->
+        {:ok, 1, "not running"}
+
+      bytes ->
+        pid = String.trim(bytes)
+
+        with true <- Regex.match?(~r/\A[1-9][0-9]{0,9}\z/, pid),
+             {:ok, 0, output} <- call.("/bin/pgrep", ["-x", "lighttpd"], "2", true),
+             true <- pid in String.split(output),
+             ^bytes <- read.(:portal_pid) do
+          {:ok, 0, pid}
+        else
+          _ -> :error
+        end
+    end
+  catch
+    _, _ -> :error
   end
 
   @doc false

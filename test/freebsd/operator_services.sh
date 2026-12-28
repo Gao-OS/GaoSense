@@ -37,7 +37,7 @@ case "$1" in
 esac
 /usr/sbin/daemon -f -p "$pid" /usr/local/libexec/gaosense-test/lighttpd 240
 n=0
-until /bin/pgrep -F "$pid" -x lighttpd >/dev/null 2>&1; do
+until [ -s "$pid" ] && [ "$(/bin/ps -p "$(cat "$pid")" -o ucomm= | tr -d ' ')" = lighttpd ]; do
     n=$((n + 1))
     [ "$n" -lt 50 ] || exit 1
     sleep 0.1
@@ -56,7 +56,18 @@ ROUTER
 chmod 0755 "$portal" "$radvd"
 for service in captiveportal radvd; do
     for verb in start restart stop; do
-        /usr/local/sbin/gaosense-service "$service" "$verb"
+        echo "Verifying $service $verb"
+        if ! /usr/local/sbin/gaosense-service "$service" "$verb"; then
+            for file in /var/run/lighttpd-api-dispatcher.pid /var/run/radvd.pid; do
+                if [ -s "$file" ]; then
+                    stat -f '%N %u %Lp %z' "$file"
+                    /bin/ps -p "$(cat "$file")" -o pid=,ucomm= || true
+                fi
+            done
+            /bin/pgrep -x lighttpd || true
+            /bin/pgrep -x radvd || true
+            exit 1
+        fi
     done
 done
 rm "$portal" "$radvd" "$base/radvd" "$base/lighttpd" /var/etc/radvd.conf
