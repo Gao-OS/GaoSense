@@ -4,7 +4,7 @@ defmodule GaoSense.Configd.EditControl do
   have an interactive review screen. Neither the diagnostic socket nor this
   listener can submit raw PF text, file names, executable names or arbitrary rc actions.
   """
-  alias GaoSense.Configd.{Gateway, PFPreviewCLI, Socket}
+  alias GaoSense.Configd.{ChangeAudit, Gateway, PFPreviewCLI, Socket}
   import Bitwise, only: [band: 2]
 
   @directory "/var/run/gaosense-control"
@@ -27,7 +27,7 @@ defmodule GaoSense.Configd.EditControl do
            uid: uid,
            mode: 0o600,
            request_limit: @max,
-           handler_timeout: 82_000,
+           handler_timeout: 177_000,
            handler: &handle/1}
 
         [Supervisor.child_spec(child, id: __MODULE__)]
@@ -77,7 +77,14 @@ defmodule GaoSense.Configd.EditControl do
   end
 
   @doc false
-  def handle(data, auth, request, compile) do
+  def handle(data, auth, request, compile),
+    do: handle(data, auth, request, compile, ChangeAudit.store())
+
+  # Only the console UID can open edit.sock. This one two-element frame
+  # returns a fixed public projection while the writer is busy activating.
+  # No password or approval token is cached by the event reader.
+  @doc false
+  def handle(data, auth, request, compile, audit) do
     with true <- byte_size(data) in 1..@max,
          [1, password, args] when is_binary(password) and is_list(args) <- JSON.decode!(data),
          true <- auth.(password) do
@@ -92,7 +99,14 @@ defmodule GaoSense.Configd.EditControl do
         _ -> JSON.encode!([1, "error", "unconfirmed"])
       end
     else
-      _ -> JSON.encode!([1, "error", "denied"])
+      [1, "events"] ->
+        case ChangeAudit.activity(audit) do
+          {:ok, rows} -> JSON.encode!([1, "ok", rows])
+          _ -> JSON.encode!([1, "error", "unavailable"])
+        end
+
+      _ ->
+        JSON.encode!([1, "error", "denied"])
     end
   rescue
     _ -> JSON.encode!([1, "error", "invalid_request"])
@@ -129,10 +143,21 @@ defmodule GaoSense.Configd.EditControl do
        when service in ~w(unbound dnsmasq kea),
        do: request.(args)
 
-  defp dispatch(["profile_preview", "dnsmasq"] = args, request, _), do: request.(args)
+  defp dispatch(["profile_preview", name] = args, request, _)
+       when name in ~w(unbound dnsmasq kea),
+       do: request.(args)
 
-  defp dispatch(["profile_deploy", "dnsmasq", sha] = args, request, _) when byte_size(sha) == 64,
-    do: request.(args)
+  defp dispatch(["profile_deploy", name, sha] = args, request, _)
+       when name in ~w(unbound dnsmasq kea) and byte_size(sha) == 64,
+       do: request.(args)
+
+  defp dispatch(["batch_preview", "unbound", dhcp] = args, request, _)
+       when dhcp in ~w(dnsmasq kea),
+       do: request.(args)
+
+  defp dispatch(["batch_deploy", "unbound", dhcp, sha] = args, request, _)
+       when dhcp in ~w(dnsmasq kea) and byte_size(sha) == 64,
+       do: request.(args)
 
   defp dispatch([op, service, id | rest] = args, request, _)
        when service in ~w(unbound dnsmasq kea) and

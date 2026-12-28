@@ -253,6 +253,7 @@ defmodule GaoSense.Configd.Inspection do
     command(["/usr/local/sbin/unbound-control", "-c", "/var/unbound/unbound.conf", verb])
   end
 
+  def read({:reporting, id}), do: GaoSense.Configd.ReportProbe.read(id, &command/1)
   def read(id), do: GaoSense.Configd.OperatorProbe.read(id, &command/1, &regular/2)
 
   defp command(args) do
@@ -271,7 +272,8 @@ defmodule GaoSense.Configd.Inspection do
 
   # A root-owned regular file is required in sticky /tmp. The lease
   # file is in a system directory and may be owned by the DHCP daemon.
-  defp regular(path, require_root) do
+  @doc false
+  def regular(path, require_root) do
     with {:ok, %{type: :regular, links: 1, size: n} = info} <- File.lstat(path),
          true <- (not require_root or info.uid == 0) and Bitwise.band(info.mode, 0o022) == 0,
          true <- n <= 2_097_152,

@@ -74,6 +74,28 @@ defmodule GaoSense.Configd.InterfaceExtra do
     Counters.traffic(sample, config, read, wait)
   end
 
+  # Rank traffic on enabled assignments using kernel counters only. This
+  # avoids opening a packet capture or performing reverse lookups.
+  defp dispatch("interface.show.top", args, sample, config, read, wait) when length(args) <= 1 do
+    selected = if args == [], do: [], else: String.split(hd(args), ",")
+
+    if length(selected) <= 16 and
+         Enum.all?(selected, &Regex.match?(~r/\A[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}\z/, &1)) do
+      with {:ok, %{interfaces: interfaces, elapsed_ms: ms}} <-
+             Counters.traffic(sample, config, read, wait) do
+        rows =
+          for {id, %{rx: rx, tx: tx, name: dev}} <- interfaces,
+              selected == [] or id in selected or dev in selected,
+              do: %{id: id, device: dev, rx_bytes: rx, tx_bytes: tx, total_bytes: rx + tx}
+
+        ranked = rows |> Enum.sort_by(&{-&1.total_bytes, &1.id}) |> Enum.take(20)
+        {:ok, %{elapsed_ms: ms, scope: "interfaces", ranked: ranked}}
+      end
+    else
+      {:error, :invalid_parameters}
+    end
+  end
+
   # Preview only. No client DUID or dhcp6c state files are read or installed.
   defp dispatch("interface.settings.gen_duid", [], _, config, read, _) do
     with {:ok, data} <- read.(:media) do

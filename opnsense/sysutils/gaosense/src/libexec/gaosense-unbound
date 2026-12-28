@@ -1,0 +1,48 @@
+#!/bin/sh
+# Executed only after chroot(8) drops to the daemon's account. Never source
+# the contents of /var/unbound, even as the unprivileged user.
+set -eu
+umask 077
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+[ "$(id -un)" = unbound ] && [ "$(id -u)" != 0 ] || exit 64
+cd /var/unbound
+conf=/var/unbound/unbound.conf
+target=/var/unbound/etc/gaosense.conf
+[ -d etc ] && [ ! -L etc ] && [ ! -L "$target" ] || exit 1
+if [ -e "$target" ]; then
+    [ -f "$target" ] && [ "$(stat -f %l "$target")" = 1 ] || exit 1
+fi
+
+control() {
+    /usr/local/sbin/unbound-control -c "$conf" -s 127.0.0.1@953 "$1"
+}
+
+case "$1" in
+    context)
+        grep -Fxq 'include: /var/unbound/etc/*.conf' "$conf"
+        grep -Fxq 'port: 53' "$conf"
+        control status >/dev/null
+        for part in "$conf" advanced.conf private_domains.conf host_entries.conf etc/*.conf; do
+            [ "$part" != etc/gaosense.conf ] || continue
+            [ "$part" != 'etc/*.conf' ] || continue
+            [ -f "$part" ] && [ ! -L "$part" ] || exit 1
+            sha256 -q "$part"
+        done
+        ;;
+    current)
+        if [ -f "$target" ]; then sha256 -q "$target"; else echo absent; fi
+        ;;
+    check) /usr/local/sbin/unbound-checkconf "$conf" ;;
+    reload) control reload ;;
+    forwards) control list_forwards ;;
+    hosts) control list_local_data ;;
+    install)
+        case "$2" in
+            /usr/local/etc/unbound.opnsense.d/.stage-*) ;;
+            *) exit 64 ;;
+        esac
+        install -S -m 0600 "$2" "$target"
+        ;;
+    remove) rm -f "$target" ;;
+    *) exit 64 ;;
+esac

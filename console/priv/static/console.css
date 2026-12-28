@@ -314,16 +314,33 @@ body {
 .gs .service-panel .profile-diff span {display:block;white-space:pre-wrap;padding:0 12px}
 .gs .profile-diff .del {color:#ffd0ce;background:#4e3035}
 .gs .profile-diff .ins {color:#adf5cd;background:#124645}
-.gs .service-panel .edit-approval button[value=profile_deploy] {background:#7a4034}
+.gs .service-panel .edit-approval button:is([value=profile_deploy], [value=batch_deploy]) {background:#7a4034}
+.gs .joint-actions {border-top:1px solid var(--line);margin-top:10px}
+.gs .service-panel .plan-error p {color:inherit;margin:0}
+.gs .service-panel .plan-error p+p {margin-top:4px}
+.gs .service-summary,.gs .service-summary .observations,.gs .observations > span {display:flex;align-items:center;flex-wrap:wrap}
+.gs .service-summary {justify-content:space-between;gap:0 18px;border-block:1px solid var(--line);margin:-4px 0 20px;padding:6px 0}
+.gs .service-summary .observations {gap:6px 20px}
+.gs .observations > span {gap:6px;color:var(--subtle);font-size:13px}
+.gs .observations strong {font-weight:600;color:var(--ink)}
+.gs .observations .running {color:#188668}
+.gs .observations .stopped {color:#b16b13}
+.gs .planner .service-summary button:not(.btn) {font-size:13px;text-align:left}
+.gs .service-activity .service-row {font-size:14px}
+.gs .service-activity strong {font-weight:620}
+.gs .service-activity time,.gs .service-activity code {display:block;color:var(--subtle);font-size:12px;margin-top:4px;font-variant-numeric:tabular-nums}
+.gs #profile-events {margin-top:16px;overflow:auto;max-height:32rem}
+@media(max-width:620px) {
+  .gs .service-summary {margin:0 0 12px;padding-top:10px}
+  .gs .service-summary .observations {width:100%;justify-content:space-between;gap:8px}
+  .gs .observations > span {font-size:12px;display:grid;grid-template-columns:auto 1fr;gap:2px 6px}
+  .gs .observations strong {grid-column:2}
+  .gs .planner .service-summary button:not(.btn) {font-size:12px}
+}
 @media(max-width:720px) {
   .gs #service-leases thead {position:absolute;clip-path:inset(50%)}
   .gs #service-leases tr {display:grid;grid-template-columns:1fr 1fr;padding:14px 18px;border-top:1px solid var(--line);gap:5px 10px}
   .gs #service-leases td {display:block;height:auto;border:0;padding:0;font-size:13px}
   .gs #service-leases td:nth-child(even) {text-align:right}
   .gs #service-leases td:last-child::before {content:"Expires ";font-weight:600}
-}
-@media(max-width:540px) {
-  .gs .service-panel .plan-tabs {grid-template-columns:repeat(6,minmax(0,1fr))}
-  .gs .planner.service-panel .plan-tabs button:not(.btn) {grid-column:span 2;padding:7px 0}
-  .gs .planner.service-panel .plan-tabs button:nth-last-child(-n+2) {grid-column:span 3}
 }

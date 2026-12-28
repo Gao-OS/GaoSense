@@ -40,10 +40,12 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    checkpoint and capture the active rule from PF. Trial a second port,
    empty the guest's managed anchor and cancel. Verify restoration of
    the first rule. Reload the stock parent and check for the same policy
-   and a single set of call sites. Enable the dedicated Dnsmasq marker,
-   deploy the saved fragment and inject one failed restart on a second
-   deployment. The guest restores the stock rc.d script before returning
-   that failure. Require automatic rollback, then request a lease from
+   and a single set of call sites. Enable both Unbound and Dnsmasq, publish
+   the pair under one digest and check a real A lookup. Change the record
+   and lease lifetime, then inject a failed Dnsmasq restart. The guest
+   restores the original rc.d script before returning that failure.
+   Check rollback ordering, the activity feed and the previous A answer.
+   Request a lease from
    the [isolated LAN client](../test/opnsense/dhcp.py). Verify the reserved
    address, router, DNS and restored 3600-second lifetime, including the
    address in the authenticated lease view. Enable the watchdog and
@@ -54,11 +56,17 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    before issuing any operator request. Require the edit listener to be
    offline. Verify that the private profile and service and firewall
    change records survived. Check the saved Unbound revision, Dnsmasq
-   fragment and running daemon. Trial and confirm restoration of the
+   fragment, live DNS response and running daemon. Trial and confirm restoration of the
    previous empty snapshot.
-8. Stop the watchdog, remove the opt-in marker and reload with the stock
-   tool. Verify the hooks are gone. Uninstall the package and recheck the
-   LAN configuration, stock configd, PF and the GUI.
+8. Save the guest XML, stop and disable Dnsmasq, then deploy Unbound and
+   standalone Kea. Inject a failed Kea start with a changed lease lifetime.
+   Require automatic restoration, verify the A answer and complete a real
+   DHCP exchange with the original reservation and lease lifetime.
+9. Reboot again with the independent Kea startup flag. Recheck DNS, DHCP
+   and the lease view. Stop Kea and the watchdog, restore the guest XML,
+   remove managed fragments and return DHCP to Dnsmasq. Remove the PF opt-in
+   marker and reload the stock rules. Verify the hooks are gone. Uninstall
+   the package and recheck the LAN, stock configd, PF and the GUI.
 
 The [fixed plugin callback](../opnsense/sysutils/gaosense/src/etc/inc/plugins.inc.d/gaosense.inc)
 uses [OPNsense discovery](https://github.com/opnsense/core/blob/26.7/src/etc/inc/plugins.inc)

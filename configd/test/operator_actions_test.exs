@@ -78,7 +78,9 @@ defmodule GaoSense.Configd.OperatorActionsTest do
           assert {:error, :invalid_parameters} = Filter.invoke(name, [arg], defs, no_probe)
         end
       else
-        assert {:error, :denied} = Filter.invoke(name, [], defs, no_probe)
+        unless ActionRegistry.lookup(name).handler == :firmware_public do
+          assert {:error, :denied} = Filter.invoke(name, [], defs, no_probe)
+        end
       end
     end
   end

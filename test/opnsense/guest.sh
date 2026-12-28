@@ -144,8 +144,31 @@ client() {
     /usr/sbin/chroot -u "$account" -g _gaosense -G _gaosense / \
         /usr/local/bin/python3 -I -B -c "$(cat "$media/edit.py")" "$(id -u "$account")" "$@"
 }
+check_dns() {
+    /usr/bin/drill @127.0.0.1 edge.example.test A |
+        awk -v want="$1" '$1=="edge.example.test." && $4=="A" && $5==want {ok=1} END {exit !ok}'
+}
+unbound_helper() {
+    /usr/sbin/chroot -u unbound -g unbound / /usr/local/libexec/gaosense-unbound "$1" >/dev/null
+}
+dhcp_client() {
+    step "DHCP client on $nic"
+    read -r result
+    test "$result" = GS-LEASED
+    gaosense-gateway leases "$1" | grep -qF '192.168.1.42'
+    step "Verified $1 active lease through the watchdog"
+}
 deploy_dhcp() {
-    step "Enabling the lab DHCPv4 deployment marker"
+    step "Checking the unprivileged Unbound helper"
+    test -x /usr/local/libexec/gaosense-unbound
+    unbound_helper current
+    step "Checking stock Unbound control and context"
+    unbound_helper context
+    step "Checking stock Unbound forwards"
+    unbound_helper forwards
+    step "Enabling the lab DNS and DHCPv4 deployment markers"
+    resolver=/usr/local/etc/gaosense-services/unbound
+    printf '%s\n' unbound-v1 > "$resolver/enable-live"
     profiles=/usr/local/etc/gaosense-services/dnsmasq
     fragment=/usr/local/etc/dnsmasq.conf.d/gaosense.conf
     rc=/usr/local/etc/rc.d/dnsmasq
@@ -155,6 +178,8 @@ deploy_dhcp() {
     cat "$operator" "$secret" | client _gaosense activate
     test "$(stat -f '%u/%Lp/%l' "$fragment")" = 0/600/1
     cmp "$profiles/current.conf" "$fragment"
+    cmp "$resolver/current.conf" /usr/local/etc/unbound.opnsense.d/gaosense.conf
+    check_dns 192.168.1.10
     step "Injecting one failed restart in the disposable guest"
     # Restore the real script before reporting failure. The rollback has to
     # put back the first fragment and actually restart the packaged service.
@@ -172,12 +197,85 @@ FAILED_RESTART
     "$rc" status
     cmp "$profiles/current.conf" "$fragment"
     grep -qF '192.168.1.42,printer,3600' "$fragment"
-    rm "$profiles/enable-live"
-    step "DHCP client on $nic"
-    read -r result
-    test "$result" = GS-LEASED
-    gaosense-gateway leases dnsmasq | grep -qF '192.168.1.42'
-    step "Verified active lease through the watchdog"
+    rm "$profiles/enable-live" "$resolver/enable-live"
+    cmp "$resolver/current.conf" /usr/local/etc/unbound.opnsense.d/gaosense.conf
+    check_dns 192.168.1.10
+    test ! -e /usr/local/etc/gaosense-services/transaction.json
+    step "Both services restored after the second operation failed"
+    dhcp_client dnsmasq
+}
+
+# Only the throwaway image transitions from stock Dnsmasq to standalone
+# Kea. A deployment itself never edits the factory service enable flags.
+deploy_kea() {
+    step "Preparing independent DHCPv4 on the disposable LAN"
+    root=/usr/local/etc/gaosense-services
+    nic=$(lan 9)
+    cp -p "$xml" /root/gs-dnsmasq.xml
+    /usr/local/etc/rc.d/dnsmasq stop
+    /usr/local/bin/python3 -I -B - "$xml" <<'PY'
+from pathlib import Path
+import re
+import sys
+path = Path(sys.argv[1])
+current = path.read_bytes()
+block, = re.findall(rb'<dnsmasq(?:\s[^>]*)?>.*?</dnsmasq>', current, re.S)
+if block.count(b'<enable>1</enable>') != 1:
+    raise RuntimeError("factory DHCP service changed")
+path.write_bytes(current.replace(block, block.replace(b'<enable>1</enable>', b'<enable>0</enable>')))
+PY
+    ownership
+    step "Preparing the private Kea instance"
+    test -x /usr/local/etc/rc.d/gaosense_kea
+    test -e /usr/local/lib/kea/hooks/libdhcp_lease_cmds.so
+    printf '%s\n' kea-v1 > "$root/kea/enable-live"
+    printf '%s\n' unbound-v1 > "$root/unbound/enable-live"
+    printf '%s\n' '{"domain":"edge.example.test","address":"192.168.1.12","ttl":"300"}' > /root/gs-dns.json
+    review=$(gaosense-gateway profile_plan unbound < /root/gs-dns.json)
+    sha=$(printf '%s\n' "$review" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
+    gaosense-gateway profile_publish unbound "$sha" < /root/gs-dns.json > /dev/null
+    step "Checking standalone Kea preflight"
+    gaosense-gateway profile_preview kea > /dev/null
+    step "Checking Unbound and Kea under one approval"
+    review=$(gaosense-gateway batch_preview unbound kea)
+    sha=$(printf '%s\n' "$review" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
+    test "$(printf '%s' "$sha" | wc -c | tr -d ' ')" = 64
+    step "Activating Unbound and independent Kea"
+    gaosense-gateway batch_deploy unbound kea "$sha" | grep -qF '"status":"running"'
+    step "Injecting a failed Kea start and verifying automatic recovery"
+    gaosense-gateway profile_history kea | /usr/local/bin/python3 -I -B -c '
+import json, sys
+fields = json.load(sys.stdin)["params"]
+fields["lease"] = "7200"
+print(json.dumps(fields))' > /root/gs-kea.json
+    review=$(gaosense-gateway profile_plan kea < /root/gs-kea.json)
+    sha=$(printf '%s\n' "$review" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
+    gaosense-gateway profile_publish kea "$sha" < /root/gs-kea.json > /dev/null
+    rc=/usr/local/etc/rc.d/gaosense_kea
+    cp -p "$rc" "$rc.gs-original"
+    cat > "$rc" <<'FAIL'
+#!/bin/sh
+if [ "$1" = onestart ]; then
+    /bin/mv "$0.gs-original" "$0"
+    exit 1
+fi
+exec "$0.gs-original" "$@"
+FAIL
+    review=$(gaosense-gateway profile_preview kea)
+    sha=$(printf '%s\n' "$review" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
+    if result=$(gaosense-gateway profile_deploy kea "$sha" 2>&1); then exit 1; fi
+    case "$result" in *rolled_back*) ;; *) echo "$result"; exit 1 ;; esac
+    test ! -e "$rc.gs-original"
+    test ! -e "$root/transaction.json"
+    review=$(gaosense-gateway profile_compare kea 1)
+    sha=$(printf '%s\n' "$review" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
+    gaosense-gateway profile_restore kea 1 "$sha" > /dev/null
+    rm "$root/kea/enable-live" "$root/unbound/enable-live"
+    check_dns 192.168.1.12
+    /usr/local/etc/rc.d/gaosense_kea onestatus
+    dhcp_client kea
+    echo 'gaosense_kea_enable="YES"' > /etc/rc.conf.d/gaosense_kea
+    sysctl -n kern.boottime > "$first"
 }
 stage_policy() {
     step "Planning the isolated TCP block rule"
@@ -236,7 +334,7 @@ first)
     step "Installing the FreeBSD build"
     ASSUME_ALWAYS_YES=yes pkg add "$media/gaosense.pkg"
     check_pkg
-    if "$web" enabled || "$backend" enabled || "$watchdog" enabled; then exit 1; fi
+    if "$web" enabled || "$backend" enabled || "$watchdog" enabled || /usr/local/etc/rc.d/gaosense_kea enabled; then exit 1; fi
     files=$(find /usr/local/opnsense/service/conf -name 'actions_*.conf' | wc -l | tr -d ' ')
     step "Importing stock config.xml and $files installed definition files"
     summary=$(gaosense-import)
@@ -331,6 +429,8 @@ second)
     gaosense-gateway profile_compare unbound 2 | grep -qF 'corp.example.org'
     cmp /usr/local/etc/gaosense-services/dnsmasq/current.conf /usr/local/etc/dnsmasq.conf.d/gaosense.conf
     /usr/local/etc/rc.d/dnsmasq status
+    check_dns 192.168.1.10
+    step "Verified persistent Unbound response after reboot"
     step "Verifying disabled edit listener after reboot"
     client _gaosense disabled
     step "Restoring the previous empty policy after reboot"
@@ -342,9 +442,30 @@ second)
     gaosense-gateway confirm "$ticket"
     empty_anchor
     check_hooks 1
+    deploy_kea
+    sync
+    ;;
+third)
+    step "Checking independent Kea and persistent DNS after a second reboot"
+    test "$(cat "$first")" != "$(sysctl -n kern.boottime)"
+    nic=$(lan 9)
+    case "$nic" in vtnet0|vtnet1) ;; *) exit 1 ;; esac
+    "$watchdog" onestatus
+    /usr/local/etc/rc.d/gaosense_kea status
+    check_dns 192.168.1.12
+    dhcp_client kea
+    step "Stopping independent DHCP before restoring factory service settings"
+    /usr/local/etc/rc.d/gaosense_kea stop
+    rm /etc/rc.conf.d/gaosense_kea
     "$watchdog" onestop
+    cat /root/gs-dnsmasq.xml > "$xml"
+    ownership
+    rm /usr/local/etc/unbound.opnsense.d/gaosense.conf
+    unbound_helper remove
+    unbound_helper reload
     rm /usr/local/etc/dnsmasq.conf.d/gaosense.conf
-    /usr/local/etc/rc.d/dnsmasq restart
+    /usr/local/sbin/pluginctl -s dnsmasq start
+    wait_for /usr/local/etc/rc.d/dnsmasq status
     rm "$marker" "$operator" /etc/rc.conf.d/gaosense_gateway
     reload
     check_hooks 0
@@ -354,6 +475,8 @@ second)
     test ! -e "$backend"
     test ! -e "$hook"
     test ! -e "$watchdog"
+    test ! -e /usr/local/etc/rc.d/gaosense_kea
+    test ! -e /usr/local/libexec/gaosense-unbound
     test ! -e /var/run/gaosense.pid
     test ! -e /var/run/gaosense-configd.pid
     grep -qF '<ipaddr>192.168.1.9</ipaddr>' "$xml"

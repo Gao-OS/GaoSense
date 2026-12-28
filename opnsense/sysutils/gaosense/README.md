@@ -1,6 +1,6 @@
 # os-gaosense
 
-Version 0.10.0 ships two independently supervised Elixir releases for an
+Version 0.11.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. All services are disabled on first install.
 
 | rc.d service | Runs as | Role |
@@ -319,7 +319,10 @@ listener has no write route to the watchdog.
 In **Changes**, check status and review the target revision. For firewall
 changes, obtain a digest of the draft before starting a trial. The
 watchdog recompiles against live XML. The CLI preview stays separate.
-Each request requires the change password. Reconnect through the expected
+Each edit and private read requires the change password. The shared
+LiveView poller can read up to 16 recent service events from the last 50
+audit entries without it. This restricted view includes only sequence,
+time, action, service and outcome. Reconnect through the expected
 management path, then confirm or cancel in the originating LiveView
 within 60 seconds. Losing the session leaves the watchdog to roll back
 the trial. Do not retry an uncertain submission automatically. Disable
@@ -370,14 +373,91 @@ inputs that generated them, all mode 0600. Compare returns both files.
 Restore re-renders the archived inputs against current XML, checks the
 exact output with the installed validator and saves it as a new private
 version. Older revisions without inputs can only be compared. Neither
-save nor restore activates a service. Unbound and Kea output stays
-private. The Kea file omits unrelated subnets, control sockets and hooks.
+save nor restore activates a service. The private Kea file omits unrelated
+subnets, control sockets and hooks. The live adapter adds fixed settings.
 
 **Manage → Leases** and `gaosense-gateway leases dnsmasq` or
 `gaosense-gateway leases kea` return up to 128 active IPv4 leases.
 A zero expiry indicates an unlimited lease. The Dnsmasq lease file or
 the Kea DHCPv4 control socket with lease commands must be available.
 Client IDs and free-form client metadata are omitted.
+
+### Coordinated deployment
+
+Use a disposable gateway and a separate recovery console. A deployment
+changes live DNS or DHCP and can interrupt clients. Leave the markers
+absent on production gateways. Keep the stock configuration stable until
+verification finishes. Enable the gateway watchdog at boot for recovery.
+
+After saving private profiles, create a root-owned mode 0600 `enable-live`
+in each selected profile directory. The content must be the service name
+followed by `-v1` and one newline. For example, to review and activate
+Unbound with the running Dnsmasq service, check the
+[Dnsmasq prerequisites](#live-dnsmasq-deployment) and run as root.
+
+```sh
+cd /usr/local/etc/gaosense-services
+(umask 077 && printf '%s\n' unbound-v1 > unbound/enable-live)
+(umask 077 && printf '%s\n' dnsmasq-v1 > dnsmasq/enable-live)
+gaosense-gateway batch_preview unbound dnsmasq
+gaosense-gateway batch_deploy unbound dnsmasq "$reviewed_sha256"
+rm unbound/enable-live dnsmasq/enable-live
+```
+
+The other valid pair is `unbound kea`, with `kea-v1` in `kea/enable-live`
+and the exclusive setup below. Both drafts must differ from the live
+versions. For a single change use `profile_preview NAME` followed by
+`profile_deploy NAME SHA256`. Web operators can use **Manage → Versions**.
+Check the previous and proposed versions before approving either flow.
+
+The watchdog checks both services before it changes either. DNS goes
+first and is checked again after DHCP. A client can briefly see a mixed
+configuration. The shared `transaction.json` records the undo order before
+each change. Failure or a watchdog restart with an open transaction triggers
+restoration in reverse order. `rolled_back` leaves the private drafts
+available for correction. If an external edit or a failed health check
+prevents recovery, inspect the shared journal, each `deployment.json` and
+the running services locally. Resolve the conflict and restart the watchdog.
+Do not discard a pending journal. Removing markers prevents further
+deployments and leaves the active configuration in place.
+
+#### Unbound
+
+Start with the stock resolver running on loopback port 53 and its local
+control service on port 953. GaoSense owns only
+`/usr/local/etc/unbound.opnsense.d/gaosense.conf` and its runtime copy
+`/var/unbound/etc/gaosense.conf`. A helper running as `unbound` checks
+syntax and reloads the resolver. Health checks cover localhost, each A
+answer and the registration of forwarding rules. Test upstream reachability
+separately. The persistent include survives package removal. To retire it
+after completing recovery, stop the watchdog, archive the managed include
+and journal outside the include path and regenerate the stock resolver
+configuration. Verify that both copies are gone and test local DNS.
+
+#### Standalone Kea DHCPv4
+
+Disable the stock Kea DHCPv4 service, legacy DHCPv4 and Dnsmasq in
+OPNsense. Check for other DHCP servers on the LAN. Stop conflicting
+processes and verify UDP 67 and the Kea control socket are free. Use a
+fresh lab subnet or account for existing leases before changing providers.
+GaoSense does not transfer the previous server's lease database.
+
+`gaosense_kea` runs a single subnet from `kea/active.conf` with
+`/var/db/kea/gaosense-leases4.csv`, the packaged `libdhcp_lease_cmds.so`
+hook and `/var/run/kea/kea4-ctrl-socket`. The watchdog checks the owned PID,
+listener conflicts and a lease query. Verify a real client lease on the LAN.
+GaoSense refuses to start competing stock DHCP services while the private
+instance is configured. OPNsense administrators can still change the host
+outside this guard.
+
+After a successful deployment, set `gaosense_kea_enable="YES"` in
+`/etc/rc.conf.d/gaosense_kea` to opt in to boot startup. The boot check
+requires matching committed bytes, no pending transaction and exclusive
+DHCP ownership. To hand service back, finish recovery, remove the marker,
+disable startup and stop `gaosense_kea` before enabling any stock server.
+With the watchdog stopped, archive the private active file, deployment
+journal and lease state outside the managed directories. Check the LAN
+again after enabling the replacement.
 
 ### Live Dnsmasq deployment
 

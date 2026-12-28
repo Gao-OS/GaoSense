@@ -23,7 +23,7 @@ defmodule GaoSense.Configd.GatewayCLI do
        path: @socket,
        mode: 0o600,
        request_limit: 12_288,
-       handler_timeout: 81_000,
+       handler_timeout: 177_000,
        handler: &handle/1}
     ] ++ EditControl.children()
   end
@@ -81,7 +81,7 @@ defmodule GaoSense.Configd.GatewayCLI do
     with true <- private?(),
          {:ok, sock} <- :gen_tcp.connect({:local, @socket}, 0, opts, 1_000),
          :ok <- :gen_tcp.send(sock, JSON.encode!([1 | args])),
-         {:ok, response} <- :gen_tcp.recv(sock, 0, 82_000) do
+         {:ok, response} <- :gen_tcp.recv(sock, 0, 180_000) do
       :gen_tcp.close(sock)
 
       case JSON.decode!(response) do

@@ -76,10 +76,24 @@ defmodule GaoSenseWeb.ServiceRecords do
               >Edit as draft</button>
               <button :if={@history.deployable} type="button" phx-click="deploy" phx-target={@target}>Review deployment</button>
             </div>
+            <div :if={@history.deployable} class="joint-actions">
+              <h3>Joint deployment</h3>
+              <p>Both saved profiles must have changes and local deployment permission.</p>
+              <div class="plan-buttons">
+                <button
+                  :for={dhcp <- ~w(dnsmasq kea)}
+                  :if={@profile in ["unbound", dhcp]}
+                  type="button"
+                  phx-click="batch"
+                  phx-value-dhcp={dhcp}
+                  phx-target={@target}
+                >Unbound + {label(@profiles, dhcp)}</button>
+              </div>
+            </div>
             <p :if={is_nil(@history.fields)}>
               This profile cannot be rebuilt from saved inputs and the current gateway settings.
             </p>
-            <p :if={@profile == "dnsmasq" and !@history.deployable}>
+            <p :if={!@history.deployable}>
               Deployment requires a validated profile and local opt-in on the gateway.
             </p>
           </div>
@@ -99,33 +113,41 @@ defmodule GaoSenseWeb.ServiceRecords do
         </div>
       </section>
       <section class="panel">
-        <h2>{@label} review</h2>
+        <h2>
+          {if match?({:batch, _}, @review), do: "Joint deployment review", else: @label <> " review"}
+        </h2>
         <p :if={is_nil(@review)}>
           Select a revision to compare with the current private configuration. Restoring a revision leaves the running service unchanged.
         </p>
         <div :if={@review} id="service-review">
-          <%= if @review == :deploy do %>
-            <h3>Deploy the saved Dnsmasq profile</h3>
-            <p class="plan-error">
-              This replaces the managed include and restarts Dnsmasq. Clients may lose DNS or DHCP access. Keep a recovery console open. If the health check fails, the watchdog attempts to roll back.
-            </p>
-          <% else %>
-            <h3>Current private profile → revision {elem(@review, 1).id}</h3>
-            <p>Restoring creates a private version. The running configuration is unchanged.</p>
+          <%= case @review do %>
+            <% :deploy -> %>
+              <h3>Deploy the saved {@label} profile</h3>
+              <.warning services={[@profile]} />
+            <% {:batch, dhcp} -> %>
+              <h3>Unbound + {label(@profiles, dhcp)}</h3>
+              <p>
+                One approval covers both changes. If either service fails, the watchdog attempts to restore the previous configurations.
+              </p>
+              <.warning services={["unbound", dhcp]} />
+            <% {:revision, row} -> %>
+              <h3>Current private profile → revision {row.id}</h3>
+              <p>Restoring creates a private version. The running configuration is unchanged.</p>
           <% end %>
           <div :if={@checked}>
-            <h3>
-              {if @review == :deploy, do: "Live include → saved profile", else: "Changes on restore"}
-            </h3>
-            <p :if={@checked.previous == @checked.content}>The files are identical.</p>
-            <p :if={@checked.previous == ""}>No previous file.</p>
-            <div class="profile-text profile-diff" id="profile-diff">
-              <span :for={{kind, line} <- diff(@checked)} class={kind}>{prefix(kind)}{line}</span>
-            </div>
+            <%= if match?({:batch, _}, @review) do %>
+              <p :if={!@checked.allowed} class="plan-error">
+                Both profiles must change. Deploy a single service if only one profile changed.
+              </p>
+              <div :for={{service, change} <- @checked.profiles}>
+                <h3>{label(@profiles, service)} · Live → saved</h3>
+                <.comparison change={change} id={"profile-diff-" <> service} />
+              </div>
+            <% else %>
+              <h3>{if @review == :deploy, do: "Live → saved profile", else: "Changes on restore"}</h3>
+              <.comparison change={@checked} id="profile-diff" />
+            <% end %>
             <p>Review SHA-256 <code>{@checked.digest}</code></p>
-            <p :if={!@checked.allowed and @checked.previous != @checked.content} class="plan-error">
-              This revision cannot be rebuilt from saved inputs and the current gateway settings. Comparison only.
-            </p>
           </div>
           <.approval
             :if={@live and (is_nil(@checked) or @checked.allowed)}
@@ -140,8 +162,47 @@ defmodule GaoSenseWeb.ServiceRecords do
     """
   end
 
-  defp actions(:deploy, nil), do: [{"profile_preview", "Compare with live include"}]
-  defp actions(:deploy, _), do: [{"profile_deploy", "Deploy and restart"}]
+  defp label(profiles, name), do: elem(List.keyfind(profiles, name, 0), 1)
+
+  defp warning(assigns) do
+    ~H"""
+    <div class="plan-error">
+      <p :if={"unbound" in @services}>
+        Unbound reloads the profile and checks local DNS answers and forwarding rules.
+      </p>
+      <p :if={"kea" in @services}>
+        Kea takes over DHCPv4 in exclusive lab mode. It uses a separate lease database and checks leases through its required control socket and hook.
+      </p>
+      <p :if={"dnsmasq" in @services}>
+        The watchdog replaces the managed include and restarts Dnsmasq.
+      </p>
+      <p>Clients may lose DNS or DHCP access. Keep a recovery console open.</p>
+      <p :if={length(@services) == 1}>
+        If the health check fails, the watchdog attempts to roll back.
+      </p>
+    </div>
+    """
+  end
+
+  defp comparison(assigns) do
+    ~H"""
+    <div>
+      <p :if={@change.previous == @change.content}>The files are identical.</p>
+      <p :if={@change.previous == ""}>No previous file.</p>
+      <div class="profile-text profile-diff" id={@id}>
+        <span :for={{kind, line} <- diff(@change)} class={kind}>{prefix(kind)}{line}</span>
+      </div>
+      <p :if={!@change.allowed and @change.previous != @change.content} class="plan-error">
+        This revision cannot be rebuilt from saved inputs and the current gateway settings. Comparison only.
+      </p>
+    </div>
+    """
+  end
+
+  defp actions({:batch, _}, nil), do: [{"batch_preview", "Compare both profiles"}]
+  defp actions({:batch, _}, _), do: [{"batch_deploy", "Deploy both services"}]
+  defp actions(:deploy, nil), do: [{"profile_preview", "Compare with live profile"}]
+  defp actions(:deploy, _), do: [{"profile_deploy", "Deploy profile"}]
   defp actions({:revision, _}, nil), do: [{"profile_compare", "Read comparison"}]
   defp actions({:revision, row}, _), do: [{"profile_restore", "Restore revision #{row.id}"}]
 

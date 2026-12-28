@@ -11,7 +11,7 @@ alias GaoSense.Configd.{ActionRegistry, Client}
 137 = Enum.count(actions, & &1.parameterized)
 
 counts = Enum.frequencies_by(actions, &ActionRegistry.support/1)
-%{native: 31, partial: 28, local: 114, catalog: 193} = counts
+%{native: 37, partial: 33, local: 130, catalog: 166} = counts
 IO.inspect(counts, label: "Pinned 366-action baseline")
 
 for a <- actions do
@@ -51,6 +51,16 @@ checks =
      end},
     {"system.status", [], &(&1["scope"] == "diskspace" and &1["mountpoint"] == "/")},
     {"system.sysctl.defaults", [], &(&1["net.inet.ip.forwarding"]["default"] == "1")},
+    {"configd.environment", [], &(is_map(&1) and Map.keys(&1) -- ~w(LANG LC_CTYPE LC_ALL) == [])},
+    {"system.ha.options", [], &(&1["users"] == "Users and Groups")},
+    {"system.trust.ext_sources", [], &("lab" in &1)},
+    {"syslog.list.applications", [], &Enum.any?(&1, fn app -> app["program"] == "filterlog" end)},
+    {"ids.list.installablerulesets", [], &(&1["count"] == 1)},
+    {"firmware.product", [], &(&1["product_version"] == "26.7.1_2")},
+    {"firmware.changelog.current", [], &(&1 == "26.7.1")},
+    {"firmware.changelog.latest", [], &(&1 == "26.7.2")},
+    {"firmware.changelog.date", ["26.7.2"], &(&1 == "2026-09-01")},
+    {"firmware.changelog.list", [], &match?([%{"version" => "26.7.2"}], &1)},
     {"openssh.query", [], &match?(%{"kex" => [_ | _], "key-sig" => [_ | _]}, &1)},
     {"system.show.vmstat_mem", [], &match?(%{"malloc" => [_ | _], "zones" => [_ | _]}, &1)},
     {"system.show.swapinfo", [], &is_list(&1["swap"])},

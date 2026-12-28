@@ -87,7 +87,8 @@ defmodule GaoSense.LocalTest do
       %{"pid" => "12", "state" => "R", "accounting-name" => "sshd-session"},
       %{"pid" => "13", "state" => "SE", "accounting-name" => "unbound"},
       %{"pid" => "14", "state" => "T", "accounting-name" => "dpinger"},
-      %{"pid" => "15", "state" => "Z", "accounting-name" => "dnsmasq"}
+      %{"pid" => "15", "state" => "Z", "accounting-name" => "dnsmasq"},
+      %{"pid" => "16", "state" => "S", "accounting-name" => "kea-dhcp4"}
     ]
 
     assert {:ok, snapshot} = sample(%{processes: ps(rows)})
@@ -96,6 +97,7 @@ defmodule GaoSense.LocalTest do
     assert status(snapshot, "sshd") == :stopped
     assert status(snapshot, "unbound") == :unknown
     assert status(snapshot, "dpinger") == :unknown
+    assert status(snapshot, "kea-dhcp4") == :running
     assert status(snapshot, "dnsmasq") == :unknown
     assert Enum.all?(snapshot.services, & &1.locked)
     refute inspect(snapshot) =~ "sshd-session"

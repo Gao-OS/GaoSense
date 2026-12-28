@@ -47,6 +47,8 @@ summary = """
 - **Partial** supports a subset of the arguments, output or effects. Template reload stages a preview.
   Hostwatch uses current ARP and NDP entries. TLS inventory lists the local library's reported choices.
   System alerts cover root disk space. Sysctl defaults exclude values derived from configuration.
+  Traffic ranks interfaces over one interval. Environment reads expose locale settings only.
+  HA, trust and Syslog catalogs use core options, source IDs and literal program names.
 - **Local CLI** requires matching definitions and privileged execution. Includes firewall, interface and DNS reads,
   gateway trials and service operations. The dedicated edit socket can also request selected service operations.
   Kea lease reads return address metadata only. DNS queries use the system resolver for A and AAAA records.
@@ -54,6 +56,8 @@ summary = """
   `filter.reload` updates the reserved GaoSense anchor only.
   Local firmware queries use cached metadata. Log streams return bounded samples and omit messages.
   Network and VPN reads project measurements and selected configuration fields without keys.
+  DNS history uses a bounded offline export. NetFlow reports cover one hour of interface totals.
+  IDS, portal and NetFlow database reports require SQLite. Capture reports count lengths only.
 - **Catalog only** can be inspected. GaoSense will refuse execution.
 
 Each name appears once. Separate GaoSense operations such as system overview, service discovery,

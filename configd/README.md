@@ -39,7 +39,13 @@ kernel data or legacy output compatibility.
 | `interface.show.sockets`, `interface.dump.sockstat` | Protocol counts limited to visible kernel sockets or descriptors. Peer addresses, ports and processes are omitted. |
 | `interface.settings.gen_duid` | Preview DUIDs for a local MAC or an IPv4 neighbor already in the ARP table. No client file is installed. |
 | `services.list` | Independent of import. Discover installed programs from the fixed registry. Operations describe capabilities, subject to definition checks. |
-| `*.status` for eight [registered names](../docs/action-migration.md#native-31) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
+| `*.status` for eight [registered names](../docs/action-migration.md#native-37) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
+| `interface.show.top [LIST]` | Rank up to 20 mapped interfaces by combined RX/TX byte deltas over one second. Optional comma-separated logical IDs or device names. No packet inspection or host rankings. |
+| `configd.environment` | Recognized locale values only (`LANG`, `LC_ALL`, `LC_CTYPE`) |
+| `system.ha.options`, `system.trust.ext_sources` | Nine core sync options shared by both baselines, or local certificate source IDs. No plugin evaluation or access to external locations. |
+| `syslog.list.applications` | Facilities and literal program names in the installed local Syslog templates |
+| `ids.list.installablerulesets` | Installable rule filenames, property names and source manifests in the installed IDS metadata. No download. |
+| `firmware.product`, `firmware.changelog.current`, `firmware.changelog.latest`, `firmware.changelog.list`, `firmware.changelog.date VERSION` | Public product and release metadata. Also available via the local CLI. |
 | `configd.lookup`, `configd.actions` | Look up a dotted or space-separated name, or list the sanitized catalog with no argument or `json` |
 | `dnsmasq.list.dhcp_options`, `dnsmasq.list.dhcp_options6`, `kea.list.dhcp_options`, `kea.list.dhcp_options6` | Installed IANA DHCP option catalogs for IPv4 and IPv6. Dnsmasq also merges its own help output. |
 | `hostwatch.dump`, `hostwatch.dump_full` | Current passive ARP/NDP neighbors. The full view also adds vendor names. No archived discovery data. |
@@ -90,8 +96,8 @@ for PF diagnostics, `interface.show.bpf` and these bounded reads.
 
 The following operator reads also require exact action definitions. Run
 `gaosense-filter ACTION [ARG]` on the appliance as root. Each call returns one
-JSON value. The [probe list](lib/gao_sense/configd/operator_probe.ex) fixes
-every source. An absent package, insufficient permissions or an oversized
+JSON value. The [operator](lib/gao_sense/configd/operator_probe.ex) and
+[reporting](lib/gao_sense/configd/report_probe.ex) probes fix every source. An absent package, insufficient permissions or an oversized
 response may make a diagnostic unavailable.
 
 | Operation | Result and optional limits |
@@ -113,6 +119,29 @@ Log samples use the newest file and up to 512 KiB of complete lines.
 `N` defaults to 50 and may range from 1 to 200. The stream operations
 finish after a single bounded response.
 
+| Local report | Scope |
+| --- | --- |
+| `captiveportal.fetch_template [default]`, `captiveportal.list_clients [ZONE]` | Stock portal assets as a base64 ZIP in memory, or active addresses with zone and start time. No custom templates or session tokens. |
+| `ids.list.rules`, `ids.list.rulemetadata`, `ids.query.rules [N]` | First 200 rule IDs with revision and source, top 200 metadata values by count, or first N rules with effective enabled flags and actions |
+| `netflow.aggregate.metadata [json]` | Core aggregation intervals and most recent database sync time |
+| `netflow.aggregate.fetch`, `netflow.aggregate.top`, `netflow.aggregate.export` | Last hour of five-minute interface totals, top 20 interface/direction pairs, or JSON rows. Only the `FlowInterfaceTotals` provider is accepted. |
+| `ipsec.get.swanctl`, `ipsec.list.sad` | Counts from the generated configuration or strongSwan CHILD_SA state headers. Excludes identities, secrets and the raw kernel SAD. |
+| `openvpn.connections [server\|client]` | Server client counts or client byte counters from up to 16 local management sockets |
+| `monit.fetch [text]` | Monitored object names, types and health flags from Monit status |
+| `interface.capture.view UUID` | Packet counts and total wire and captured bytes for up to eight existing classic pcap files (2 MiB each). No packet bodies. |
+| `unbound.qstats.totals`, `unbound.qstats.details [N]`, `unbound.qstats.query IP` | Archived counters, newest N events, or up to 100 events from one client. No domain names. |
+| `unbound.qstats.rolling`, `unbound.qstats.clients` | Five-minute totals or ten busiest clients per bucket over the hour ending at the latest archived event |
+
+IDS rule reports, portal clients and NetFlow aggregates require the optional
+`/usr/local/bin/sqlite3` with `-safe -readonly -json` support and the stock
+root-owned databases. [Six fixed queries](lib/gao_sense/configd/report_tables.ex)
+take no caller input. Client and flow reports reject more than 2,000 rows.
+DNS reports require Unbound’s periodic DuckDB export at
+`/var/cache/unbound.duckdb/query.csv` (up to 2 MiB and 25,000 rows).
+They include the newest archived timestamp. For IDS and DNS reports, N defaults
+to 100 and ranges from 1 to 200. On stock 26.7, the five DNS reports, capture
+view and Monit fetch lack matching definitions and remain unavailable.
+
 | Offline firmware read | Result |
 | --- | --- |
 | `firmware.product`, `firmware.plugin NAME` | Public product identity fields or a named installed version marker |
@@ -120,6 +149,7 @@ finish after a single bounded response.
 | `firmware.changelog.date VERSION`, `firmware.changelog.text VERSION`, `firmware.changelog.html VERSION` | Date or document for an indexed version. Treat document content as data. |
 | `firmware.details PACKAGE`, `firmware.remote`, `firmware.tiers` | Package summary, repository inventory or product-tier annotations. Uses cached pkg metadata with updates disabled. |
 | `firmware.license PACKAGE` | Installed package license texts, up to 16 files |
+| `firmware.running`, `firmware.health` | Open descriptors on the progress file as a busy indicator, or installed versus expected core version and package locks. No package audit or update. |
 | `firmware.status`, `firmware.log.show` | Up to 100 recognized events from the progress file or retained log. Excludes log lines, URLs and credentials. |
 
 ### Local network operations

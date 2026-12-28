@@ -1,0 +1,74 @@
+#!/bin/sh
+# PROVIDE: gaosense_kea
+# REQUIRE: NETWORKING LOGIN gaosense_gateway
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name=gaosense_kea
+rcvar=gaosense_kea_enable
+command=/usr/sbin/daemon
+pidfile=/var/run/gaosense-kea.pid
+start_cmd=gaosense_kea_start
+stop_cmd=gaosense_kea_stop
+requested=${1:-}
+
+# Boot can only start a committed profile with both stock DHCP servers
+# disabled. The watchdog owns onestart while a durable undo record exists.
+gaosense_kea_check()
+(
+    set -eu
+    temp=$(/usr/bin/mktemp -d /var/run/gaosense-kea.XXXXXXXX)
+    trap '/bin/rm -rf "$temp"' EXIT
+    cookie=$(/usr/bin/hexdump -v -n 32 -e '1/1 "%02x"' /dev/urandom)
+    [ "${#cookie}" -eq 64 ] || exit 1
+    /usr/bin/env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin HOME=/nonexistent \
+        LANG=C.UTF-8 LC_ALL=C.UTF-8 ERL_FLAGS='+S 2:2 +fnu' \
+        ERL_CRASH_DUMP_SECONDS=0 ERL_CRASH_DUMP=/dev/null RELEASE_DISTRIBUTION=none \
+        RELEASE_TMP="$temp" RELEASE_COOKIE="$cookie" \
+        /usr/local/libexec/gaosense-configd/bin/gao_sense_configd eval \
+        'unless GaoSense.Configd.KeaLive.boot_safe?(), do: System.halt(1)'
+)
+
+gaosense_kea_start()
+(
+    set -eu
+    cd /
+    umask 077
+    ulimit -c 0
+    root=/usr/local/etc/gaosense-services
+    active="$root/kea/active.conf"
+    for dir in "$root" "$root/kea"; do
+        [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(/usr/bin/stat -f '%u:%Lp' "$dir")" = 0:700 ] || exit 1
+    done
+    [ -f "$active" ] && [ ! -L "$active" ] && [ "$(/usr/bin/stat -f '%u:%Lp:%l' "$active")" = 0:600:1 ] || exit 1
+    if [ "$requested" != onestart ] || [ ! -f "$root/transaction.json" ]; then
+        gaosense_kea_check || exit 1
+    fi
+    for dir in /var/db/kea /var/run/kea; do
+        [ -d "$dir" ] || /bin/mkdir -m 0750 "$dir"
+        [ ! -L "$dir" ] || exit 1
+        case "$(/usr/bin/stat -f '%u:%Lp' "$dir")" in
+            0:700|0:750|0:755) ;;
+            *) exit 1 ;;
+        esac
+    done
+    [ ! -e /var/run/kea/kea4-ctrl-socket ] && [ ! -L /var/run/kea/kea4-ctrl-socket ] || exit 1
+    if /bin/pgrep -x kea-dhcp4 >/dev/null; then exit 1; else [ "$?" -eq 1 ] || exit 1; fi
+    rows=$(/usr/bin/sockstat -4 -l -P udp -p 67)
+    [ "$(printf '%s\n' "$rows" | /usr/bin/awk '$5=="udp4" {n++} END {print n+0}')" = 0 ] || exit 1
+    exec /usr/bin/env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin \
+        /usr/sbin/daemon -cf -S -T gaosense-kea -P "$pidfile" \
+        -p /var/run/gaosense-kea-child.pid /usr/local/sbin/kea-dhcp4 -c "$active"
+)
+
+gaosense_kea_stop()
+{
+    [ -n "$rc_pid" ] || return 0
+    /bin/pkill -TERM -L -F "$pidfile" -x daemon || return 1
+    /bin/pwait -t 12 "$rc_pid"
+}
+
+load_rc_config "$name"
+: "${gaosense_kea_enable:=NO}"
+run_rc_command "$1"

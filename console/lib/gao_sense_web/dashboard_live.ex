@@ -300,6 +300,7 @@ defmodule GaoSenseWeb.DashboardLive do
           :if={@configd or @mode == :demo}
           id="service-panel"
           module={GaoSenseWeb.ServicePanel}
+          events={@data.events}
           mode={@mode}
           active={@page == "manage"}
           snapshot={@data.snapshot}

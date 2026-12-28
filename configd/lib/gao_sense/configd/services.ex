@@ -89,7 +89,12 @@ defmodule GaoSense.Configd.Services do
   end
 
   def manage(name, verb, directory, audit, origin) do
-    manage(name, verb, directory, audit, origin, &resolve/2, &run/2)
+    if (name == "kea" or (name == "dnsmasq" and verb in ~w(start restart reload))) and
+         not GaoSense.Configd.KeaLive.inactive?() do
+      {:error, :denied}
+    else
+      manage(name, verb, directory, audit, origin, &resolve/2, &run/2)
+    end
   end
 
   @doc false
@@ -186,7 +191,7 @@ defmodule GaoSense.Configd.Services do
       {:ok, 3, text} ->
         # A chrooted resolver may leave a stale pidfile outside its jail.
         if text =~ "unbound is stopped" and
-             match?({:ok, 1, _}, invoke("/usr/bin/pgrep", ["-x", "unbound"], "1", true)),
+             match?({:ok, 1, _}, invoke("/bin/pgrep", ["-x", "unbound"], "1", true)),
            do: {:ok, 1, "not running"},
            else: :error
 

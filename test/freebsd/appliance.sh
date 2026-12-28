@@ -61,6 +61,8 @@ grep '/sbin/gaosense-filter$' /tmp/gaosense-files
 grep '/sbin/gaosense-pf$' /tmp/gaosense-files
 grep '/sbin/gaosense-gateway$' /tmp/gaosense-files
 grep '/etc/rc.d/gaosense_gateway$' /tmp/gaosense-files
+grep '/etc/rc.d/gaosense_kea$' /tmp/gaosense-files
+grep '/libexec/gaosense-unbound$' /tmp/gaosense-files
 grep '/gaosense-configd/lib/xmerl-.*ebin/xmerl_sax_parser.beam$' /tmp/gaosense-files
 grep '/licenses/duskmoon_icons/LICENSE$' /tmp/gaosense-files
 grep '/licenses/Apache-2.0.txt$' /tmp/gaosense-files
@@ -218,11 +220,22 @@ test "$(wc -l < /var/run/gaosense-test-events | tr -d ' ')" = 2
 (
   umask 022
   for p in /usr/local/sbin/dnsmasq /usr/local/sbin/unbound-control \
-           /usr/local/share/GeoIP/alias.stats /usr/local/opnsense/contrib; do
+           /usr/local/share/GeoIP/alias.stats /usr/local/opnsense/contrib \
+           /usr/local/opnsense/changelog /usr/local/etc/ssl/ext_sources \
+           /usr/local/opnsense/service/templates/OPNsense/Syslog/local \
+           /usr/local/opnsense/scripts/suricata/metadata/rules; do
     [ ! -e "$p" ] && [ ! -L "$p" ] || exit 1
   done
   mkdir -p /usr/local/share/GeoIP /usr/local/opnsense/contrib/iana /usr/local/opnsense/contrib/ieee
   echo '{"file_count":2,"address_count":30,"private":"omit"}' > /usr/local/share/GeoIP/alias.stats
+  chmod 0644 /usr/local/opnsense/version/core
+  mkdir -p /usr/local/opnsense/changelog /usr/local/etc/ssl/ext_sources \
+           /usr/local/opnsense/service/templates/OPNsense/Syslog/local \
+           /usr/local/opnsense/scripts/suricata/metadata/rules
+  echo '[{"version":"26.7.2","series":"26.7","date":"2026-09-01"}]' > /usr/local/opnsense/changelog/index.json
+  echo 'filter f_local_filter { program("filterlog"); };' > /usr/local/opnsense/service/templates/OPNsense/Syslog/local/filter.conf
+  printf '%s\n' '[location]' 'base=/nonexistent' 'pattern=example' > /usr/local/etc/ssl/ext_sources/lab.conf
+  echo '<ruleset><location url="https://example.invalid"/><files><file>lab.rules</file></files></ruleset>' > /usr/local/opnsense/scripts/suricata/metadata/rules/lab.xml
   echo 'MA-L,001122,"Example, Inc.",Example Street' > /usr/local/opnsense/contrib/ieee/oui.csv
   echo '3,Router' > /usr/local/opnsense/contrib/iana/dhcpv4-options.csv
   echo '23,DNS' > /usr/local/opnsense/contrib/iana/dhcpv6-parameters-2.csv

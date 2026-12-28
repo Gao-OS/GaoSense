@@ -23,7 +23,7 @@ defmodule GaoSense.Configd.Gateway do
   }
 
   @profiles ~w(profile_plan profile_publish profile_history profile_compare profile_restore
-               profile_preview profile_deploy leases)
+               profile_preview profile_deploy batch_preview batch_deploy leases)
   @service_ops ["service" | @profiles]
 
   @network %{
@@ -45,8 +45,9 @@ defmodule GaoSense.Configd.Gateway do
       when verb in ["confirm", "cancel"] and is_binary(ticket),
       do: GenServer.call(pid, {{verb, :crypto.hash(:sha256, ticket)}, now(), origin}, 30_000)
 
-  def request(pid, ["profile_deploy" | _] = args, origin),
-    do: GenServer.call(pid, {args, now(), origin}, 80_000)
+  def request(pid, [verb | _] = args, origin)
+      when verb in ~w(profile_deploy batch_deploy profile_preview batch_preview),
+      do: GenServer.call(pid, {args, now(), origin}, 175_000)
 
   def request(pid, args, origin), do: GenServer.call(pid, {args, now(), origin}, 30_000)
   defp now, do: System.monotonic_time(:millisecond)
@@ -82,7 +83,7 @@ defmodule GaoSense.Configd.Gateway do
       }
 
       if ProfileDeploy.recover(state.profiles, state.audit) != :ok,
-        do: Logger.error("DHCP rollback unconfirmed. Check the private deployment journal.")
+        do: Logger.error("Service rollback unconfirmed. Check the private deployment journal.")
 
       if state.checkpoint, do: send(self(), :reconcile)
 

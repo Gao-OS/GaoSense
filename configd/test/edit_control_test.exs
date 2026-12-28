@@ -60,6 +60,10 @@ defmodule GaoSense.Configd.EditControlTest do
           ~w(profile_compare kea 1),
           ["profile_restore", "kea", "1", String.duplicate("f", 64)],
           ~w(profile_preview dnsmasq),
+          ~w(profile_preview unbound),
+          ["profile_deploy", "kea", String.duplicate("f", 64)],
+          ~w(batch_preview unbound dnsmasq),
+          ["batch_deploy", "unbound", "kea", String.duplicate("f", 64)],
           ["profile_deploy", "dnsmasq", String.duplicate("f", 64)],
           ["profile_publish", "dnsmasq", String.duplicate("0", 64), "{}"],
           ["service", "monit", "restart"],
@@ -80,8 +84,12 @@ defmodule GaoSense.Configd.EditControlTest do
           ~w(leases unbound),
           ~w(profile_compare kea ../1),
           ~w(profile_restore kea 1 bad),
-          ~w(profile_preview unbound),
-          ["profile_deploy", "kea", String.duplicate("f", 64)],
+          ~w(profile_preview system),
+          ["profile_deploy", "custom", String.duplicate("f", 64)],
+          ~w(batch_preview dnsmasq kea),
+          ~w(batch_preview unbound unbound),
+          ~w(batch_deploy unbound kea short),
+          ~w(events),
           ["service", "syslog", "restart"],
           ["service", "unbound", "restart"],
           ["service", "kea", "status"],
@@ -100,6 +108,31 @@ defmodule GaoSense.Configd.EditControlTest do
       assert [1, "error", "invalid_request"] = send_request(args)
       refute_received {:request, _}
     end
+  end
+
+  @tag :tmp_dir
+  test "console activity is bounded and omits all private audit details", %{tmp_dir: dir} do
+    alias GaoSense.Configd.ChangeAudit
+    audit = %{dir: Path.join(dir, "audit"), uid: File.stat!(dir).uid}
+    for _ <- 1..20, do: :ok = ChangeAudit.record(audit, :web, "profile.publish", "kea", :ok)
+    :ok = ChangeAudit.record(audit, :local, "network.confirm", "address-set", :ok)
+    :ok = ChangeAudit.record(audit, :web, "profile.publish", "private", :ok)
+    :ok = ChangeAudit.record(audit, :system, "profile.rollback", "unbound", :started)
+    :ok = ChangeAudit.record(audit, :web, "profile.batch", "unbound.dnsmasq", :failed)
+    reject = fn _ -> flunk("must not route to the writer or password handler") end
+
+    frame = fn data ->
+      EditControl.handle(JSON.encode!(data), reject, reject, reject, audit) |> JSON.decode!()
+    end
+
+    assert [1, "ok", [first, second | _] = rows] = frame.([1, "events"])
+    assert length(rows) == 16
+    assert first["target"] == "unbound.dnsmasq" and first["outcome"] == "failed"
+    assert second["action"] == "profile.rollback"
+    assert Enum.all?(rows, &(Enum.sort(Map.keys(&1)) == ~w(action outcome seq target time)))
+    assert Enum.map(rows, & &1["seq"]) == [24, 23 | Enum.to_list(20..7//-1)]
+    assert [1, "error", "denied"] = frame.([1, "audit"])
+    assert [1, "error", "denied"] = frame.([1, "events", "detail"])
   end
 
   test "only a digest and counts leave the privileged compiler and trials re-submit the exact draft" do

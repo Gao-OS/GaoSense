@@ -38,6 +38,9 @@ defmodule GaoSense.Configd.Executor do
     end
   end
 
+  defp dispatch(handler, name, args, _, _) when handler in [:catalog_read, :firmware_public],
+    do: fresh(GaoSense.Configd.CatalogRead.invoke(name, args))
+
   defp dispatch(:lookup, name, args, _, _), do: fresh(GaoSense.Configd.Lookup.invoke(name, args))
 
   defp dispatch(:metric, name, [], _, _), do: metric(name)

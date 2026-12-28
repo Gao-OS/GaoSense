@@ -5,13 +5,14 @@ defmodule GaoSenseWeb.ServicePanel do
   import GaoSenseWeb.OperatorApproval, only: [approval: 1]
   import GaoSenseWeb.ServiceEditor, only: [editor: 1]
   import GaoSenseWeb.ServiceRecords, only: [versions: 1, leases: 1, picker: 1]
-  alias GaoSenseWeb.{EditClient, Poller, ServiceDraft, ServicePlan, Source}
+  alias GaoSenseWeb.{EditClient, Poller, ServiceActivity, ServiceDraft, ServicePlan, Source}
 
   @sections [
     {"profile", "DNS & DHCP"},
     {"versions", "Versions"},
     {"leases", "Leases"},
     {"service", "Lifecycle"},
+    {"activity", "Activity"},
     {"audit", "Audit log"}
   ]
   @profiles [{"unbound", "Unbound"}, {"dnsmasq", "Dnsmasq"}, {"kea", "Kea"}]
@@ -30,7 +31,7 @@ defmodule GaoSenseWeb.ServicePanel do
   end
 
   @impl true
-  def update(%{mode: mode, active: active, snapshot: snapshot, error: error}, socket) do
+  def update(%{mode: mode, active: active, snapshot: snapshot, error: error} = incoming, socket) do
     live = mode == :local and Source.edits?()
     context = ServicePlan.context(mode, snapshot)
     old = socket.assigns
@@ -41,6 +42,10 @@ defmodule GaoSenseWeb.ServicePanel do
         live: live,
         active: active,
         context: context,
+        processes: ServiceActivity.observations(snapshot),
+        sampled_at: snapshot && snapshot[:sampled_at],
+        restricted: match?(%{visibility: :restricted}, snapshot),
+        events: if(live, do: Map.get(incoming, :events, :unavailable), else: :disabled),
         error: error,
         available: is_nil(error) and not is_nil(snapshot)
       )
@@ -75,7 +80,7 @@ defmodule GaoSenseWeb.ServicePanel do
     do: {:noreply, socket}
 
   def handle_event("section", %{"section" => section}, socket)
-      when section in ~w(profile versions leases service audit) do
+      when section in ~w(profile versions leases service activity audit) do
     profile =
       if section == "leases" and socket.assigns.profile == "unbound",
         do: "dnsmasq",
@@ -155,10 +160,19 @@ defmodule GaoSenseWeb.ServicePanel do
   def handle_event(
         "deploy",
         _,
-        %{assigns: %{section: "versions", profile: "dnsmasq", history: %{deployable: true}}} =
-          socket
+        %{assigns: %{section: "versions", history: %{deployable: true}}} = socket
       ) do
     {:noreply, socket |> invalidate() |> assign(review: :deploy)}
+  end
+
+  def handle_event(
+        "batch",
+        %{"dhcp" => dhcp},
+        %{assigns: %{section: "versions", profile: profile, history: %{deployable: true}}} =
+          socket
+      )
+      when dhcp in ~w(kea dnsmasq) and profile in ["unbound", dhcp] do
+    {:noreply, socket |> invalidate() |> assign(review: {:batch, dhcp})}
   end
 
   def handle_event(
@@ -241,19 +255,29 @@ defmodule GaoSenseWeb.ServicePanel do
 
   defp request("profile_preview", %{
          section: "versions",
-         profile: "dnsmasq",
+         profile: service,
          review: :deploy,
          checked: nil
        }),
-       do: {:ok, ["profile_preview", "dnsmasq"]}
+       do: {:ok, ["profile_preview", service]}
 
   defp request("profile_deploy", %{
          section: "versions",
-         profile: "dnsmasq",
+         profile: service,
          review: :deploy,
          checked: %{allowed: true, digest: sha}
        }),
-       do: {:ok, ["profile_deploy", "dnsmasq", sha]}
+       do: {:ok, ["profile_deploy", service, sha]}
+
+  defp request("batch_preview", %{section: "versions", review: {:batch, dhcp}, checked: nil}),
+    do: {:ok, ["batch_preview", "unbound", dhcp]}
+
+  defp request("batch_deploy", %{
+         section: "versions",
+         review: {:batch, dhcp},
+         checked: %{allowed: true, digest: sha}
+       }),
+       do: {:ok, ["batch_deploy", "unbound", dhcp, sha]}
 
   defp request("audit", %{section: "audit"}), do: {:ok, ["audit"]}
   defp request(_, _), do: :error
@@ -290,13 +314,18 @@ defmodule GaoSenseWeb.ServicePanel do
   # A different operator may have saved another profile after this list
   # was loaded. Show a comparison only for the exact selected version.
   defp finish(socket, decision, {:ok, {:ok, preview}})
-       when decision in ~w(profile_preview profile_compare) do
+       when decision in ~w(profile_preview batch_preview profile_compare) do
     a = socket.assigns
 
     matches =
       case a.review do
         :deploy ->
           preview.content == a.history.current
+
+        {:batch, _} ->
+          Enum.any?(preview.profiles, fn {name, parsed} ->
+            name == a.profile and parsed.content == a.history.current
+          end)
 
         {:revision, row} ->
           preview.previous == a.history.current and
@@ -324,7 +353,18 @@ defmodule GaoSenseWeb.ServicePanel do
     Poller.refresh()
 
     socket
-    |> invalidate("Deployed the Dnsmasq profile. The watchdog verified the service is running.")
+    |> invalidate(
+      "Deployed the #{profile_label(socket.assigns.profile)} profile. The watchdog verified the service is running."
+    )
+    |> assign(history: nil)
+  end
+
+  defp finish(socket, "batch_deploy", {:ok, :ok}) do
+    Poller.refresh()
+    {:batch, dhcp} = socket.assigns.review
+
+    socket
+    |> invalidate("Deployed Unbound and #{profile_label(dhcp)}. Both health checks passed.")
     |> assign(history: nil)
   end
 
@@ -394,12 +434,28 @@ defmodule GaoSenseWeb.ServicePanel do
             <% end %>
           </span>
         </div>
+        <ServiceActivity.summary
+          :if={@section != "activity" and @available}
+          processes={@processes}
+          events={@events}
+          busy={!!@working}
+          target={@myself}
+        />
+        <ServiceActivity.activity
+          :if={@section == "activity"}
+          available={@available}
+          demo={@mode == :demo}
+          processes={@processes}
+          restricted={@restricted}
+          at={@sampled_at}
+          events={@events}
+        />
         <div :if={@working || @notice} class="edit-bar">
           <p role="status">
             {if @working, do: "Waiting for the watchdog. Keep this window open.", else: @notice}
           </p>
         </div>
-        <div :if={(@available or @section == "audit") && !@working}>
+        <div :if={(@section != "activity" and (@available or @section == "audit")) && !@working}>
           <%= case @section do %>
             <% "profile" -> %>
               <div class="plan-grid">

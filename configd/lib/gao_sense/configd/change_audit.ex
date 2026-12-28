@@ -31,6 +31,20 @@ defmodule GaoSense.Configd.ChangeAudit do
     end
   end
 
+  # This view is deliberately independent of the serialized writer. Never
+  # expose the full audit, caller, addresses or a caller-supplied target.
+  def activity(store) do
+    with {:ok, rows} <- list(store, 50) do
+      events =
+        for %{"action" => action, "target" => target} = row <- rows,
+            action in ~w(profile.publish profile.restore profile.deploy profile.rollback profile.batch),
+            target in ~w(unbound dnsmasq kea unbound.dnsmasq unbound.kea),
+            do: Map.take(row, ~w(seq time action target outcome))
+
+      {:ok, Enum.take(events, 16)}
+    end
+  end
+
   defp inventory(store) do
     with :ok <- PrivateFiles.directory(store), {:ok, files} <- File.ls(store.dir) do
       seqs =

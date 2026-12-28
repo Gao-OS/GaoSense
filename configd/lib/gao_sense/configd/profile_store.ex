@@ -32,6 +32,18 @@ defmodule GaoSense.Configd.ProfileStore do
 
   def request(_, ["leases", name], _, _) when name in ~w(kea dnsmasq), do: LeaseView.read(name)
 
+  def request(store, [op, "unbound", dhcp | args], audit, origin)
+      when dhcp in ~w(kea dnsmasq) and
+             ((op == "batch_preview" and args == []) or
+                (op == "batch_deploy" and length(args) == 1 and byte_size(hd(args)) == 64)),
+      do: deployment(store, ["unbound", dhcp], List.first(args), audit, origin)
+
+  def request(store, [op, name | args], audit, origin)
+      when name in @names and
+             ((op == "profile_preview" and args == []) or
+                (op == "profile_deploy" and length(args) == 1 and byte_size(hd(args)) == 64)),
+      do: deployment(store, [name], List.first(args), audit, origin)
+
   def request(store, [op, name | args], audit, origin) when name in @names do
     sub =
       Map.merge(store, %{
@@ -103,15 +115,31 @@ defmodule GaoSense.Configd.ProfileStore do
     end
   end
 
-  defp dispatch(%{sub: %{name: "dnsmasq"} = sub} = ctx, op, args)
-       when (op == "profile_preview" and args == []) or
-              (op == "profile_deploy" and length(args) == 1 and byte_size(hd(args)) == 64) do
-    with {:ok, _, draft} <- source(ctx, ctx.current) do
-      ProfileDeploy.request(sub, draft, List.first(args), fn -> unchanged?(ctx) end)
+  defp dispatch(_, _, _), do: {:error, :invalid_parameters}
+
+  defp deployment(store, names, expected, audit, origin) do
+    with :ok <- PrivateFiles.directory(store),
+         {:ok, xml} <- store.read.(),
+         {:ok, drafts} <- candidates(store, names, xml) do
+      ProfileDeploy.request(store, drafts, expected, audit, origin)
     end
   end
 
-  defp dispatch(_, _, _), do: {:error, :invalid_parameters}
+  # Use one XML snapshot for the whole transaction. Only stored inputs
+  # that still reproduce the exact private files can reach a live driver.
+  defp candidates(store, names, xml) do
+    Enum.reduce_while(names, {:ok, []}, fn name, {:ok, acc} ->
+      sub = Map.merge(store, %{dir: Path.join(store.dir, name), name: name})
+
+      with :ok <- PrivateFiles.directory(sub),
+           {:ok, bytes} <- read(sub, "current.conf"),
+           {:ok, _, draft} <- source(%{sub: sub, xml: xml}, bytes) do
+        {:cont, {:ok, acc ++ [Map.merge(draft, %{name: name, xml: xml})]}}
+      else
+        error -> {:halt, error}
+      end
+    end)
+  end
 
   defp read(sub, name) do
     case PrivateFiles.read(Path.join(sub.dir, name), sub.uid, @max) do

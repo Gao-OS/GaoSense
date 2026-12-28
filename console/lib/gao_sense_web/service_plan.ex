@@ -80,7 +80,7 @@ defmodule GaoSenseWeb.ServicePlan do
        current: current,
        fields: fields,
        revisions: rows,
-       deployable: deployable and service == "dnsmasq" and not is_nil(fields)
+       deployable: deployable and not is_nil(fields)
      }}
   rescue
     _ -> {:error, :unknown}
@@ -98,13 +98,32 @@ defmodule GaoSenseWeb.ServicePlan do
     comparison(sha, previous, text, restorable)
   end
 
-  def decode(["profile_preview", "dnsmasq"], %{
-        "service" => "dnsmasq",
+  def decode(["profile_preview", service], %{
+        "service" => service,
         "previous" => previous,
         "content" => text,
         "sha256" => sha
-      }) do
+      })
+      when service in @profiles do
     comparison(sha, previous, text, true)
+  end
+
+  def decode(["batch_preview", "unbound", dhcp], %{
+        "sha256" => sha,
+        "profiles" => [%{"service" => "unbound"} = resolver, %{"service" => dhcp} = provider]
+      })
+      when dhcp in ~w(dnsmasq kea) do
+    with {:ok, dns} <- deployment(sha, resolver),
+         {:ok, pool} <- deployment(sha, provider) do
+      {:ok,
+       %{
+         digest: sha,
+         allowed: dns.allowed and pool.allowed,
+         profiles: [{"unbound", dns}, {dhcp, pool}]
+       }}
+    else
+      _ -> {:error, :unknown}
+    end
   end
 
   def decode(["profile_publish", service, sha, _], %{"service" => service, "sha256" => sha})
@@ -115,11 +134,20 @@ defmodule GaoSenseWeb.ServicePlan do
       when service in @profiles,
       do: confirm(sha)
 
-  def decode(["profile_deploy", "dnsmasq", sha], %{
-        "service" => "dnsmasq",
+  def decode(["profile_deploy", service, sha], %{
+        "service" => service,
         "sha256" => sha,
         "status" => "running"
-      }),
+      })
+      when service in @profiles,
+      do: confirm(sha)
+
+  def decode(["batch_deploy", "unbound", dhcp, sha], %{
+        "services" => ["unbound", dhcp],
+        "sha256" => sha,
+        "status" => "running"
+      })
+      when dhcp in ~w(dnsmasq kea),
       do: confirm(sha)
 
   def decode(["leases", service], %{
@@ -164,6 +192,11 @@ defmodule GaoSenseWeb.ServicePlan do
     true = Regex.match?(~r/\A[1-9][0-9]{0,17}\z/, id) and digest?(sha)
     %{id: id, digest: sha}
   end
+
+  defp deployment(sha, %{"previous" => old, "content" => content}),
+    do: comparison(sha, old, content, true)
+
+  defp deployment(_, _), do: {:error, :unknown}
 
   defp comparison(sha, previous, text, allowed) do
     if digest?(sha) and content?(previous) and content?(text) and text != "" do

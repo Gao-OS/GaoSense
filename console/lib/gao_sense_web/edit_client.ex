@@ -3,7 +3,7 @@ defmodule GaoSenseWeb.EditClient do
   One request per explicit approval on the private watchdog socket.
   Never retry a write on a lost reply. Do not forward raw responses to the page.
   """
-  alias GaoSenseWeb.{ServicePlan, Source}
+  alias GaoSenseWeb.{ServiceActivity, ServicePlan, Source}
   @socket "/var/run/gaosense-control/edit.sock"
   @opts [:binary, active: false, packet: 4, packet_size: 150_000, send_timeout: 1_000]
 
@@ -26,6 +26,36 @@ defmodule GaoSenseWeb.EditClient do
     _, _ -> {:error, :unknown}
   end
 
+  # This separate, fixed frame is the only call made by the shared poller.
+  # No operator credential or private audit record belongs in poller state.
+  def events do
+    with true <- Source.edits?(),
+         {:ok, socket} <- :gen_tcp.connect({:local, @socket}, 0, @opts, 250) do
+      try do
+        read_events(socket)
+      after
+        :gen_tcp.close(socket)
+      end
+    else
+      _ -> {:error, :unavailable}
+    end
+  catch
+    _, _ -> {:error, :unavailable}
+  end
+
+  @doc false
+  def read_events(socket) do
+    with :ok <- :gen_tcp.send(socket, JSON.encode!([1, "events"])),
+         {:ok, data} <- :gen_tcp.recv(socket, 0, 750),
+         [1, "ok", rows] <- JSON.decode!(data) do
+      ServiceActivity.events(rows)
+    else
+      _ -> {:error, :unavailable}
+    end
+  rescue
+    _ -> {:error, :unavailable}
+  end
+
   def valid_password?(password) do
     console = System.get_env("GAOSENSE_CONSOLE_PASSWORD")
 
@@ -36,14 +66,19 @@ defmodule GaoSenseWeb.EditClient do
 
   @doc false
   def exchange(socket, password, [verb | _] = args) do
-    timeout = if verb == "profile_deploy", do: 85_000, else: 35_000
+    timeout =
+      cond do
+        verb in ~w(profile_deploy batch_deploy) -> 180_000
+        verb in ~w(profile_preview batch_preview) -> 75_000
+        true -> 35_000
+      end
 
     with data when byte_size(data) <= 150_000 <- JSON.encode!([1, password, args]),
          :ok <- :gen_tcp.send(socket, data),
          {:ok, raw} <- :gen_tcp.recv(socket, 0, timeout) do
       case JSON.decode!(raw) do
         [1, "ok", result]
-        when verb in ~w(profile_plan profile_publish profile_history profile_compare profile_restore profile_preview profile_deploy leases service audit) ->
+        when verb in ~w(profile_plan profile_publish profile_history profile_compare profile_restore profile_preview profile_deploy batch_preview batch_deploy leases service audit) ->
           ServicePlan.decode(args, result)
 
         [1, "ok", result] ->

@@ -12,6 +12,7 @@ defmodule GaoSense.Local do
   @daemons [
     {"dnsmasq", "DNS and DHCP"},
     {"dpinger", "Gateway monitoring"},
+    {"kea-dhcp4", "Kea DHCPv4"},
     {"lighttpd", "Web server"},
     {"ntpd", "Network time"},
     {"sshd", "Secure shell"},

@@ -29,7 +29,9 @@ defmodule GaoSenseWeb.Source do
         rows = [
           {"configd", "System configuration daemon", :running},
           {"dhcrelay", "DHCP relay", :stopped},
+          {"dnsmasq", "DNS and DHCP", :running},
           {"dpinger", "Gateway monitoring", :running},
+          {"kea-dhcp4", "Kea DHCPv4", :stopped},
           {"ntpd", "Network time", :running},
           {"openssh", "Secure shell", :stopped},
           {"openvpn/client1", "VPN client", :unknown},

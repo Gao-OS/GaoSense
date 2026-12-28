@@ -8,9 +8,9 @@ import sys
 
 
 def request(password, args):
-    body = json.dumps([1, password, args]).encode()
+    body = json.dumps([1, "events"] if password is None else [1, password, args]).encode()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-        sock.settimeout(85)
+        sock.settimeout(183)
         sock.connect("/var/run/gaosense-control/edit.sock")
         sock.sendall(struct.pack("!I", len(body)) + body)
         with sock.makefile("rb") as stream:
@@ -61,7 +61,6 @@ def profiles(ok, password):
             check(subnet["subnet"] == "192.168.1.0/24" and len(subnet["pools"]) == 2)
             check(subnet["reservations"][0]["ip-address"] == "192.168.1.42")
             check(subnet["option-data"][0]["data"] == "192.168.1.9")
-            continue
         publish = ["profile_publish", name, digest, params]
         check(ok(*publish) == {"service": name, "sha256": digest})
         check(request(password, publish) == ("error", "stale_preview"))
@@ -81,6 +80,10 @@ def profiles(ok, password):
     outcomes = [(r["origin"], r["action"], r["target"], r["outcome"]) for r in rows]
     check(outcomes.count(("web", "profile.publish", "unbound", "ok")) == 2)
     check(("web", "profile.restore", "unbound", "ok") in outcomes)
+    tag, changes = request(None, [])
+    check(tag == "ok" and len(changes) >= 2)
+    check(all(set(e) == {"seq", "time", "action", "target", "outcome"}
+              and e["action"].startswith("profile.") for e in changes))
     check(("local", "network.confirm", "address-set", "ok") in outcomes)
     check(not os.access("/usr/local/etc/gaosense-services/unbound/current.conf", os.R_OK))
 
@@ -115,25 +118,42 @@ def run(uid, mode):
         return data
 
     if mode in ("activate", "rollback"):
-        history = ok("profile_history", "dnsmasq")
-        check(history["deployable"])
+        dhcp = ok("profile_history", "dnsmasq")
+        dns = ok("profile_history", "unbound")
+        check(dhcp["deployable"] and dns["deployable"])
         if mode == "rollback":
-            params = json.dumps(dict(history["params"], lease="7200"))
-            digest = ok("profile_plan", "dnsmasq", params)["sha256"]
-            ok("profile_publish", "dnsmasq", digest, params)
-        print("\nGS-STEP Running combined parser and checking listener", flush=True)
-        preview = ok("profile_preview", "dnsmasq")
-        check(bool(preview["previous"]) == (mode == "rollback"))
-        args = ["profile_deploy", "dnsmasq", preview["sha256"]]
-        print("\nGS-STEP Applying reviewed DHCP fragment", flush=True)
+            for service, fields in (
+                ("unbound", dict(dns["params"], address="192.168.1.11")),
+                ("dnsmasq", dict(dhcp["params"], lease="7200")),
+            ):
+                params = json.dumps(fields)
+                digest = ok("profile_plan", service, params)["sha256"]
+                ok("profile_publish", service, digest, params)
+        else:
+            print("\nGS-STEP Checking individual DNS and DHCP preflights", flush=True)
+            for name in ("unbound", "dnsmasq"):
+                print(f"\nGS-STEP Preflight {name}", flush=True)
+                check(ok("profile_preview", name)["previous"] == "")
+
+        print("\nGS-STEP Reviewing both profiles under one digest", flush=True)
+        preview = ok("batch_preview", "unbound", "dnsmasq")
+        check([p["service"] for p in preview["profiles"]] == ["unbound", "dnsmasq"])
+        check(all(bool(p["previous"]) == (mode == "rollback") for p in preview["profiles"]))
+        args = ["batch_deploy", "unbound", "dnsmasq", preview["sha256"]]
+        print("\nGS-STEP Applying DNS then DHCP", flush=True)
         if mode == "activate":
             check(ok(*args)["status"] == "running")
         else:
             check(request(password, args) == ("error", "rolled_back"))
-            check(any(row["action"] == "profile.rollback" and row["outcome"] == "ok"
-                      for row in ok("audit")))
-            rev = ok("profile_compare", "dnsmasq", "1")
-            ok("profile_restore", "dnsmasq", "1", rev["sha256"])
+            tag, rows = request(None, [])
+            check(tag == "ok" and rows[0]["target"] == "unbound.dnsmasq"
+                  and rows[0]["outcome"] == "failed")
+            undo = [r["target"] for r in rows if r["action"] == "profile.rollback"
+                    and r["outcome"] == "ok"]
+            check(undo[:2] == ["unbound", "dnsmasq"])
+            for service, number in (("dnsmasq", "1"), ("unbound", "3")):
+                rev = ok("profile_compare", service, number)
+                ok("profile_restore", service, number, rev["sha256"])
         return
 
     status = ok("status")

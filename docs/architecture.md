@@ -111,16 +111,26 @@ Compare returns the two private files and a restore token bound to the chosen
 revision. Restoring requires the original inputs to regenerate the same bytes
 from current XML. Only the watchdog can read the source files directly.
 
-A separate [deployment transaction](../configd/lib/gao_sense/configd/profile_deploy.ex)
-is available for Dnsmasq. It checks explicit root consent, the running DHCP
-listener, installed action definition, generated parent and current managed
-fragment. The preview binds their configuration digests. The watchdog checks
-combined syntax before publication, records both versions in a synced private
-journal, atomically replaces one fragment, checks the installed configuration,
-then restarts the service and verifies a new PID on UDP 67. If interrupted
-with a pending journal it restores the predecessor on startup. The journal
-never authorizes overwriting an unknown fragment. Unverified rollback leaves
-a pending entry and blocks further changes until recovery.
+The [deployment coordinator](../configd/lib/gao_sense/configd/profile_deploy.ex)
+accepts a single profile or Unbound followed by one DHCPv4 profile. A digest
+binds the ordered set, private drafts, XML, predecessors and live context.
+Each adapter requires a separate root opt-in. The watchdog rechecks inputs
+and syncs a reverse undo stack to `transaction.json` before each activation.
+
+- [Unbound](../configd/lib/gao_sense/configd/unbound_live.ex) manages a persistent
+  include and an unprivileged helper inside the daemon's configuration tree.
+  It checks configuration syntax, local answers and registered forwarding zones.
+- [Dnsmasq](../configd/lib/gao_sense/configd/dnsmasq_live.ex) verifies the parent
+  configuration and checks that a new PID owns the DHCPv4 listener.
+- [Kea](../configd/lib/gao_sense/configd/kea_live.ex) requires both stock services
+  disabled. It checks process ownership and a live lease query before success.
+
+After DHCP activation the watchdog checks DNS again, records each active
+version and removes the shared undo file to commit. Clients can observe
+intermediate changes. Any failure or process restart before commit triggers
+reverse-order recovery. Unknown external edits are preserved. Failure to
+verify one restoration leaves the journal in place and blocks new changes,
+while the remaining restorations are still attempted.
 
 [Lease views](../configd/lib/gao_sense/configd/lease_view.ex) read the existing
 Dnsmasq lease file and Kea control socket through fixed probes. Only approved
@@ -144,7 +154,10 @@ accepts one operation and one expected revision at a time. A separate
 [edit listener](../configd/lib/gao_sense/configd/edit_control.ex) can be
 enabled for the console UID. The root-owned parent directory prevents
 socket replacement. The root process authenticates a distinct operator
-password on every request. A web session retains the opaque trial ID
+password on edit requests and private reads. The only password-free frame
+on this UID-restricted socket returns a bounded projection of service events
+to the shared LiveView poller. It excludes caller details, private profile
+content, credentials and leases. A web session retains the opaque trial ID
 server-side and must supply a fresh approval to confirm or cancel.
 Ordinary Configd, remote API and demo sessions have no edit capability.
 

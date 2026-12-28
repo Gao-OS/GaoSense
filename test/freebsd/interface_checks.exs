@@ -26,6 +26,7 @@ checks = [
      byte_size(data["ll"]) == 29 and byte_size(data["llt"]) == 41 and
        byte_size(data["uuid"]) == 53 and byte_size(data["en"]) == 41
    end},
+  {"interface.show.top", [], &(&1["scope"] == "interfaces" and is_list(&1["ranked"]))},
   {"interface.stream.traffic", ["1"], &(is_map(&1["interfaces"]) and &1["elapsed_ms"] >= 1000)},
   {"interface.show.carp", [], &is_boolean(&1["available"])},
   {"interface.show.sockets", [], sockets},

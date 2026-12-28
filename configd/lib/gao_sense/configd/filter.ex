@@ -36,9 +36,14 @@ defmodule GaoSense.Configd.Filter do
   end
 
   def invoke(name, args, definitions, probe) do
-    with %{handler: :filter} <- ActionRegistry.lookup(name),
-         :local <- Actions.mode(name, definitions[name]) do
-      value = dispatch(name, args, probe)
+    with %{handler: handler, mode: mode} when handler in [:filter, :report, :firmware_public] <-
+           ActionRegistry.lookup(name),
+         ^mode <- Actions.mode(name, definitions[name]) do
+      value =
+        if handler == :report,
+          do: GaoSense.Configd.ReportRead.dispatch(name, args, probe),
+          else: dispatch(name, args, probe)
+
       if byte_size(JSON.encode!(value)) > 1_048_576, do: {:error, :too_large}, else: {:ok, value}
     else
       _ -> {:error, :denied}

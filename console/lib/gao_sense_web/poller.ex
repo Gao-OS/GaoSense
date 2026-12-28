@@ -18,13 +18,21 @@ defmodule GaoSenseWeb.Poller do
   def init(opts) do
     state = %{
       fetch: Keyword.fetch!(opts, :fetch),
+      events: opts[:events],
       interval: Keyword.get(opts, :interval, 30_000),
       topic: Keyword.get(opts, :topic, @topic),
       timeout: Keyword.get(opts, :timeout, 8_000),
       task: nil,
       timer: nil,
       expiry: nil,
-      data: %{snapshot: nil, checked_at: nil, error: nil, refreshing: false, history: []}
+      data: %{
+        snapshot: nil,
+        checked_at: nil,
+        error: nil,
+        refreshing: false,
+        history: [],
+        events: :disabled
+      }
     }
 
     {:ok, start_poll(state)}
@@ -57,26 +65,44 @@ defmodule GaoSenseWeb.Poller do
 
   def handle_info(_, state), do: {:noreply, state}
 
+  defp guarded(fun) do
+    fun.()
+  catch
+    _, _ -> {:error, :unavailable}
+  end
+
+  defp events(nil), do: :disabled
+
+  defp events(read) do
+    case guarded(read) do
+      {:ok, rows} when is_list(rows) -> rows
+      _ -> :unavailable
+    end
+  end
+
   defp start_poll(%{task: %Task{}} = state), do: state
 
   defp start_poll(state) do
     if state.timer, do: Process.cancel_timer(state.timer)
     fetch = state.fetch
+    event_source = state.events
 
     task =
       Task.Supervisor.async_nolink(GaoSenseWeb.Tasks, fn ->
-        try do
-          fetch.()
-        catch
-          _, _ -> {:error, :unavailable}
-        end
+        # One credential-free event read per poll for all viewers. A watchdog
+        # outage must not turn a valid process sample into a sampler error.
+        {guarded(fetch), events(event_source)}
       end)
 
     deadline = :erlang.start_timer(state.timeout, self(), :deadline)
     notify(%{state | task: task, expiry: deadline, timer: nil}, %{state.data | refreshing: true})
   end
 
-  defp finish(state, result) do
+  defp finish(state, {:error, _} = result) do
+    finish(state, {result, if(state.events, do: :unavailable, else: :disabled)})
+  end
+
+  defp finish(state, {result, events}) do
     Process.cancel_timer(state.expiry)
     timer = :erlang.start_timer(state.interval, self(), :poll)
     now = DateTime.utc_now(:second)
@@ -114,6 +140,7 @@ defmodule GaoSenseWeb.Poller do
     notify(%{state | timer: timer, task: nil, expiry: nil}, %{
       data
       | refreshing: false,
+        events: events,
         history: history
     })
   end

@@ -27,13 +27,13 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "parameters" => "",
          "type" => "stream_output"
        }},
-      {"firmware.changelog.current", :local, :filter,
+      {"firmware.changelog.current", :native, :firmware_public,
        %{
          "command" => "/usr/local/opnsense/scripts/firmware/latest.php now",
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"firmware.changelog.date", :local, :filter,
+      {"firmware.changelog.date", :native, :firmware_public,
        %{
          "command" => "/usr/local/opnsense/scripts/firmware/changelog-date.php",
          "parameters" => "%s",
@@ -45,13 +45,13 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "parameters" => "-u changelog html %s",
          "type" => "script_output"
        }},
-      {"firmware.changelog.latest", :local, :filter,
+      {"firmware.changelog.latest", :native, :firmware_public,
        %{
          "command" => "/usr/local/opnsense/scripts/firmware/latest.php",
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"firmware.changelog.list", :local, :filter,
+      {"firmware.changelog.list", :native, :firmware_public,
        %{
          "command" => "/usr/local/opnsense/scripts/firmware/launcher.sh",
          "parameters" => "-u changelog list",
@@ -87,7 +87,7 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "parameters" => "%s",
          "type" => "script_output"
        }},
-      {"firmware.product", :local, :filter,
+      {"firmware.product", :native, :firmware_public,
        %{
          "command" => "/usr/local/opnsense/scripts/firmware/product.php",
          "parameters" => "",

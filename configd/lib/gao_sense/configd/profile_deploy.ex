@@ -1,16 +1,16 @@
 defmodule GaoSense.Configd.ProfileDeploy do
   @moduledoc """
-  Opt-in DHCPv4 deployment. Own one Dnsmasq fragment and never regenerate the
-  OPNsense parent. Journal the predecessor before a rename. Only commit after
-  seeing a new process listening for DHCP. On interruption restore the previous
-  fragment, without overwriting changes from outside the watchdog.
+  The gateway owns one deployment at a time. Preflight all members against
+  the same XML and bind their order, live predecessors and service-specific
+  context into a single review. Write an undo record before touching each
+  daemon. Removal of the synced undo log commits the complete group.
   """
-  alias GaoSense.Configd.{ChangeAudit, PrivateFiles, Services}
+  alias GaoSense.Configd.{ChangeAudit, DnsmasqLive, KeaLive, PrivateFiles, Services, UnboundLive}
   import GaoSense.Configd.PFPreviewCLI, only: [digest: 1]
-  import Bitwise, only: [band: 2]
-  @name "gaosense.conf"
+
+  @drivers %{"dnsmasq" => DnsmasqLive, "kea" => KeaLive, "unbound" => UnboundLive}
   @max 16_384
-  @marker "dnsmasq-v1\n"
+  @undo "transaction.json"
 
   def adapter do
     %{
@@ -22,130 +22,271 @@ defmodule GaoSense.Configd.ProfileDeploy do
     }
   end
 
-  def enabled?(%{name: "dnsmasq", live: _} = sub),
-    do: PrivateFiles.read(Path.join(sub.dir, "enable-live"), sub.uid, 32) == {:ok, @marker}
+  def enabled?(%{name: name, live: _} = sub) when is_map_key(@drivers, name),
+    do:
+      PrivateFiles.read(Path.join(sub.dir, "enable-live"), sub.uid, 32) ==
+        {:ok, name <> "-v1\n"}
 
   def enabled?(_), do: false
 
-  def request(sub, draft, expected, unchanged?) do
-    with true <- enabled?(sub),
-         {:ok, old, nil} <- journal(sub),
-         {:ok, ^old} <- installed(sub),
-         true <- is_nil(expected) or old != draft.content,
-         {:ok, base} <- parent(sub, draft.content),
-         sha = digest(draft.sha256 <> digest(old) <> digest(base)),
-         :ok <- reviewed(sha, expected),
-         {:ok, pid} <- sub.live.health.(),
-         :ok <- check_combined(sub, base, draft.content),
-         true <- unchanged?.() and ready?(sub, old, base, draft.content) do
-      if is_nil(expected) do
-        {:ok, %{service: "dnsmasq", previous: old, content: draft.content, sha256: sha}}
-      else
-        ChangeAudit.run(sub.audit, sub.origin, "profile.deploy", "dnsmasq", fn ->
-          with :ok <- save(sub, old, draft.content) do
-            activate(sub, old, base, draft.content, pid, sha, unchanged?)
-          end
-        end)
+  defp driver(sub), do: Map.fetch!(Map.get(sub, :drivers, @drivers), sub.name)
+
+  defp member(store, name),
+    do: Map.merge(store, %{name: name, dir: Path.join(store.dir, name)})
+
+  def request(store, drafts, expected, audit, origin) do
+    names = Enum.map(drafts, & &1.name)
+
+    with true <- valid?(names),
+         false <- pending?(store),
+         {:ok, plans} <- preflight(store, drafts),
+         true <- fresh?(store, plans) do
+      sha = digest(["profiles-v1" | Enum.map(plans, & &1.review)])
+
+      cond do
+        is_nil(expected) ->
+          {:ok, preview(plans, sha)}
+
+        sha != expected ->
+          {:error, :stale_preview}
+
+        Enum.any?(plans, &(&1.old == &1.new)) ->
+          {:error, :denied}
+
+        true ->
+          action = if length(names) == 1, do: "profile.deploy", else: "profile.batch"
+
+          ChangeAudit.run(audit, origin, action, Enum.join(names, "."), fn ->
+            commit(store, audit, plans, names, sha)
+          end)
       end
     else
-      {:error, _} = error -> error
-      {:ok, _, pending} when is_binary(pending) -> {:error, :recovery_required}
-      {:ok, _} -> {:error, :stale_preview}
-      _ -> {:error, :denied}
-    end
-  end
-
-  defp reviewed(sha, expected) when expected in [nil, sha], do: :ok
-  defp reviewed(_, _), do: {:error, :stale_preview}
-
-  defp ready?(sub, bytes, base, draft) do
-    enabled?(sub) and installed(sub) == {:ok, bytes} and parent(sub, draft) == {:ok, base}
-  end
-
-  defp activate(sub, old, base, bytes, pid, sha, unchanged?) do
-    with true <- unchanged?.() and ready?(sub, old, base, bytes),
-         :ok <- install(sub, old, bytes),
-         :ok <- sub.check.("dnsmasq", sub.live.parent),
-         true <- unchanged?.() and ready?(sub, bytes, base, bytes),
-         :ok <- sub.live.restart.(),
-         {:ok, next} when next != pid <- sub.live.health.(),
-         true <- unchanged?.() and ready?(sub, bytes, base, bytes),
-         :ok <- save(sub, bytes, nil) do
-      {:ok, %{service: "dnsmasq", status: "running", sha256: sha}}
-    else
-      _ -> rollback(sub, old, bytes)
+      true -> {:error, :recovery_required}
+      false -> {:error, :stale_preview}
+      {:error, _} = err -> err
     end
   catch
-    _, _ -> rollback(sub, old, bytes)
+    _, _ -> {:error, :unconfirmed}
   end
 
-  # The sync of a commit rename may fail after publication. Do not attempt
-  # another mutation if a committed record is already visible.
-  defp rollback(sub, old, bytes) do
-    case journal(sub) do
-      {:ok, ^old, ^bytes} ->
-        if compensate(sub, old, bytes) == :ok,
-          do: {:error, :rolled_back},
-          else: {:error, :unconfirmed}
+  defp valid?([name]), do: is_map_key(@drivers, name)
+  defp valid?(["unbound", dhcp]), do: dhcp in ~w(dnsmasq kea)
+  defp valid?(_), do: false
 
-      _ ->
-        {:error, :unconfirmed}
+  defp preflight(store, drafts) do
+    Enum.reduce_while(drafts, {:ok, []}, fn draft, {:ok, acc} ->
+      sub = member(store, draft.name)
+      adapter = driver(sub)
+
+      with true <- enabled?(sub),
+           {:ok, old, nil} <- journal(sub),
+           :ok <- PrivateFiles.temporary(sub.dir, draft.content, &sub.check.(draft.name, &1)),
+           {:ok, context} when is_binary(context) <-
+             adapter.preflight(sub, old, draft.content, draft.xml) do
+        plan = %{
+          sub: sub,
+          adapter: adapter,
+          xml: draft.xml,
+          old: old,
+          new: draft.content,
+          context: context,
+          review: digest([draft.sha256, digest(old), digest(context)])
+        }
+
+        {:cont, {:ok, acc ++ [plan]}}
+      else
+        {:error, _} = err -> {:halt, err}
+        _ -> {:halt, {:error, :denied}}
+      end
+    end)
+  end
+
+  defp fresh?(store, [first | _] = plans) do
+    store.read.() == {:ok, first.xml} and
+      Enum.all?(plans, fn p ->
+        enabled?(p.sub) and p.xml == first.xml and
+          PrivateFiles.read(Path.join(p.sub.dir, "current.conf"), p.sub.uid, @max) == {:ok, p.new} and
+          journal(p.sub) == {:ok, p.old, nil}
+      end)
+  end
+
+  defp preview(plans, sha) do
+    rows = Enum.map(plans, &%{service: &1.sub.name, previous: &1.old, content: &1.new})
+
+    case rows do
+      [only] -> Map.put(only, :sha256, sha)
+      pair -> %{profiles: pair, sha256: sha}
     end
   end
 
-  defp compensate(sub, old, bytes) do
-    ChangeAudit.record(sub.audit, :system, "profile.rollback", "dnsmasq", :started)
+  defp commit(store, audit, plans, names, sha) do
+    with :ok <- activate_all(store, plans),
+         true <- still_healthy?(plans),
+         true <- fresh?(store, plans),
+         :ok <- remember(plans),
+         :ok <- finish(store) do
+      key = if length(names) == 1, do: %{service: hd(names)}, else: %{services: names}
+      {:ok, Map.merge(key, %{sha256: sha, status: "running"})}
+    else
+      _ -> undo_failed(store, audit)
+    end
+  catch
+    _, _ -> undo_failed(store, audit)
+  end
 
-    result =
-      with {:ok, found} when found in [old, bytes] <- installed(sub),
-           :ok <- install(sub, found, old),
-           :ok <- sub.check.("dnsmasq", sub.live.parent),
-           :ok <- sub.live.restart.(),
-           {:ok, _} <- sub.live.health.(),
-           {:ok, ^old} <- installed(sub),
-           :ok <- save(sub, old, nil) do
-        :ok
+  defp activate_all(store, plans) do
+    Enum.reduce_while(plans, [], fn plan, stack ->
+      entry = %{name: plan.sub.name, old: plan.old, new: plan.new}
+      undo = [entry | stack]
+
+      with true <- fresh?(store, plans),
+           :ok <- PrivateFiles.replace(Path.join(store.dir, @undo), JSON.encode!(undo)),
+           :ok <- plan.adapter.activate(plan.sub, plan.old, plan.new, plan.context) do
+        {:cont, undo}
       else
-        _ -> :unknown
+        _ -> {:halt, :failed}
+      end
+    end)
+    |> case do
+      [_ | _] -> :ok
+      :failed -> :failed
+    end
+  end
+
+  # Each adapter checks its own postcondition. Recheck the DNS result
+  # after the potentially slow DHCP restart before committing the pair.
+  defp still_healthy?([dns, _dhcp]) do
+    dns.adapter.preflight(dns.sub, dns.new, dns.new, dns.xml) == {:ok, dns.context}
+  end
+
+  defp still_healthy?([_]), do: true
+
+  defp remember(plans) do
+    Enum.reduce_while(plans, :ok, fn p, :ok ->
+      with {:ok, old, nil} when old == p.old <- journal(p.sub),
+           :ok <- save(p.sub, p.new) do
+        {:cont, :ok}
+      else
+        _ -> {:halt, :failed}
+      end
+    end)
+  end
+
+  defp finish(store) do
+    with :ok <- File.rm(Path.join(store.dir, @undo)), do: PrivateFiles.sync(store.dir)
+  end
+
+  # Re-read the durable stack. If the final directory sync failed after
+  # unlinking, the outcome is unknown and a blind second mutation is unsafe.
+  defp undo_failed(store, audit) do
+    with {:ok, [_ | _] = stack} <- load(store),
+         :ok <- compensate(store, audit, stack) do
+      {:error, :rolled_back}
+    else
+      _ -> {:error, :unconfirmed}
+    end
+  end
+
+  defp compensate(store, audit, stack) do
+    # Attempt every predecessor even if a later member has drifted. On
+    # failure keep the entire stack. Drivers must tolerate already-undone work.
+    results = Enum.map(stack, &rollback(store, audit, &1))
+    if Enum.all?(results, &(&1 == :ok)), do: finish(store), else: {:error, :unconfirmed}
+  end
+
+  defp rollback(store, audit, %{"name" => name, "old" => old, "new" => new}) do
+    sub = member(store, name)
+    adapter = driver(sub)
+    ChangeAudit.record(audit, :system, "profile.rollback", name, :started)
+
+    outcome =
+      try do
+        with :ok <- PrivateFiles.directory(sub),
+             {:ok, active, pending} when active in [old, new] and pending in [nil, new] <-
+               journal(sub),
+             :ok <- adapter.rollback(sub, old, new),
+             :ok <- save(sub, old) do
+          :ok
+        else
+          _ -> :unknown
+        end
+      catch
+        _, _ -> :unknown
       end
 
-    ChangeAudit.record(sub.audit, :system, "profile.rollback", "dnsmasq", result)
-    result
-  catch
-    _, _ -> :unknown
+    ChangeAudit.record(audit, :system, "profile.rollback", name, outcome)
+    outcome
   end
 
   def recover(%{live: _} = store, audit) do
-    sub = Map.merge(store, %{dir: Path.join(store.dir, "dnsmasq"), audit: audit, name: "dnsmasq"})
-
     with :ok <- PrivateFiles.directory(store),
-         :ok <- PrivateFiles.directory(sub),
-         {:ok, old, pending} <- journal(sub) do
-      if pending do
-        # Allow an orphaned rc.d command to reach its 18s timeout and kill grace.
-        if settle = sub.live[:settle], do: settle.()
-        compensate(sub, old, pending)
+         {:ok, entries} <- load(store) do
+      if entries != [] do
+        settle(store)
+        compensate(store, audit, entries)
       else
-        :ok
+        recover_legacy(store, audit)
       end
     end
   end
 
   def recover(_, _), do: :ok
 
-  def pending?(%{live: _} = store) do
-    case journal(%{store | dir: Path.join(store.dir, "dnsmasq")}) do
-      {:ok, _, nil} -> false
-      _ -> true
+  # 0.10 stored the pending Dnsmasq fragment next to its predecessor.
+  defp recover_legacy(store, audit) do
+    sub = member(store, "dnsmasq")
+
+    with :ok <- PrivateFiles.directory(sub),
+         {:ok, old, pending} <- journal(sub) do
+      if pending do
+        settle(store)
+        rollback(store, audit, %{"name" => "dnsmasq", "old" => old, "new" => pending})
+      else
+        :ok
+      end
     end
+  end
+
+  defp settle(store) do
+    if settle = store.live[:settle], do: settle.()
+  end
+
+  def pending?(%{live: _} = store) do
+    File.lstat(Path.join(store.dir, @undo)) != {:error, :enoent} or
+      not match?({:ok, _, nil}, journal(member(store, "dnsmasq")))
   end
 
   def pending?(_), do: false
 
-  defp save(sub, old, pending) do
+  defp load(store) do
+    case PrivateFiles.read(Path.join(store.dir, @undo), store.uid, 12 * @max) do
+      :missing ->
+        {:ok, []}
+
+      {:ok, data} ->
+        entries = JSON.decode!(data)
+        true = is_list(entries) and length(entries) in 1..2
+
+        names =
+          for %{"name" => name, "old" => old, "new" => new} = row <- entries,
+              map_size(row) == 3 and is_binary(old) and byte_size(old) <= @max and
+                is_binary(new) and byte_size(new) in 1..@max and old != new,
+              do: name
+
+        true = length(names) == length(entries) and valid?(Enum.reverse(names))
+        {:ok, entries}
+
+      _ ->
+        {:error, :storage}
+    end
+  rescue
+    _ -> {:error, :storage}
+  end
+
+  defp save(sub, active) do
     PrivateFiles.replace(
       Path.join(sub.dir, "deployment.json"),
-      JSON.encode!(%{active: old, pending: pending})
+      JSON.encode!(%{active: active, pending: nil})
     )
   end
 
@@ -165,69 +306,5 @@ defmodule GaoSense.Configd.ProfileDeploy do
     end
   rescue
     _ -> {:error, :storage}
-  end
-
-  # Reject foreign fragments and symlinks. Scope the preflight to the stock
-  # parent with a single known include directive, in the exact load order.
-  defp parent(sub, body) do
-    %{live: %{parent: path, dir: dir}, uid: uid} = sub
-
-    with {:ok, %{type: :regular, size: n, links: 1, uid: ^uid, mode: m}} <- File.lstat(path),
-         true <- band(m, 0o022) == 0 and n in 1..1_048_576,
-         {:ok, base} when byte_size(base) == n <- File.read(path),
-         true <- String.valid?(base),
-         [directive] <-
-           Regex.scan(~r/^[ \t]*conf-(?:file|dir|script)=.*$/m, base) |> List.flatten(),
-         true <- directive == "conf-dir=#{dir},*.conf",
-         [_, nic] <- Regex.run(~r/^dhcp-range=tag:([a-z0-9_.-]+),/m, body),
-         true <- serves?(base, nic) do
-      {:ok, base}
-    else
-      _ -> {:error, :unavailable}
-    end
-  end
-
-  defp serves?(base, nic) do
-    interfaces = fn key ->
-      for line <- String.split(base, "\n"),
-          String.starts_with?(line, key),
-          dev <- String.split(String.replace_prefix(line, key, ""), ","),
-          do: dev
-    end
-
-    nic in interfaces.("interface=") and nic not in interfaces.("no-dhcp-interface=") and
-      nic not in interfaces.("except-interface=")
-  end
-
-  defp check_combined(sub, base, content) do
-    combined = String.replace(base, "conf-dir=#{sub.live.dir},*.conf", content)
-    PrivateFiles.temporary(sub.dir, combined, &sub.check.("dnsmasq", &1))
-  end
-
-  defp installed(%{uid: uid, live: %{dir: dir}}) do
-    with {:ok, %{type: :directory, uid: ^uid, mode: m}} when band(m, 0o022) == 0 <-
-           File.lstat(dir),
-         {:ok, entries} <- File.ls(dir),
-         true <- Enum.all?(entries, &(&1 == @name or not String.ends_with?(&1, ".conf"))) do
-      case PrivateFiles.read(Path.join(dir, @name), uid, @max) do
-        :missing -> {:ok, ""}
-        result -> result
-      end
-    else
-      _ -> {:error, :storage}
-    end
-  end
-
-  defp install(sub, old, bytes) do
-    dir = sub.live.dir
-    path = Path.join(dir, @name)
-
-    with {:ok, ^old} <- installed(sub) do
-      cond do
-        old == bytes -> PrivateFiles.sync(dir)
-        bytes == "" -> with :ok <- File.rm(path), do: PrivateFiles.sync(dir)
-        true -> PrivateFiles.replace(path, bytes)
-      end
-    end
   end
 end

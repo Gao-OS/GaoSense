@@ -249,5 +249,27 @@ defmodule GaoSense.Configd.InterfaceExtraTest do
     assert Map.keys(links) == ["lan"]
     assert %{name: "igb1", rx: 7, tx: 7} = links["lan"]
     assert {:ok, %{interfaces: %{"lan" => %{reset: true}}}} = traffic.(@sample)
+
+    for n <- [20, 25], do: send(self(), {:sample, n})
+
+    assert {:ok, %{scope: "interfaces", ranked: [%{id: "lan", total_bytes: 10}]}} =
+             InterfaceExtra.invoke(
+               "interface.show.top",
+               ["lan,igb1"],
+               @sample,
+               @config,
+               read,
+               fn 1000 -> :ok end
+             )
+
+    assert {:error, :invalid_parameters} =
+             InterfaceExtra.invoke(
+               "interface.show.top",
+               ["../../../"],
+               @sample,
+               @config,
+               read,
+               fn 1000 -> :ok end
+             )
   end
 end

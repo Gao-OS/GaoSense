@@ -1,0 +1,95 @@
+defmodule GaoSense.Configd.LiveCommand do
+  @moduledoc false
+  # Closed vocabulary for the optional profile adapters. Do not take program
+  # names or flags from the edit protocol, the action catalogue or the XML.
+  alias GaoSense.Configd.{Import, Limited, Services}
+  import Bitwise, only: [band: 2]
+
+  @helper "/usr/local/libexec/gaosense-unbound"
+  @kea "/usr/local/etc/rc.d/gaosense_kea"
+  @defs "/usr/local/opnsense/service/conf"
+  @path "/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin"
+
+  def authorized(name) when name in ~w(unbound.restart kea.start kea.restart) do
+    with {:ok, all} <- Import.inventory(@defs),
+         true <- Services.authorized?(name, all[name]) do
+      :ok
+    else
+      _ -> {:error, :denied}
+    end
+  end
+
+  def run(:unbound_group), do: execute("/usr/bin/id", ["-g", "unbound"], "2")
+
+  def run({:unbound, verb}) when verb in ~w(context current check reload forwards hosts remove),
+    do: unbound([verb])
+
+  def run({:install, source}) do
+    if Regex.match?(
+         ~r/\A\/usr\/local\/etc\/unbound\.opnsense\.d\/\.stage-[a-zA-Z0-9_-]{24}\z/,
+         source
+       ),
+       do: unbound(["install", source]),
+       else: {:error, :storage}
+  end
+
+  def run(:dhcp), do: execute("/usr/bin/sockstat", ~w(-4 -l -P udp -p 67), "3")
+  def run(:kea_process), do: execute("/bin/pgrep", ~w(-x kea-dhcp4), "3")
+
+  def run({:kea, op}) when op in ~w(onestart onestop onestatus),
+    do: execute(@kea, [op], if(op == "onestatus", do: "3", else: "18"), op != "onestatus")
+
+  defp unbound(args) do
+    # Unbound owns everything in /var/unbound. Drop privileges before
+    # inspecting even the running configuration or its control credentials.
+    with :ok <- trusted(@helper) do
+      execute("/usr/sbin/chroot", ~w(-u unbound -g unbound /) ++ [@helper | args], "6")
+    end
+  end
+
+  defp trusted(path) do
+    with {:ok, %{type: :regular, uid: 0, mode: m}} when band(m, 0o122) == 0o100 <-
+           File.lstat(path) do
+      :ok
+    else
+      _ -> {:error, :unavailable}
+    end
+  end
+
+  defp execute(path, args, seconds, foreground \\ false) do
+    with :ok <- trusted(path) do
+      flags = if foreground, do: ["--foreground"], else: []
+      env = for {k, _} <- System.get_env(), k != "PATH", do: {k, nil}
+
+      case System.cmd("/bin/timeout", flags ++ ["-k", "2", seconds, path | args],
+             cd: "/",
+             env: [{"PATH", @path} | env],
+             stderr_to_stdout: true,
+             into: %Limited{limit: 65_536}
+           ) do
+        {data, 0} -> {:ok, String.trim(data)}
+        {_, 1} when path == "/bin/pgrep" -> {:ok, ""}
+        _ -> {:error, :unavailable}
+      end
+    end
+  catch
+    _, _ -> {:error, :unavailable}
+  end
+
+  def wait(fun, milliseconds) do
+    poll(fun, System.monotonic_time(:millisecond) + milliseconds)
+  end
+
+  defp poll(fun, deadline) do
+    if fun.() == :ok do
+      :ok
+    else
+      if System.monotonic_time(:millisecond) < deadline do
+        Process.sleep(200)
+        poll(fun, deadline)
+      else
+        {:error, :unconfirmed}
+      end
+    end
+  end
+end

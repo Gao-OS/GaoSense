@@ -24,7 +24,28 @@ defmodule GaoSenseWeb.PollerTest do
       end
     end
 
-    opts = [fetch: fetch, topic: topic, interval: 60_000, timeout: context[:deadline] || 4_000]
+    events =
+      if context[:events] do
+        fn ->
+          send(parent, {:events, self()})
+
+          receive do
+            {:rows, rows} -> {:ok, rows}
+            :unavailable -> throw("private error")
+          after
+            1_000 -> {:error, :timeout}
+          end
+        end
+      end
+
+    opts = [
+      fetch: fetch,
+      events: events,
+      topic: topic,
+      interval: 60_000,
+      timeout: context[:deadline] || 4_000
+    ]
+
     pid = start_supervised!({Poller, opts})
     %{poller: pid, worker: started()}
   end
@@ -125,6 +146,43 @@ defmodule GaoSenseWeb.PollerTest do
     history = Poller.current(pid).history
     assert length(history) == 12
     assert Enum.all?(history, &match?({%DateTime{}, :unavailable}, &1))
+  end
+
+  @tag events: true
+  test "a single shared feed can change between samples and fail independently", %{
+    poller: pid,
+    worker: worker
+  } do
+    sample = Map.put(@snapshot, :sampled_at, ~U[2026-03-01 12:00:00Z])
+    for _ <- 1..5, do: Poller.refresh(pid)
+    Poller.current(pid)
+    send(worker, {:reply, {:ok, sample}})
+    assert_receive {:events, ^worker}
+    send(worker, {:rows, [%{seq: 1}]})
+    assert %{events: [%{seq: 1}], history: previous} = complete(pid)
+    refute_received {:events, _}
+
+    Poller.refresh(pid)
+    next = started()
+    send(next, {:reply, {:ok, sample}})
+    assert_receive {:events, ^next}
+    send(next, {:rows, [%{seq: 2}]})
+    assert %{events: [%{seq: 2}], history: ^previous} = complete(pid)
+
+    Poller.refresh(pid)
+    failed = started()
+    send(failed, {:reply, {:ok, sample}})
+    assert_receive {:events, ^failed}
+    send(failed, :unavailable)
+    assert %{events: :unavailable, snapshot: ^sample, error: nil} = data = complete(pid)
+    refute inspect(data) =~ "private"
+
+    Poller.refresh(pid)
+    recovered = started()
+    send(recovered, {:reply, {:error, :timeout}})
+    assert_receive {:events, ^recovered}
+    send(recovered, {:rows, [%{seq: 3}]})
+    assert %{events: [%{seq: 3}], error: :timeout} = complete(pid)
   end
 
   defp started do

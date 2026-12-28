@@ -54,7 +54,7 @@ def guest(vm, phase, directory):
     vm.send("/bin/sh -c 'mkdir -p /tmp/gslab && "
             "mount -t cd9660 -o ro /dev/cd0 /tmp/gslab && "
             f"/bin/sh /tmp/gslab/guest.sh {phase} {ACCEL} || {{ echo; echo GS-ERROR; }}'\r")
-    until = time.monotonic() + (420 if KVM else 1500)
+    until = time.monotonic() + (680 if KVM else 1750)
     while True:
         result = vm.expect([r"\nGS-STEP ([a-zA-Z0-9._ /-]{1,120})\r*\n",
                             rf"\nGS-DONE {phase}\r*\n", r"\nGS-ERROR\r*\n"],
@@ -62,7 +62,7 @@ def guest(vm, phase, directory):
         if result == 0:
             label = vm.match.group(1)
             print("   ", label, flush=True)
-            if phase == "first" and re.fullmatch("DHCP client on vtnet[01]", label):
+            if re.fullmatch("DHCP client on vtnet[01]", label):
                 verify_lease(os.path.join(directory, f"nic{label[-1]}.sock"))
                 print("    Verified DHCP reservation, router, DNS and lifetime", flush=True)
                 vm.send("GS-LEASED\r")
@@ -106,12 +106,16 @@ def main(directory):
         vm.send("/sbin/shutdown -r now\r")
         login(vm)
         guest(vm, "second", directory)
+        print("Rebooting with independent Kea enabled", flush=True)
+        vm.send("/sbin/shutdown -r now\r")
+        login(vm)
+        guest(vm, "third", directory)
         vm.send("/sbin/shutdown -p now\r")
         vm.expect(pexpect.EOF, timeout=120 if KVM else 360)
         vm.close()
         if vm.exitstatus != 0:
             raise RuntimeError("unexpected emulator exit")
-        print("Verified package lifecycle, LAN address and managed PF policy across OPNsense reboot")
+        print("Verified managed DNS, both DHCP backends, LAN and PF across three OPNsense boots")
     except (pexpect.TIMEOUT, pexpect.EOF, RuntimeError) as error:
         print("OPNsense lab stopped", type(error).__name__, file=sys.stderr)
         diagnostic(vm.before or "")

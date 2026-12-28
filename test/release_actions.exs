@@ -13,7 +13,7 @@ rows = Actions.summary(definitions)
 true = Enum.all?(rows, &ActionRegistry.valid?/1)
 
 counts = Enum.frequencies_by(rows, &ActionRegistry.support/1)
-%{native: 28, partial: 28, local: 96, catalog: 207} = counts
+%{native: 34, partial: 33, local: 105, catalog: 187} = counts
 IO.inspect(counts, label: "OPNsense 26.7 core release (359 actions)")
 
 # Missing definitions, different CLI arguments and changes to allowed_groups
@@ -21,9 +21,11 @@ IO.inspect(counts, label: "OPNsense 26.7 core release (359 actions)")
 unavailable = ~w(
   dnsmasq.stop filter.add.table filter.delete.table filter.list.automatic_destination_nat
   filter.list.automatic_source_nat filter.list.non_mvc_rules hostwatch.stop ids.stop
-  interface.list.media-opts interface.list.wlan-adapters interface.route.del
-  interface.wlan.regdomain kea.stop monit.stop netflow.collect.stop netflow.stop
-  system.diag.activity system.diag.log system.diag.log_live system.diag.log_stream unbound.stop
+  interface.capture.view interface.list.media-opts interface.list.wlan-adapters interface.route.del
+  interface.wlan.regdomain kea.stop monit.fetch monit.stop netflow.collect.stop netflow.stop
+  system.diag.activity system.diag.log system.diag.log_live system.diag.log_stream
+  unbound.qstats.clients unbound.qstats.details unbound.qstats.query unbound.qstats.rolling
+  unbound.qstats.totals unbound.stop
 )
 supported = for row <- rows, ActionRegistry.support(row) != :catalog, do: row.name
 ^unavailable = ActionRegistry.names() -- supported

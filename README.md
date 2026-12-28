@@ -55,18 +55,21 @@ All screenshots use sample data.
 
 ## OPNsense compatibility
 
-Version 0.10.0 adds Unbound A records and domain forwarding, DHCPv4
-pools, MAC reservations and live lease views. **Manage → Versions**
-compares and restores up to 16 previous [private profiles](opnsense/sysutils/gaosense#service-profiles).
-A private save leaves the running service untouched.
+Version 0.11.0 coordinates live DNS and DHCP changes on an isolated
+appliance. **Manage → Versions** compares and restores up to 16 previous
+[private profiles](opnsense/sysutils/gaosense#service-profiles).
+Saving a profile leaves the running service untouched.
 
-With separate [root opt-in](opnsense/sysutils/gaosense#live-dnsmasq-deployment),
-the watchdog can install a reviewed Dnsmasq fragment, restart Dnsmasq and
-verify the new DHCP listener. Failure triggers automatic restoration. Kea
-and Unbound profiles remain private. The watchdog retains 256 audit events
-across boots.
+With [root opt-in for each service](opnsense/sysutils/gaosense#coordinated-deployment),
+the watchdog can deploy Unbound and one DHCPv4 provider together under one
+approval. It checks DNS answers and DHCP service health, and restores the
+previous versions in reverse order on failure. Standalone Kea requires
+exclusive DHCPv4 ownership. Dnsmasq uses a managed include.
+The LiveView shows recent deployment and recovery events.
 
-![Review of a simulated Dnsmasq deployment](docs/images/service-deploy.png)
+![Simulated service activity in the Phoenix console](docs/images/service-activity.png)
+
+[Mobile review with simulated data](docs/images/service-joint-mobile.png) · [Dnsmasq review](docs/images/service-deploy.png)
 
 [Isolated DNS and DHCP packet trial](test/profiles) · [OPNsense reboot and recovery lab](docs/opnsense-lab.md)
 
@@ -89,18 +92,18 @@ Rerun the import after upgrading to classify existing definitions.
 
 | [Pinned baseline](docs/action-migration.md) | Count | Scope |
 | --- | ---: | --- |
-| Native | 31 | SSH algorithm inventory, diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
-| Partial | 28 | Socket counts, restricted arguments, single samples, catalog projection and EEx previews |
-| Local CLI | 114 | 25 service operations, 82 local reads, 2 PF table trials, 4 network actions and a managed anchor reload |
-| Catalog only | 193 | Browse definitions without execution |
+| Native | 37 | Firmware metadata, IDS rulesets, SSH algorithm inventory, diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
+| Partial | 33 | Socket counts, restricted arguments, single samples, catalog projection and EEx previews |
+| Local CLI | 130 | 25 service operations, 98 local reads, 2 PF table trials, 4 network actions and a managed anchor reload |
+| Catalog only | 166 | Browse definitions without execution |
 
-173 of 366 baseline actions have handlers (47.3%). Local CLI counts privileged
+200 of 366 baseline actions have handlers (54.6%). Local CLI counts privileged
 operations, including the subset also available through Web approvals.
 CI checks all 366 definitions and the [migration report](docs/action-migration.md).
 A [separate check](test/release_actions.exs) compares the [26.7 core tag](https://github.com/opnsense/core/tree/821598263289e177b40971600f06f5a91d9faef3/src/opnsense/service/conf/actions.d).
 Its inventory includes 352 entries in `actions.d` and seven in the parent
-`actions_service.conf`. Of those 359 definitions, 152 match handlers
-(28 native, 28 partial, 96 local).
+`actions_service.conf`. Of those 359 definitions, 172 match handlers
+(34 native, 33 partial, 105 local).
 Installed plugins and updates can change the on-device totals. The boot lab
 prints aggregate counts from the installed files.
 The [local operator tools](opnsense/sysutils/gaosense#local-operator-commands)

@@ -1,6 +1,6 @@
 defmodule GaoSenseWeb.ServicePanelTest do
   use ExUnit.Case, async: false
-  alias GaoSenseWeb.{EditClient, ServicePanel, ServicePlan, Source}
+  alias GaoSenseWeb.{EditClient, ServiceActivity, ServicePanel, ServicePlan, Source}
 
   @secret String.duplicate("s", 32)
   @login String.duplicate("p", 32)
@@ -444,7 +444,7 @@ defmodule GaoSenseWeb.ServicePanelTest do
     data = %{"service" => "dnsmasq", "previous" => "", "content" => @current, "sha256" => @digest}
     decode = &ServicePlan.decode(["profile_preview", "dnsmasq"], &1)
     preview = reply(reading, decode.(data))
-    assert render(preview) =~ "Deploy and restart"
+    assert render(preview) =~ "Deploy profile"
 
     refute approve(preview, "profile_deploy", %{"nonce" => pending.assigns.gate.nonce}).assigns.working
 
@@ -534,8 +534,220 @@ defmodule GaoSenseWeb.ServicePanelTest do
         "params" => %{"hosts" => [@host], "forwards" => [@forward]}
     }
 
-    assert {:ok, %{deployable: false, fields: %{"hosts" => [@host]}}} =
+    assert {:ok, %{deployable: true, fields: %{"hosts" => [@host]}}} =
              ServicePlan.decode(["profile_history", "unbound"], current)
+  end
+
+  @unbound %{
+    "service" => "unbound",
+    "current" => @preview.content,
+    "params" => @host,
+    "deployable" => true,
+    "revisions" => []
+  }
+
+  defp from_versions(panel, data) do
+    name = data["service"]
+
+    panel
+    |> section("versions")
+    |> event("profile", %{"profile" => name})
+    |> approve("profile_history")
+    |> reply(ServicePlan.decode(["profile_history", name], data))
+  end
+
+  defp joint(name) do
+    %{
+      "sha256" => @digest,
+      "profiles" => [
+        %{"service" => "unbound", "previous" => "", "content" => @preview.content},
+        %{"service" => name, "previous" => @older, "content" => @current}
+      ]
+    }
+  end
+
+  test "the selected private profile determines the approved service", %{panel: p} do
+    for data <- [@unbound, %{@saved | "service" => "kea"}] do
+      name = data["service"]
+      pending = p |> from_versions(data) |> event("deploy", %{})
+
+      assert render(pending) =~
+               if(name == "kea", do: "exclusive lab mode", else: "local DNS answers")
+
+      reading = approve(pending, "profile_preview")
+
+      preview = %{
+        "service" => name,
+        "previous" => "",
+        "content" => data["current"],
+        "sha256" => @digest
+      }
+
+      review = reply(reading, ServicePlan.decode(["profile_preview", name], preview))
+      assert render(review) =~ "Deploy profile"
+      refute approve(review, "batch_deploy").assigns.working
+
+      response =
+        ServicePlan.decode(
+          ["profile_deploy", name, @digest],
+          %{"service" => name, "sha256" => @digest, "status" => "running"}
+        )
+
+      assert render(review |> approve("profile_deploy") |> reply(response)) =~
+               "verified the service"
+
+      refute event(from_versions(p, %{data | "deployable" => false}), "deploy", %{}).assigns.review
+    end
+  end
+
+  test "one approval covers exactly the two changes shown in the joint review", %{panel: p} do
+    for name <- ~w(dnsmasq kea), data <- [@unbound, %{@saved | "service" => name}] do
+      start = p |> from_versions(data) |> event("batch", %{"dhcp" => name})
+      assert render(start) =~ "Compare both profiles"
+      refute approve(start, "batch_deploy").assigns.working
+      refute approve(start, "profile_preview").assigns.working
+      reading = approve(start, "batch_preview")
+      decode = &ServicePlan.decode(["batch_preview", "unbound", name], &1)
+      checked = reply(reading, decode.(joint(name)))
+      assert render(checked) =~ "profile-diff-unbound"
+      assert render(checked) =~ "profile-diff-#{name}"
+      assert render(checked) =~ "Deploy both services"
+      refute approve(checked, "profile_deploy").assigns.working
+
+      refute approve(checked, "batch_deploy", %{"nonce" => start.assigns.gate.nonce}).assigns.working
+
+      deploying = approve(checked, "batch_deploy", %{"dhcp" => "ignored", "sha" => @hash})
+      assert deploying.assigns.review == {:batch, name}
+      assert render(reply(deploying, :ok)) =~ "Both health checks passed"
+      assert render(reply(deploying, {:error, :rolled_back})) =~ "restored the previous"
+      assert render(reply(deploying, {:error, :unknown})) =~ "Outcome unknown"
+
+      refute checked
+             |> section("leases")
+             |> approve("batch_deploy")
+             |> Map.fetch!(:assigns)
+             |> Map.fetch!(:working)
+
+      unchanged =
+        update_in(joint(name), ["profiles", Access.at(1)], &Map.put(&1, "previous", @current))
+
+      read_only = reply(reading, decode.(unchanged))
+      assert render(read_only) =~ "Both profiles must change"
+      refute approve(read_only, "batch_deploy").assigns.working
+      index = if data["service"] == "unbound", do: 0, else: 1
+      stale = put_in(joint(name), ["profiles", Access.at(index), "content"], "changed")
+      refute reply(reading, decode.(stale)).assigns.history
+    end
+  end
+
+  test "unknown pairs and unauthorized profiles cannot enter a joint review", %{panel: p} do
+    for {data, target} <- [
+          {@saved, "kea"},
+          {@unbound, "unbound"},
+          {@unbound, "custom"},
+          {%{@unbound | "deployable" => false}, "kea"}
+        ] do
+      rejected = p |> from_versions(data) |> event("batch", %{"dhcp" => target})
+      refute rejected.assigns.review
+      refute approve(rejected, "batch_preview").assigns.working
+    end
+
+    input = joint("kea")
+
+    for bad <- [
+          joint("dnsmasq"),
+          Map.delete(input, "profiles"),
+          put_in(input, ["profiles", Access.at(0), "content"], "\0"),
+          put_in(input, ["profiles", Access.at(1), "previous"], String.duplicate("x", 16_385)),
+          update_in(input, ["profiles"], &Enum.reverse/1),
+          Map.put(input, "sha256", "bad")
+        ] do
+      assert {:error, :unknown} = ServicePlan.decode(~w(batch_preview unbound kea), bad)
+    end
+  end
+
+  test "activity updates preserve drafts, approvals and independent outage states", %{
+    panel: p,
+    state: state
+  } do
+    checked = p |> review() |> approve("profile_plan") |> reply({:ok, @preview})
+
+    event = %{
+      "action" => "profile.batch",
+      "target" => "unbound.kea",
+      "seq" => 15,
+      "time" => 1_700_000_000,
+      "outcome" => "ok",
+      "private" => @secret
+    }
+
+    {:ok, events} = ServiceActivity.events([event])
+    refute inspect(events) =~ @secret
+
+    next =
+      state
+      |> Map.put(:events, events)
+      |> put_in([:snapshot, :services], [%{name: "kea-dhcp4", status: :running}])
+
+    assert {:ok, updated} = ServicePanel.update(next, checked)
+    assert updated.assigns.gate == checked.assigns.gate
+    assert updated.assigns.checked == checked.assigns.checked
+    assert render(updated) =~ "Unbound + Kea · Joint deployment · Succeeded"
+    board = section(updated, "activity")
+    html = render(board)
+    assert html =~ "2023-11-14 22:13:20 UTC"
+    assert html =~ "Kea DHCPv4"
+    assert html =~ "Running"
+    assert html =~ "Unknown"
+    refute html =~ @secret
+    refute html =~ "Change password"
+    refute approve(board, "audit").assigns.working
+    {:ok, outage} = ServicePanel.update(%{next | error: :timeout}, board)
+    assert render(outage) =~ "Stale"
+    assert render(outage) =~ "Joint deployment"
+    {:ok, down} = ServicePanel.update(%{next | events: :unavailable}, board)
+    assert render(down) =~ "Event feed unavailable"
+    assert render(down) =~ "Running"
+    {:ok, demo} = ServicePanel.update(%{next | mode: :demo}, board)
+    refute render(demo) =~ "Joint deployment"
+
+    for rows <- [
+          [event, event],
+          List.duplicate(event, 17),
+          [%{event | "time" => -1}],
+          [%{event | "target" => "untrusted"}],
+          [%{event | "action" => "service.restart"}],
+          [%{event | "outcome" => "other"}],
+          [%{event | "seq" => 1}, event]
+        ] do
+      assert {:error, :unavailable} = ServiceActivity.events(rows)
+    end
+  end
+
+  test "the event frame excludes login and change credentials" do
+    opts = [:binary, active: false, packet: 4, ip: {127, 0, 0, 1}]
+    {:ok, listener} = :gen_tcp.listen(0, opts)
+    {:ok, port} = :inet.port(listener)
+
+    server =
+      Task.async(fn ->
+        {:ok, peer} = :gen_tcp.accept(listener, 2_000)
+        {:ok, packet} = :gen_tcp.recv(peer, 0, 2_000)
+        assert [1, "events"] = JSON.decode!(packet)
+        row = %{@entry | "action" => "profile.restore"}
+        :ok = :gen_tcp.send(peer, JSON.encode!([1, "ok", [row]]))
+        :gen_tcp.close(peer)
+      end)
+
+    {:ok, client} = :gen_tcp.connect({127, 0, 0, 1}, port, opts, 2_000)
+
+    assert {:ok, [%{action: "Version restore", target: "Kea"} = row]} =
+             EditClient.read_events(client)
+
+    refute Map.has_key?(row, :origin)
+    :gen_tcp.close(client)
+    Task.await(server)
+    :gen_tcp.close(listener)
   end
 
   test "the framed edit client rejects invalid profile and mismatched service replies" do
@@ -575,6 +787,15 @@ defmodule GaoSenseWeb.ServicePanelTest do
            %{service: "dnsmasq", sha256: @digest, status: "stopped"}, {:error, :unknown}},
           {["profile_deploy", "dnsmasq", @digest],
            %{service: "dnsmasq", sha256: @hash, status: "running"}, {:error, :unknown}},
+          {~w(batch_preview unbound kea), joint("kea"),
+           ServicePlan.decode(~w(batch_preview unbound kea), joint("kea"))},
+          {["batch_deploy", "unbound", "kea", @digest],
+           %{sha256: @digest, services: ["unbound", "kea"], status: "running"}, :ok},
+          {["batch_deploy", "unbound", "kea", @digest],
+           %{sha256: @digest, services: ["unbound", "dnsmasq"], status: "running"},
+           {:error, :unknown}},
+          {["batch_deploy", "unbound", "kea", @digest],
+           %{sha256: @hash, services: ["unbound", "kea"], status: "running"}, {:error, :unknown}},
           {["audit"], [], {:ok, []}}
         ] do
       server =
