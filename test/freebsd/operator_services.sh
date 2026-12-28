@@ -49,6 +49,13 @@ set -eu
 case "$*" in
     '-c -C /var/etc/radvd.conf') grep -qx fixture /var/etc/radvd.conf ;;
     '-d1 -p /var/run/radvd.pid -C /var/etc/radvd.conf -m syslog')
+        # daemon(8) may need another tick to reap the previous child.
+        n=0
+        while [ -e /var/run/radvd.pid ]; do
+            n=$((n + 1))
+            [ "$n" -lt 15 ] || exit 1
+            sleep 0.1
+        done
         /usr/sbin/daemon -f -p /var/run/radvd.pid /usr/local/libexec/gaosense-test/radvd 240 ;;
     *) exit 1 ;;
 esac

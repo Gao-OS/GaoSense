@@ -30,7 +30,11 @@ defmodule GaoSense.Configd.BundleJournal do
     op = Map.put(trial, "publishing", false)
 
     case read(store) do
-      {:ok, %{"op" => ^op, "count" => count, "pf" => pf}} ->
+      {:ok, %{"op" => ^op, "phase" => "trial", "count" => count, "pf" => pf}} ->
+        # Undo must not need another allocation when a progress write failed.
+        {:ok, count, pf}
+
+      {:ok, %{"op" => ^op, "phase" => "publishing", "count" => count, "pf" => pf}} ->
         # Mark the decision to abort before undo. A concurrent external
         # writer could subsequently produce identical XML.
         with :ok <- save(store, op, count, pf, "trial", nil), do: {:ok, count, pf}

@@ -242,7 +242,8 @@ defmodule GaoSense.Configd.Services do
 
   # The portal script does not provide an rc.d status command. Inspect the
   # actual dispatcher instead. OPNsense's stop verb is explicitly onestop.
-  defp run(@portal, "stop"), do: invoke(@portal, ["onestop"], "18", false)
+  defp run(@portal, verb) when verb in ~w(stop restart),
+    do: portal_change(verb, &invoke/4, &Inspection.read/1)
 
   defp run(@portal, "status"), do: portal_status(&invoke/4, &Inspection.read/1)
 
@@ -283,6 +284,29 @@ defmodule GaoSense.Configd.Services do
     end
   catch
     _, _ -> :error
+  end
+
+  # The stock script removes the pidfile even when the signal failed.
+  # Check the original process independently before accepting a stop or restart.
+  @doc false
+  def portal_change(verb, call, read) when verb in ~w(stop restart) do
+    action = if verb == "stop", do: "onestop", else: "restart"
+
+    with {:ok, 0, pid} <- portal_status(call, read),
+         {:ok, 0, _} = result <- call.(@portal, [action], "18", false),
+         :ok <-
+           GaoSense.Configd.LiveCommand.wait(
+             fn ->
+               case call.("/bin/pgrep", ["-x", "lighttpd"], "2", true) do
+                 {:ok, 1, ""} -> :ok
+                 {:ok, 0, pids} -> if pid in String.split(pids), do: :error, else: :ok
+                 _ -> :error
+               end
+             end,
+             3_000
+           ),
+         do: result,
+         else: (_ -> :error)
   end
 
   @doc false

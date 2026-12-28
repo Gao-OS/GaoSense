@@ -433,7 +433,7 @@ defmodule GaoSense.Configd.Gateway do
     with :ok <- adapter.apply(op), :after <- adapter.state(op), do: :ok
   end
 
-  defp activate(s, plans), do: GatewayBundle.stage(s, plans)
+  defp activate(s, plans), do: GatewayBundle.stage(s, plans, fn -> not expired?(s) end)
 
   defp stage(s, plans) do
     deadline = now() + s.timeout
@@ -579,7 +579,7 @@ defmodule GaoSense.Configd.Gateway do
   defp resolve_pending(s, reason) do
     case s.record.pending do
       %{"publishing" => true, "action" => "bundle"} = intent ->
-        case NetworkConfig.outcome(s.source, intent) do
+        case GatewayBundle.outcome(s, intent) do
           :published -> finish_bundle(s)
           :unpublished -> rollback(s, reason)
           _ -> retry(s, reason)
@@ -610,11 +610,7 @@ defmodule GaoSense.Configd.Gateway do
     if GatewayBundle.finalize(s, s.record.pending) == :ok do
       next = finish(s)
 
-      if is_nil(next.record.pending) and BundleJournal.clear(s.profiles) != :ok do
-        # The published state is recoverable from the durable intent.
-        # Keep mutations blocked until startup can complete cleanup.
-        Logger.error("Published gateway bundle needs journal cleanup")
-      end
+      if is_nil(next.record.pending), do: clear_bundle(s)
 
       next
     else
@@ -643,11 +639,21 @@ defmodule GaoSense.Configd.Gateway do
     restore_device(s, adapter, op)
   end
 
+  # Remove durable progress only once the boot-local record no longer
+  # points at it. A crash before cleanup is handled by GatewayBundle.boot/1.
+  defp clear_bundle(%{record: %{pending: %{"action" => "bundle"}}} = s) do
+    if BundleJournal.clear(s.profiles) != :ok,
+      do: Logger.error("Gateway bundle needs journal cleanup")
+  end
+
+  defp clear_bundle(_), do: :ok
+
   defp rollback(s, reason) do
     record = %{s.record | pending: nil}
 
     with :ok <- restore_trial(s),
          :ok <- GatewayJournal.write(s.path, s.record, record) do
+      clear_bundle(s)
       origin = if reason == :cancelled, do: s.origin, else: :system
       note(%{s | origin: origin}, "rollback." <> Atom.to_string(reason), :ok)
       Logger.info("Gateway trial reverted (#{reason})")

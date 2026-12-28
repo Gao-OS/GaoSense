@@ -322,6 +322,53 @@ defmodule GaoSense.Configd.GatewayBundleTest do
     assert Host.get("firewall") == :before
   end
 
+  test "an expired trial starts no further network, firewall or service changes", ctx do
+    pid = start(ctx)
+    s = :sys.get_state(pid)
+    {:ok, op, plans, _} = GatewayBundle.prepare(s, input())
+    s = put_in(s.record.pending, op)
+    valid = fn -> Host.get("vlan-add") != :after end
+    assert {:error, :unconfirmed} = GatewayBundle.stage(s, plans, valid)
+    assert_received {:apply, "vlan-add"}
+    refute_received {:apply, _}
+    assert {:ok, 1, false} = BundleJournal.progress(s.profiles, op)
+    assert :ok = GatewayBundle.rollback(s, &Host.rollback/1)
+    assert :before = Host.get("vlan-add")
+    assert BundleJournal.pending?(ctx.profiles)
+  end
+
+  test "rollback does not rewrite an unchanged progress file", ctx do
+    pid = start(ctx)
+    trial(pid)
+    op = :sys.get_state(pid).record.pending
+    path = Path.join(ctx.profiles.dir, "bundle.json")
+    inode = File.stat!(path).inode
+    assert {:ok, 3, true} = BundleJournal.progress(ctx.profiles, op)
+    assert File.stat!(path).inode == inode
+  end
+
+  test "an interrupted abort retains progress and ignores a later external XML write", ctx do
+    pid = start(ctx)
+    trial(pid)
+    s = :sys.get_state(pid)
+    stop_supervised!(Gateway)
+    intent = put_in(s.record.pending["publishing"], true)
+    assert :ok = BundleJournal.intent(s.profiles, s.record.pending, [nil, "eA==", "eQ=="])
+    assert :ok = GatewayJournal.write(ctx.path, s.record, intent.record)
+    assert :ok = GatewayBundle.rollback(intent, &Host.rollback/1)
+    assert BundleJournal.pending?(ctx.profiles)
+    File.write!(ctx.xml, @xml <> "\n")
+    fresh = start(ctx)
+
+    assert {:ok, %{revision: 0, pending: nil, recovery_required: false}} =
+             Gateway.request(fresh, ["status"])
+
+    assert File.read!(ctx.xml) == @xml <> "\n"
+    refute BundleJournal.pending?(ctx.profiles)
+    assert Host.live(ctx.sub) == ""
+    assert {:ok, nil} = PFCheckpoint.load(ctx.cp)
+  end
+
   for boot <- [:warm, :cold] do
     test "#{boot} restart after XML rename finishes the checkpoint without undo", ctx do
       pid = start(ctx)

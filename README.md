@@ -12,7 +12,7 @@ and recovery. A separate local watchdog supports timed network changes.
 | --- | --- | --- |
 | [Native plugin](opnsense/sysutils/gaosense) | On the gateway, as a dedicated user | Reads firmware version, interfaces, addresses and observable daemon processes without PHP, stock configd or API keys |
 | [Native plugin with Configd](opnsense/sysutils/gaosense#separate-daemon) | Two separate service accounts on the gateway | Adds system and network diagnostics, service discovery, action execution and reversible monitor settings |
-| [Gateway watchdog](opnsense/sysutils/gaosense#gateway-trials) | Separate optional root process on the lab gateway | Trials and confirms a single network change, with explicit XML persistence for selected operations |
+| [Gateway watchdog](opnsense/sysutils/gaosense#gateway-trials) | Separate optional root process on the lab gateway | Trials and confirms network changes, managed PF policy and service profiles together |
 | [Remote console](docs/console.md) | On a management host | Uses the HTTPS API for firmware and service status, with optional NTP restart |
 | Demo | On a development machine | Exercises the UI using sample data only |
 

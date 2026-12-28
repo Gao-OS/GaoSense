@@ -146,6 +146,24 @@ defmodule GaoSense.Configd.ReconcileActionsTest do
              end)
   end
 
+  test "portal stop waits for the original dispatcher to exit despite pidfile removal" do
+    call = fn
+      "/bin/pgrep", ["-x", "lighttpd"], _, true ->
+        n = Process.get(:probes, 0)
+        Process.put(:probes, n + 1)
+        {:ok, 0, if(n < 2, do: "31\n45\n", else: "31\n")}
+
+      "/usr/local/etc/rc.d/captiveportal", ["onestop"], _, false ->
+        refute Process.put(:stopped, true)
+        {:ok, 0, ""}
+    end
+
+    read = fn :portal_pid -> unless Process.get(:stopped), do: "45" end
+    assert {:ok, 0, _} = Services.portal_change("stop", call, read)
+    assert Process.get(:probes) == 3
+    assert :error = Services.portal_change("stop", call, read)
+  end
+
   test "radvd checks the generated config and refuses a mismatched process or concurrent edit" do
     Process.put(:active, true)
     config = "/var/etc/radvd.conf"

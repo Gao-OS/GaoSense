@@ -344,6 +344,8 @@ service behavior. Within 60 seconds use `gaosense-gateway confirm "$ticket"`
 or `gaosense-gateway cancel "$ticket"` with the returned ID. Never retry a
 lost submission automatically. Check status, history, audit, the XML and
 the actual services. The trial can expose intermediate changes to clients.
+The 60-second window includes activation time. At expiry, the watchdog
+starts no further operations and rolls back after the in-flight command returns.
 
 - Add a `GS_` gateway before routes using it. Use uppercase letters, digits
   and underscores with at most 29 characters after the prefix. An unambiguous

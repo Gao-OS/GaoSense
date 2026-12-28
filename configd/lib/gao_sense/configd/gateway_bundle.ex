@@ -141,15 +141,24 @@ defmodule GaoSense.Configd.GatewayBundle do
          do: {:ok, op}
   end
 
-  def stage(s, plans) do
+  def stage(s, plans, valid) do
     op = s.record.pending
-    before_each = fn i -> BundleJournal.progress(s.profiles, op, i, false) end
+
+    before_each = fn i ->
+      with true <- valid.(),
+           :ok <- BundleJournal.progress(s.profiles, op, i, false),
+           true <- valid.(),
+           do: :ok
+    end
 
     with :ok <- BundleJournal.start(s.profiles, op),
          true <- unchanged?(s, op),
          :ok <- NetworkBatch.apply(s.network, op["network"], before_each),
-         :ok <- stage_policy(s, op, op["policy"]),
-         :ok <- ProfileDeploy.bundle_stage(s.profiles, plans),
+         true <- valid.(),
+         :ok <- stage_policy(s, op, op["policy"], valid),
+         true <- valid.(),
+         :ok <- ProfileDeploy.bundle_stage(s.profiles, plans, valid),
+         true <- valid.(),
          true <- unchanged?(s, op) and ready?(s, op) do
       :ok
     else
@@ -159,10 +168,11 @@ defmodule GaoSense.Configd.GatewayBundle do
     _, _ -> {:error, :unconfirmed}
   end
 
-  defp stage_policy(_, _, nil), do: :ok
+  defp stage_policy(_, _, nil, _), do: :ok
 
-  defp stage_policy(s, op, policy) do
+  defp stage_policy(s, op, policy, valid) do
     with :ok <- BundleJournal.progress(s.profiles, op, length(op["network"]), true),
+         true <- valid.(),
          do: s.firewall.apply(policy)
   end
 
@@ -217,6 +227,18 @@ defmodule GaoSense.Configd.GatewayBundle do
     end
   end
 
+  # A prior recovery may already have durably chosen to abort. A later
+  # external XML write cannot turn that decision into a commit.
+  def outcome(s, trial) do
+    op = Map.put(trial, "publishing", false)
+
+    case BundleJournal.read(s.profiles) do
+      {:ok, %{"op" => ^op, "phase" => "trial"}} -> :unpublished
+      {:ok, %{"op" => ^op, "phase" => "publishing"}} -> NetworkConfig.outcome(s.source, op)
+      _ -> :uncertain
+    end
+  end
+
   def rollback(s, rollback_pf) do
     op = s.record.pending
 
@@ -227,7 +249,7 @@ defmodule GaoSense.Configd.GatewayBundle do
       network = safe(fn -> NetworkBatch.rollback(s.network, op["network"], count) end)
 
       if [services, pf, network] == [:ok, :ok, :ok],
-        do: BundleJournal.clear(s.profiles),
+        do: :ok,
         else: {:error, :unconfirmed}
     end
   end

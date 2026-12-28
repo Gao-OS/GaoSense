@@ -141,11 +141,11 @@ defmodule GaoSense.Configd.ProfileDeploy do
   end
 
   @doc false
-  def bundle_stage(_, []), do: :ok
+  def bundle_stage(_, [], _), do: :ok
 
-  def bundle_stage(store, plans) do
+  def bundle_stage(store, plans, valid) do
     with false <- pending?(store),
-         :ok <- activate_all(store, plans),
+         :ok <- activate_all(store, plans, valid),
          true <- still_healthy?(plans) and fresh?(store, plans) do
       :ok
     else
@@ -242,13 +242,14 @@ defmodule GaoSense.Configd.ProfileDeploy do
     _, _ -> undo_failed(store, audit)
   end
 
-  defp activate_all(store, plans) do
+  defp activate_all(store, plans, valid \\ fn -> true end) do
     Enum.reduce_while(plans, [], fn plan, stack ->
       entry = %{name: plan.sub.name, old: plan.old, new: plan.new}
       undo = [entry | stack]
 
-      with true <- fresh?(store, plans),
+      with true <- valid.() and fresh?(store, plans),
            :ok <- PrivateFiles.replace(Path.join(store.dir, @undo), JSON.encode!(undo)),
+           true <- valid.(),
            :ok <- plan.adapter.activate(plan.sub, plan.old, plan.new, plan.context) do
         {:cont, undo}
       else
