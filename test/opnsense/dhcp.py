@@ -39,7 +39,7 @@ def read(stream, size, deadline):
     return bytes(data)
 
 
-def response(stream, xid, kind, deadline):
+def response(stream, xid, kind, deadline, remaining):
     while time.monotonic() < deadline:
         size, = struct.unpack("!I", read(stream, 4, deadline))
         if not 0 < size <= 65536:
@@ -64,14 +64,21 @@ def response(stream, xid, kind, deadline):
         if opts.get(53) == bytes([kind]):
             if reply[16:20] != RESERVED or opts.get(54) != SERVER:
                 raise RuntimeError("reservation or server mismatch")
-            if kind == 5 and (opts.get(51) != struct.pack("!I", 3600)
-                              or opts.get(3) != SERVER or opts.get(6) != SERVER):
-                raise RuntimeError("wrong router, DNS or rollback lifetime")
+            if kind == 5:
+                lifetime, = struct.unpack("!I", opts.get(51, b""))
+                # A rebooted Kea can reuse the client's unexpired lease.
+                # The first ACK after rollback must always grant 3600.
+                cached = (remaining is not None and 0 < lifetime <= 3600
+                          and remaining - 15 <= lifetime <= remaining + 1)
+                if lifetime != 3600 and not cached:
+                    raise RuntimeError("wrong rollback lifetime")
+                if opts.get(3) != SERVER or opts.get(6) != SERVER:
+                    raise RuntimeError("wrong router or DNS")
             return
     raise TimeoutError()
 
 
-def verify_lease(path):
+def verify_lease(path, remaining=None):
     xid = os.urandom(4)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
         stream.settimeout(5)
@@ -80,7 +87,7 @@ def verify_lease(path):
             for _ in range(3):
                 stream.sendall(frame(xid, kind))
                 try:
-                    response(stream, xid, 2 if kind == 1 else 5, time.monotonic() + 10)
+                    response(stream, xid, 2 if kind == 1 else 5, time.monotonic() + 10, remaining)
                     break
                 except TimeoutError:
                     continue

@@ -43,7 +43,7 @@ defmodule GaoSense.Configd.LiveCommand do
     # Unbound owns everything in /var/unbound. Drop privileges before
     # inspecting even the running configuration or its control credentials.
     with :ok <- trusted(@helper) do
-      execute("/usr/sbin/chroot", ~w(-u unbound -g unbound /) ++ [@helper | args], "6")
+      execute("/usr/sbin/chroot", ~w(-u unbound -g unbound -G unbound /) ++ [@helper | args], "6")
     end
   end
 

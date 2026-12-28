@@ -81,6 +81,21 @@ defmodule GaoSense.Configd.SocketTest do
     request(path, "again", "again")
   end
 
+  test "a listener that closes during the first probe can be replaced", %{path: path} do
+    {:ok, old} = :gen_tcp.listen(0, ifaddr: {:local, path}, active: false)
+
+    closing =
+      Task.async(fn ->
+        {:ok, probe} = :gen_tcp.accept(old, 1_000)
+        :ok = :gen_tcp.close(old)
+        :ok = :gen_tcp.close(probe)
+      end)
+
+    listen(path)
+    assert :ok = Task.await(closing)
+    request(path, "ready", "ready")
+  end
+
   test "malformed frames never reach the handler and a partial frame times out", %{path: path} do
     test_pid = self()
 

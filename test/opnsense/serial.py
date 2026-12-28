@@ -62,8 +62,12 @@ def guest(vm, phase, directory):
         if result == 0:
             label = vm.match.group(1)
             print("   ", label, flush=True)
-            if re.fullmatch("DHCP client on vtnet[01]", label):
-                verify_lease(os.path.join(directory, f"nic{label[-1]}.sock"))
+            client = re.fullmatch(r"DHCP client on vtnet([01])(?: remaining ([0-9]+))?", label)
+            if client:
+                remaining = int(client[2] or 0)
+                if remaining and (phase != "third" or remaining > 3600):
+                    raise RuntimeError("unexpected persisted Kea lease lifetime")
+                verify_lease(os.path.join(directory, f"nic{client[1]}.sock"), remaining or None)
                 print("    Verified DHCP reservation, router, DNS and lifetime", flush=True)
                 vm.send("GS-LEASED\r")
         elif result == 1:

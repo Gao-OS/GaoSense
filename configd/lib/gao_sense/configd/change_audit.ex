@@ -5,6 +5,7 @@ defmodule GaoSense.Configd.ChangeAudit do
   An interrupted operation leaves its started record without a success claim.
   """
   alias GaoSense.Configd.PrivateFiles
+  import Bitwise, only: [band: 2]
   require Logger
 
   @keep 256
@@ -14,12 +15,14 @@ defmodule GaoSense.Configd.ChangeAudit do
   def list(store, limit \\ 50)
   def list(nil, _), do: {:ok, []}
 
-  def list(store, limit) when limit in 1..@keep do
-    with {:ok, seqs} <- inventory(store) do
+  def list(store, limit) when limit in 1..@keep, do: recent(store, limit, :recover)
+
+  defp recent(store, limit, mode) do
+    with {:ok, seqs} <- inventory(store, mode) do
       seqs
       |> Enum.take(limit)
       |> Enum.reduce_while({:ok, []}, fn seq, {:ok, rows} ->
-        case read(store, seq) do
+        case read(store, seq, mode) do
           {:ok, row} -> {:cont, {:ok, [row | rows]}}
           _ -> {:halt, {:error, :storage}}
         end
@@ -33,8 +36,10 @@ defmodule GaoSense.Configd.ChangeAudit do
 
   # This view is deliberately independent of the serialized writer. Never
   # expose the full audit, caller, addresses or a caller-supplied target.
+  def activity(nil), do: {:ok, []}
+
   def activity(store) do
-    with {:ok, rows} <- list(store, 50) do
+    with {:ok, rows} <- recent(store, 50, :observe) do
       events =
         for %{"action" => action, "target" => target} = row <- rows,
             action in ~w(profile.publish profile.restore profile.deploy profile.rollback profile.batch),
@@ -45,8 +50,27 @@ defmodule GaoSense.Configd.ChangeAudit do
     end
   end
 
-  defp inventory(store) do
-    with :ok <- PrivateFiles.directory(store), {:ok, files} <- File.ls(store.dir) do
+  # A passive poll must never create the audit directory or repair a
+  # writer's temporary hard link. A concurrent write can defer one refresh.
+  defp inventory(%{dir: dir, uid: uid} = store, :observe) do
+    case File.lstat(dir) do
+      {:error, :enoent} ->
+        {:ok, []}
+
+      {:ok, %{type: :directory, uid: ^uid, mode: m}} when band(m, 0o7777) == 0o700 ->
+        sequences(store)
+
+      _ ->
+        {:error, :storage}
+    end
+  end
+
+  defp inventory(store, :recover) do
+    with :ok <- PrivateFiles.directory(store), do: sequences(store)
+  end
+
+  defp sequences(store) do
+    with {:ok, files} <- File.ls(store.dir) do
       seqs =
         for "event-" <> digits <- files,
             Regex.match?(~r/\A[1-9][0-9]{0,17}\z/, digits),
@@ -60,11 +84,12 @@ defmodule GaoSense.Configd.ChangeAudit do
 
   defp path(store, seq), do: Path.join(store.dir, "event-#{seq}")
 
-  defp read(store, seq) do
+  defp read(store, seq, mode) do
     file = path(store, seq)
 
-    with :ok <- finish_link(store, file),
-         {:ok, bytes} <- PrivateFiles.read(file, store.uid, 512),
+    if mode == :recover, do: finish_link(store, file)
+
+    with {:ok, bytes} <- PrivateFiles.read(file, store.uid, 512),
          %{"seq" => ^seq, "time" => t} = row when map_size(row) == 6 and is_integer(t) and t > 0 <-
            JSON.decode!(bytes),
          true <- valid?(row) do
@@ -124,7 +149,7 @@ defmodule GaoSense.Configd.ChangeAudit do
   defp insert(_, _, 0), do: :error
 
   defp insert(store, row, attempts) do
-    with {:ok, seqs} <- inventory(store),
+    with {:ok, seqs} <- inventory(store, :recover),
          seq when seq < 1_000_000_000_000_000_000 <- List.first(seqs, 0) + 1 do
       body = JSON.encode!(Map.put(row, "seq", seq))
 

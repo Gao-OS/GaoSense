@@ -71,6 +71,18 @@ defmodule GaoSense.Configd.ChangeAuditTest do
              ChangeAudit.record(ctx.audit, :system, "unknown\n", "target", :failed)
   end
 
+  test "activity polling leaves the audit directory and incomplete events untouched", ctx do
+    assert {:ok, []} = ChangeAudit.activity(ctx.audit)
+    refute File.exists?(ctx.audit.dir)
+    assert :ok = ChangeAudit.record(ctx.audit, :system, "profile.rollback", "kea", :ok)
+    stage = Path.join(ctx.audit.dir, ".stage-example")
+    File.ln!(Path.join(ctx.audit.dir, "event-1"), stage)
+    assert {:error, :storage} = ChangeAudit.activity(ctx.audit)
+    assert File.exists?(stage)
+    File.rm!(stage)
+    assert {:ok, [%{"target" => "kea"}]} = ChangeAudit.activity(ctx.audit)
+  end
+
   test "only the interrupted writer's own staging link can be removed", ctx do
     assert :ok = ChangeAudit.record(ctx.audit, :local, "service.stop", "kea", :started)
     file = Path.join(ctx.audit.dir, "event-1")

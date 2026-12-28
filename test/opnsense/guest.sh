@@ -149,10 +149,20 @@ check_dns() {
         awk -v want="$1" '$1=="edge.example.test." && $4=="A" && $5==want {ok=1} END {exit !ok}'
 }
 unbound_helper() {
-    /usr/sbin/chroot -u unbound -g unbound / /usr/local/libexec/gaosense-unbound "$1" >/dev/null
+    /usr/sbin/chroot -u unbound -g unbound -G unbound / /usr/local/libexec/gaosense-unbound "$1" >/dev/null
 }
 dhcp_client() {
-    step "DHCP client on $nic"
+    if [ "${2:-}" = reboot ]; then
+        # Read the original expiry before generating any client traffic.
+        remaining=$(gaosense-gateway leases kea | /usr/local/bin/python3 -I -B -c '
+import json, sys, time
+rows = json.load(sys.stdin)["leases"]
+print(next((row["expires"] - int(time.time()) for row in rows
+            if row["address"] == "192.168.1.42"), 0))')
+        step "DHCP client on $nic remaining $remaining"
+    else
+        step "DHCP client on $nic"
+    fi
     read -r result
     test "$result" = GS-LEASED
     gaosense-gateway leases "$1" | grep -qF '192.168.1.42'
@@ -453,7 +463,7 @@ third)
     "$watchdog" onestatus
     /usr/local/etc/rc.d/gaosense_kea status
     check_dns 192.168.1.12
-    dhcp_client kea
+    dhcp_client kea reboot
     step "Stopping independent DHCP before restoring factory service settings"
     /usr/local/etc/rc.d/gaosense_kea stop
     rm /etc/rc.conf.d/gaosense_kea

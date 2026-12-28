@@ -69,7 +69,7 @@ defmodule GaoSense.Configd.Socket do
     case bind(path, limit) do
       {:error, :eaddrinuse} ->
         with {:ok, identity} <- socket_identity(path),
-             :ok <- stale?(path),
+             :ok <- stale?(path, [20, 80]),
              {:ok, ^identity} <- socket_identity(path),
              :ok <- File.rm(path) do
           bind(path, limit)
@@ -107,18 +107,31 @@ defmodule GaoSense.Configd.Socket do
     end
   end
 
-  defp stale?(path) do
+  # On FreeBSD a stopped owner can exit just before its inet driver
+  # releases the listener. A successful probe or a reset is never proof
+  # of a stale socket. Bound retries and keep the original inode check.
+  defp stale?(path, delays) do
     case :gen_tcp.connect({:local, path}, 0, [active: false], 250) do
       {:error, :econnrefused} ->
         :ok
 
       {:ok, client} ->
         :gen_tcp.close(client)
-        {:error, :eaddrinuse}
+        recheck(path, delays)
+
+      {:error, :econnreset} ->
+        recheck(path, delays)
 
       _ ->
         {:error, :eaddrinuse}
     end
+  end
+
+  defp recheck(_, []), do: {:error, :eaddrinuse}
+
+  defp recheck(path, [delay | rest]) do
+    Process.sleep(delay)
+    stale?(path, rest)
   end
 
   defp accept(listener, handler, timeout) do
