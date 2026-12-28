@@ -146,6 +146,40 @@ reboot independently of the boot-local gateway journal. They omit command
 output, addresses, raw configuration, credentials and tickets. The persistent
 history is separate from the records needed to complete a rollback.
 
+### Coordinated gateway trials
+
+The [bundle coordinator](../configd/lib/gao_sense/configd/gateway_bundle.ex)
+prepares an ordered [network batch](../configd/lib/gao_sense/configd/network_batch.ex),
+an optional portable policy and zero to two saved profiles against one XML
+snapshot. The same policy and private profiles must resolve identically
+against the projected assignments. The review binds the gateway revision,
+both XML hashes, prepared operations, kernel baselines and service digests.
+The authenticated trial repeats preflight. Only the ticket digest stays in
+the writer's memory.
+
+The [progress file](../configd/lib/gao_sense/configd/bundle_journal.ex)
+tracks the attempted network prefix and whether PF activation was attempted.
+The service journal records each daemon separately. Until confirmation,
+the operator can observe intermediate kernel and service states while the
+appliance XML and confirmed PF checkpoint stay unchanged. Cancellation,
+deadline expiry or a failed step restores services, the anchor and the
+attempted network operations in reverse order. Unknown state blocks further
+writes. The writer still tries to restore independent members.
+
+Confirmation rechecks installed definitions, kernel state, profile ownership
+and daemon health. Under the native XML lock the writer regenerates the edits,
+saves a private preimage and syncs the publication intent with the PF programs.
+The atomic XML rename commits the bundle. The writer then publishes the
+PF checkpoint and seals active service profiles. A lost response can leave
+these final steps unfinished.
+
+On restart resolve the intent before independent service recovery. The old
+XML digest permits rollback. The new digest requires completing publication.
+An unrelated digest needs operator investigation. After a cold boot the kernel
+is rebuilt by OPNsense and the durable intent remains available even when the
+boot-local trial journal is gone. Until reconciliation completes the stock PF
+parent must provide adequate protection on its own.
+
 ### Network transactions
 
 The root-only gateway service runs a third BEAM process with distribution

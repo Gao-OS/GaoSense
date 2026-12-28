@@ -4,7 +4,7 @@ defmodule GaoSense.Configd.NetworkConfig do
   Confirmation regenerates the same edit under the native config lock and
   saves a private preimage before recording the intent to publish.
   """
-  alias GaoSense.Configd.{Config, NetworkXML}
+  alias GaoSense.Configd.{Config, NetworkBatch, NetworkXML}
   import Bitwise, only: [band: 2]
 
   @path "/conf/config.xml"
@@ -35,9 +35,16 @@ defmodule GaoSense.Configd.NetworkConfig do
     with {:ok, bytes, _} <- read(source(), [0o400, 0o440, 0o600, 0o640]), do: {:ok, bytes}
   end
 
+  def snapshot(source) do
+    with {:ok, xml, _} <- read(source), do: {:ok, xml}
+  end
+
+  defp project(xml, ops) when is_list(ops), do: NetworkBatch.edit(xml, ops)
+  defp project(xml, op), do: NetworkXML.edit(xml, op)
+
   def prepare(source, op) do
     with {:ok, xml, _} <- read(source),
-         {:ok, next} <- NetworkXML.edit(xml, op),
+         {:ok, next} <- project(xml, op),
          false <- xml == next do
       {:ok,
        %{"network" => op, "before" => digest(xml), "after" => digest(next), "publishing" => false}}
@@ -53,7 +60,7 @@ defmodule GaoSense.Configd.NetworkConfig do
   def publish(source, trial, prepare_commit, valid) do
     locked(source, fn xml, stat, held ->
       with true <- valid.() and digest(xml) == trial["before"],
-           {:ok, next} <- NetworkXML.edit(xml, trial["network"]),
+           {:ok, next} <- project(xml, trial["network"]),
            true <- valid.() and digest(next) == trial["after"],
            {:ok, destination} <- staging(source, stat),
            :ok <- backup(source, xml),

@@ -90,6 +90,12 @@ defmodule GaoSense.Configd.PFAnchor do
     with {:ok, bytes} <- read(ctx, last["previous"]), :ok <- verify(ctx, bytes), do: {:ok, bytes}
   end
 
+  # Built inside the gateway from a typed plan. Never accept this tuple
+  # on either socket. Verify against the live XML before dry-running it.
+  defp candidate(ctx, {:bundle, body}, _) do
+    with :ok <- verify(ctx, body), do: {:ok, body}
+  end
+
   defp candidate(_ctx, {:web, sha, data}, _) do
     with true <- sha?(sha),
          {:ok, %{content: bytes}} <- PFPreviewCLI.web_plan(data),

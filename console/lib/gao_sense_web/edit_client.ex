@@ -3,7 +3,7 @@ defmodule GaoSenseWeb.EditClient do
   One request per explicit approval on the private watchdog socket.
   Never retry a write on a lost reply. Do not forward raw responses to the page.
   """
-  alias GaoSenseWeb.{ServiceActivity, ServicePlan, Source}
+  alias GaoSenseWeb.{NetworkBundle, ServiceActivity, ServicePlan, Source}
   @socket "/var/run/gaosense-control/edit.sock"
   @opts [:binary, active: false, packet: 4, packet_size: 150_000, send_timeout: 1_000]
 
@@ -68,7 +68,7 @@ defmodule GaoSenseWeb.EditClient do
   def exchange(socket, password, [verb | _] = args) do
     timeout =
       cond do
-        verb in ~w(profile_deploy batch_deploy) -> 180_000
+        verb in ~w(profile_deploy batch_deploy bundle_plan bundle_trial confirm cancel) -> 180_000
         verb in ~w(profile_preview batch_preview) -> 75_000
         true -> 35_000
       end
@@ -77,6 +77,9 @@ defmodule GaoSenseWeb.EditClient do
          :ok <- :gen_tcp.send(socket, data),
          {:ok, raw} <- :gen_tcp.recv(socket, 0, timeout) do
       case JSON.decode!(raw) do
+        [1, "ok", result] when verb == "bundle_plan" ->
+          NetworkBundle.decode(args, result)
+
         [1, "ok", result]
         when verb in ~w(profile_plan profile_publish profile_history profile_compare profile_restore profile_preview profile_deploy batch_preview batch_deploy leases service audit) ->
           ServicePlan.decode(args, result)
@@ -140,12 +143,23 @@ defmodule GaoSenseWeb.EditClient do
 
   defp decode("status", _), do: {:error, :busy}
 
+  defp decode("policy_current", %{"policy" => plan, "sha256" => sha} = data)
+       when map_size(data) == 2 and is_binary(sha) do
+    with {:ok, ^sha} <- decode("plan", data),
+         :ok <- GaoSense.FirewallPlan.validate(plan) do
+      {:ok, %{policy: plan, digest: sha}}
+    else
+      _ -> {:error, :unknown}
+    end
+  end
+
   defp decode("plan", %{"sha256" => sha}) when is_binary(sha) do
     if Regex.match?(~r/\A[0-9a-f]{64}\z/, sha), do: {:ok, sha}, else: {:error, :unknown}
   end
 
   defp decode(verb, %{"id" => ticket, "remaining_ms" => ms, "revision" => rev})
-       when verb in ["persist", "firewall", "restore"] and is_binary(ticket) and is_integer(ms) and
+       when verb in ["persist", "firewall", "restore", "bundle_trial"] and is_binary(ticket) and
+              is_integer(ms) and
               ms in 1..60_000 and is_integer(rev) and rev >= 0 do
     if Regex.match?(~r/\A[0-9a-f]{48}\z/, ticket),
       do: {:ok, %{id: ticket, remaining_ms: ms, revision: Integer.to_string(rev)}},

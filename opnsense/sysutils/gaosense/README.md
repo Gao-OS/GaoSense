@@ -1,6 +1,6 @@
 # os-gaosense
 
-Version 0.11.0 ships two independently supervised Elixir releases for an
+Version 0.12.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. All services are disabled on first install.
 
 | rc.d service | Runs as | Role |
@@ -300,6 +300,74 @@ Earlier quick rules can affect access to the appliance.
 Without the marker, snapshots are boot-local and an operator supplies
 the parent hooks. See the [reboot lab](../../../docs/opnsense-lab.md).
 
+### Gateway bundles
+
+Use only an isolated appliance with a separate recovery console. Start the
+[gateway watchdog](#gateway-trials) and keep the stock console available.
+In **Changes → Network**, add one to eight operations in execution order.
+**Deployment** shows the interface topology and ordered operations. Optionally
+include the current **Firewall** draft and saved service profiles. A PF change
+requires [persistent managed policy](#persistent-managed-policy). Each service
+needs its own [live marker](#coordinated-deployment). The supported combinations
+are Unbound, Dnsmasq, Kea or Unbound followed by either DHCPv4 provider.
+
+The same request can be prepared as a local JSON file. Replace the example
+values with a verified LAN, unused VLAN ID and reachable router. Use a
+non-overlapping destination network. The example changes only the network.
+
+```json
+{
+  "network": [
+    {"action": "vlan-add", "target": "igb0", "address": "120"},
+    {"action": "gateway-add", "target": "GS_LAN", "address": "192.0.2.2"},
+    {"action": "route-add", "target": "203.0.113.0/24", "address": "192.0.2.2"}
+  ],
+  "policy": null,
+  "services": []
+}
+```
+
+`policy` accepts a [portable plan](../../../test/freebsd/policy.json).
+For saved profiles use, for example, `"services": ["unbound","kea"]`.
+The input limit is 65,536 bytes. Review both stages from the same management
+session. Check the current revision, inspect the proposed changes and pass
+the returned digest with the same file.
+
+```sh
+gaosense-gateway status
+gaosense-gateway bundle_plan "$revision" < bundle.json
+gaosense-gateway bundle_trial "$revision" "$reviewed_sha256" < bundle.json
+```
+
+Test management access over a fresh connection. Check routing, policy and
+service behavior. Within 60 seconds use `gaosense-gateway confirm "$ticket"`
+or `gaosense-gateway cancel "$ticket"` with the returned ID. Never retry a
+lost submission automatically. Check status, history, audit, the XML and
+the actual services. The trial can expose intermediate changes to clients.
+
+- Add a `GS_` gateway before routes using it. Use uppercase letters, digits
+  and underscores with at most 29 characters after the prefix. An unambiguous
+  assigned static IPv4 subnet determines the interface. Gateways are metadata
+  until confirmation. New entries use priority 255 with monitoring and
+  default selection flags off. Stock OPNsense may still select one as a
+  fallback during a later routing reload.
+- Remove dependent routes before `gateway-delete`. The writer checks managed
+  ownership and references. On stock 26.7, `interface.route.del` differs
+  from the pinned contract, so `route-delete` is refused. Use the OPNsense
+  console for such removals. VLAN removal requires an idle, unassigned,
+  down interface. OPNsense may bring it up during boot.
+- The PF program targets the reserved anchor, using existing interface
+  assignments. `gaosense-gateway policy_current` retrieves the last confirmed
+  portable plan and its compiled digest. The editor requires a fresh review
+  before the imported policy can replace a draft or go live.
+
+The private `/usr/local/etc/gaosense-services/bundle.json` records durable
+progress and publication intent. Confirmation replaces XML once under the
+configuration lock. The watchdog finishes PF and service records after that
+commit point. An interrupted publication is resolved against the old and
+new XML hashes before further changes. Preserve the journal and backups
+when recovery cannot be verified. See [recovery details](../../../docs/architecture.md#coordinated-gateway-trials).
+
 ### Web approvals
 
 Enable only on a trusted loopback console with an authenticated delegated
@@ -547,6 +615,8 @@ the lab. The ordinary Configd listener cannot issue edits.
 | `persist REV address-set NIC IP/PREFIX` | Replace the only primary static IPv4 address on an enabled Ethernet assignment within the same subnet |
 | `persist REV vlan-add PARENT TAG` or `persist REV vlan-delete PARENT TAG` | Create or remove one managed, down, unassigned `vlan0.TAG` device |
 | `persist REV route-add PREFIX IP` or `persist REV route-delete PREFIX IP` | Add or remove a managed IPv4 network route via an existing enabled on-link gateway |
+| `bundle_plan REV` and `bundle_trial REV SHA256` | Review and stage a [gateway bundle](#gateway-bundles) from standard input |
+| `policy_current` | Reopen a confirmed portable policy after checking the current XML |
 | `firewall REV SHA256` or `restore REV` | Trial the reviewed managed policy or the previous snapshot |
 | `confirm ID` or `cancel ID` | Confirm the operation or verify restoration of the original kernel state |
 

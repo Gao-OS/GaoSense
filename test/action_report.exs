@@ -44,7 +44,7 @@ summary = """
 #{table}
 
 - **Native** returns a normalized GaoSense result. Legacy wire and output formats may differ.
-- **Partial** supports a subset of the arguments, output or effects. Template reload stages a preview.
+- **Partial** supports a subset of the arguments, output or effects. Template reload and cleanup affect private previews.
   Hostwatch uses current ARP and NDP entries. TLS inventory lists the local library's reported choices.
   System alerts cover root disk space. Sysctl defaults exclude values derived from configuration.
   Traffic ranks interfaces over one interval. Environment reads expose locale settings only.
@@ -54,6 +54,9 @@ summary = """
   Kea lease reads return address metadata only. DNS queries use the system resolver for A and AAAA records.
   The four network configuration actions cover individual static IPv4, VLAN and route changes only.
   `filter.reload` updates the reserved GaoSense anchor only.
+  The 15 additional `*.configure` previews in [network planning](../configd#network-configuration-previews) generate plans only.
+  Captive Portal, NetFlow aggregate, Radvd and Syslog controls require a local operator.
+  The Unbound blocklist test evaluates one domain for a loopback client.
   Local firmware queries use cached metadata. Log streams return bounded samples and omit messages.
   Network and VPN reads project measurements and selected configuration fields without keys.
   DNS history uses a bounded offline export. NetFlow reports cover one hour of interface totals.

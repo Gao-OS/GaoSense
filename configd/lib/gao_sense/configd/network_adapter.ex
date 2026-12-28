@@ -23,6 +23,47 @@ defmodule GaoSense.Configd.NetworkAdapter do
 
   def prepare(args), do: prepare(args, &run/2)
 
+  # One batch may own several disjoint prefixes. Each prefix has its own
+  # precondition and postcondition. Keep all unrelated FIB entries in the
+  # baseline, so a sibling activation alone does not register as drift.
+  @doc false
+  def for_batch(ops, runner \\ &run/2) do
+    prefixes = for %{"action" => action, "target" => net} <- ops, action in @routes, do: net
+    ctx = %{run: runner, prefixes: prefixes}
+
+    %{
+      prepare: &prepare(&1, ctx),
+      state: &state(&1, ctx),
+      apply: &change(&1, :after, ctx),
+      rollback: &change(&1, :before, ctx)
+    }
+  end
+
+  defp command(%{run: runner}), do: runner
+  defp command(runner), do: runner
+
+  defp unaffected(rows, %{prefixes: prefixes}),
+    do: Enum.reject(rows, &(&1.destination in prefixes))
+
+  defp unaffected(rows, _), do: rows
+
+  @doc false
+  def valid_gateway?(%{"action" => action, "target" => name, "address" => ip} = op)
+      when map_size(op) == 3 and action in ~w(gateway-add gateway-delete) and
+             is_binary(name) and byte_size(name) in 4..32 and is_binary(ip) and
+             byte_size(ip) <= 15,
+      do: Regex.match?(~r/\AGS_[A-Z0-9_]{1,29}\z/, name) and host?(ip)
+
+  def valid_gateway?(_), do: false
+
+  @doc false
+  def valid_member?(%{"action" => action} = op)
+      when map_size(op) == 3 and
+             (action in @routes or action in @vlans),
+      do: check(op) == :ok
+
+  def valid_member?(op), do: valid_gateway?(op)
+
   @doc false
   def prepare([action, target, address], runner) do
     op = %{"action" => action, "target" => target, "address" => address}
@@ -170,7 +211,7 @@ defmodule GaoSense.Configd.NetworkAdapter do
     do: verify(op, expected, @ifconfig, ["-n" | argv], runner)
 
   defp verify(op, expected, path, argv, runner) do
-    with {:ok, _} <- runner.(path, argv),
+    with {:ok, _} <- command(runner).(path, argv),
          ^expected <- phase(op, runner) do
       :ok
     else
@@ -188,7 +229,7 @@ defmodule GaoSense.Configd.NetworkAdapter do
   end
 
   defp snapshot(op, runner) do
-    with {:ok, interfaces} <- Probe.interfaces(runner) do
+    with {:ok, interfaces} <- Probe.interfaces(command(runner)) do
       observe(Map.delete(op, "baseline"), interfaces, runner)
     end
   end
@@ -243,11 +284,11 @@ defmodule GaoSense.Configd.NetworkAdapter do
          false <- Enum.any?(addresses, fn {_, addr} -> overlaps?(addr, net) end),
          {:ok, nic} <- Probe.ethernet(interfaces, dev),
          [^cidr] <- Probe.plain_addresses(nic),
-         {:ok, rows} <- Probe.routes(runner),
+         {:ok, rows} <- Probe.routes(command(runner)),
          {target, others} = Enum.split_with(rows, &(&1.destination == net)),
          true <- valid_target?(target, gw, nic),
          true <- directly_connected?(others, gw, cidr, nic) do
-      context = [Probe.identity(nic), cidr, Enum.sort(others)]
+      context = [Probe.identity(nic), cidr, Enum.sort(unaffected(others, runner))]
       {:ok, Map.put(op, "device", dev), membership(action, target != []), context}
     else
       {:error, _} = error -> error

@@ -22,7 +22,7 @@ defmodule GaoSense.Configd.GatewayCLI do
       {Socket,
        path: @socket,
        mode: 0o600,
-       request_limit: 12_288,
+       request_limit: 150_000,
        handler_timeout: 177_000,
        handler: &handle/1}
     ] ++ EditControl.children()
@@ -49,6 +49,14 @@ defmodule GaoSense.Configd.GatewayCLI do
     :exit, _ -> JSON.encode!([1, "error", "unconfirmed"])
   end
 
+  defp valid_args?(["bundle_plan", rev, json]),
+    do:
+      is_binary(rev) and byte_size(rev) in 1..19 and is_binary(json) and
+        byte_size(json) in 1..65_536
+
+  defp valid_args?(["bundle_trial", rev, sha, json]),
+    do: is_binary(sha) and byte_size(sha) == 64 and valid_args?(["bundle_plan", rev, json])
+
   defp valid_args?(["profile_plan", name, json]),
     do: name in ~w(kea unbound dnsmasq) and is_binary(json) and byte_size(json) in 1..4096
 
@@ -64,10 +72,15 @@ defmodule GaoSense.Configd.GatewayCLI do
     args = for n <- 1..count, do: System.fetch_env!("GAOSENSE_ARG#{n}")
 
     case args do
-      [command | _] when command in ["profile_plan", "profile_publish"] ->
-        case IO.binread(:stdio, 4097) do
-          json when is_binary(json) and byte_size(json) in 1..4096 -> send_request(args ++ [json])
-          _ -> fail("invalid_parameters")
+      [command | _] when command in ~w(profile_plan profile_publish bundle_plan bundle_trial) ->
+        limit = if command in ~w(bundle_plan bundle_trial), do: 65_536, else: 4096
+
+        case IO.binread(:stdio, limit + 1) do
+          json when is_binary(json) and byte_size(json) in 1..limit//1 ->
+            send_request(args ++ [json])
+
+          _ ->
+            fail("invalid_parameters")
         end
 
       _ ->

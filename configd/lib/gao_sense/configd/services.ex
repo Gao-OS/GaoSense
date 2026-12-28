@@ -7,13 +7,21 @@ defmodule GaoSense.Configd.Services do
   import Bitwise, only: [band: 2]
   alias GaoSense.Configd.{ActionRegistry, Actions, ChangeAudit, GatewayCLI, Import, Limited}
 
+  alias GaoSense.Configd.{ApplianceInspection, Inspection, ReconcileRegistry}
+
   @directory "/usr/local/etc/rc.d/"
   @actions "/usr/local/opnsense/service/conf"
 
   @control "/usr/local/sbin/unbound-control"
   @unbound "/usr/local/sbin/unbound"
   @config "/var/unbound/unbound.conf"
+  @radvd "/usr/local/sbin/radvd"
+  @radvd_config "/var/etc/radvd.conf"
+  @radvd_pid "/var/run/radvd.pid"
+  @portal @directory <> "captiveportal"
+  @aggregate @directory <> "flowd_aggregate"
   defp program("unbound"), do: @control
+  defp program("radvd"), do: @radvd
   defp program(rc), do: @directory <> rc
 
   def list do
@@ -52,7 +60,13 @@ defmodule GaoSense.Configd.Services do
   end
 
   defp resolve(name, verb) do
-    with {rc, verbs} <- Map.get(ActionRegistry.services(), name),
+    # Operator-only verbs are deliberately absent from the web inventory.
+    candidates =
+      if verb == "status",
+        do: ActionRegistry.services(),
+        else: Map.merge(ActionRegistry.services(), ReconcileRegistry.local_services())
+
+    with {rc, verbs} <- Map.get(candidates, name),
          fixed when is_binary(fixed) <- Enum.find(verbs, &(&1 == verb)),
          true <- installed?(program(rc)) do
       {:ok, program(rc), fixed}
@@ -100,8 +114,11 @@ defmodule GaoSense.Configd.Services do
   @doc false
   def manage(name, verb, directory, audit, origin, resolver, runner) do
     with true <- is_binary(name) and verb in ~w(start restart reload stop),
-         true <- origin == :local or (origin == :web and name != "unbound"),
          action = name <> "." <> verb,
+         true <-
+           origin == :local or
+             (origin == :web and name != "unbound" and
+                match?(%{handler: :service}, ActionRegistry.lookup(action))),
          {:ok, program, ^verb} <- resolver.(name, verb),
          {:ok, definitions} <- Import.inventory(directory),
          true <- authorized?(action, definitions[action]) do
@@ -125,7 +142,7 @@ defmodule GaoSense.Configd.Services do
 
   @doc false
   def authorized?(action, definition) do
-    match?(%{handler: :service}, ActionRegistry.lookup(action)) and
+    match?(%{handler: h} when h in [:service, :operator_service], ActionRegistry.lookup(action)) and
       Actions.mode(action, definition) == :local
   end
 
@@ -223,9 +240,103 @@ defmodule GaoSense.Configd.Services do
     end
   end
 
+  # The portal script does not provide an rc.d status command. Inspect the
+  # actual dispatcher instead. OPNsense's stop verb is explicitly onestop.
+  defp run(@portal, "stop"), do: invoke(@portal, ["onestop"], "18", false)
+
+  defp run(@portal, "status") do
+    case ApplianceInspection.dispatch("captiveportal.status", [], &Inspection.read/1) do
+      %{status: :running} -> {:ok, 0, ""}
+      %{status: :stopped} -> {:ok, 1, "not running"}
+      _ -> :error
+    end
+  catch
+    _, _ -> :error
+  end
+
+  # The stock NetFlow aggregator forks before the pidfile becomes visible.
+  defp run(@aggregate, verb) when verb in ["start", "restart"] do
+    with {:ok, 0, _} = result <- invoke(@aggregate, [verb], "18", false) do
+      Process.sleep(1_000)
+      result
+    end
+  end
+
+  # Like Unbound, radvd runs outside rc.d. Use only the existing, protected
+  # appliance file. Match both the recorded PID and the daemon name, and
+  # refuse to operate if another instance is also running.
+  defp run(@radvd, verb), do: radvd(verb, &invoke/4, &Inspection.regular(&1, true))
+
   defp run(program, operation) do
     status = operation == "status"
     invoke(program, [operation], if(status, do: "3", else: "18"), status)
+  end
+
+  @doc false
+  def radvd("status", call, read) do
+    case call.("/bin/pgrep", ["-x", "radvd"], "2", true) do
+      {:ok, 1, ""} ->
+        {:ok, 1, "not running"}
+
+      {:ok, 0, output} ->
+        pid = String.trim(output)
+        true = Regex.match?(~r/\A[1-9][0-9]{0,9}\z/, pid)
+        true = pid == String.trim(read.(@radvd_pid))
+        {:ok, 0, pid}
+
+      _ ->
+        :error
+    end
+  catch
+    _, _ -> :error
+  end
+
+  def radvd("stop", call, read) do
+    with {:ok, 0, _} <- radvd("status", call, read),
+         {:ok, 0, _} = stopped <-
+           call.("/bin/pkill", ["-TERM", "-x", "-F", @radvd_pid, "radvd"], "3", true),
+         :ok <- wait_radvd(call, read, 1),
+         do: stopped
+  end
+
+  def radvd(verb, call, read) when verb in ~w(start restart) do
+    with bytes when byte_size(bytes) > 0 <- read.(@radvd_config),
+         {:ok, 0, _} <- call.(@radvd, ["-c", "-C", @radvd_config], "3", true),
+         ^bytes <- read.(@radvd_config),
+         :ok <- if(verb == "restart", do: stop_radvd(call, read), else: :ok),
+         {:ok, 1, "not running"} <- radvd("status", call, read),
+         ^bytes <- read.(@radvd_config),
+         {:ok, 0, _} = started <-
+           call.(
+             @radvd,
+             ["-d1", "-p", @radvd_pid, "-C", @radvd_config, "-m", "syslog"],
+             "4",
+             false
+           ),
+         :ok <- wait_radvd(call, read, 0),
+         do: started,
+         else: (_ -> :error)
+  catch
+    _, _ -> :error
+  end
+
+  defp stop_radvd(call, read) do
+    case radvd("stop", call, read) do
+      {:ok, 0, _} -> :ok
+      _ -> :error
+    end
+  end
+
+  defp wait_radvd(call, read, expected) do
+    GaoSense.Configd.LiveCommand.wait(
+      fn ->
+        case radvd("status", call, read) do
+          {:ok, ^expected, _} -> :ok
+          _ -> :error
+        end
+      end,
+      3_000
+    )
   end
 
   defp stop_for_restart("start") do

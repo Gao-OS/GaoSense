@@ -90,6 +90,23 @@ defmodule GaoSenseWeb.NetworkPlan do
     end
   end
 
+  def gateway(ctx, fields) do
+    name = fields["name"]
+    ip = fields["gateway"]
+
+    with true <- "interface.routes.configure" in ctx.actions,
+         true <- is_binary(name) and Regex.match?(~r/\AGS_[A-Z0-9_]{1,29}\z/, name),
+         {:ok, _} <- ipv4(ip),
+         false <-
+           Enum.any?(ctx.assignments, &(ip in String.split(&1.addresses, ", ", trim: true))) do
+      {:ok, name, ip}
+    else
+      _ ->
+        {:error,
+         "Use an on-link IPv4 gateway and a GS_ name with 1–29 uppercase letters, digits or underscores. Import the local route action first."}
+    end
+  end
+
   defp operands(interfaces, op, fields) when op in ["route-add", "route-delete"] do
     with {:ok, ip, width, size} <- cidr(fields["prefix"]),
          true <- rem(ip, size) == 0,
@@ -134,6 +151,11 @@ defmodule GaoSenseWeb.NetworkPlan do
     end
   end
 
+  def range(prefix) do
+    {:ok, ip, _, size} = cidr(prefix)
+    ip..(ip + size - 1)
+  end
+
   defp cidr(text) when is_binary(text) and byte_size(text) <= 18 do
     with [ip, bits] <- String.split(text, "/"),
          {:ok, address} <- ipv4(ip),
@@ -166,7 +188,7 @@ defmodule GaoSenseWeb.NetworkPlan do
 
   defp unsigned?(_, _), do: false
 
-  defp revision(text) do
+  def revision(text) do
     if unsigned?(text, 0..9_223_372_036_854_775_806),
       do: {:ok, text},
       else: {:error, "Enter the current revision from gaosense-gateway status."}
@@ -200,6 +222,8 @@ defmodule GaoSenseWeb.NetworkPlan do
       else
         item
       end
+
+    plan = GaoSenseWeb.PolicyDraft.rename(plan, kind, index, item)
 
     updated =
       Map.update!(plan, kind, fn rows ->

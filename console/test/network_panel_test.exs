@@ -150,7 +150,9 @@ defmodule GaoSenseWeb.NetworkPanelTest do
     assert p.assigns.plan == NetworkPlan.empty()
     refute render(s) =~ "/conf/config.xml"
     changed = event(s, "remove", %{"kind" => "aliases", "index" => "0"})
-    refute event(changed, "review").assigns.review
+    refute changed.assigns.review
+    assert changed.assigns.plan == s.assigns.plan
+    assert render(changed) =~ "Update references to WebPorts"
   end
 
   test "edits, order and removal invalidate the exported bytes", %{panel: p} do
@@ -194,6 +196,156 @@ defmodule GaoSenseWeb.NetworkPanelTest do
 
     s = policy |> add("rules", %{"source" => "opt99"}) |> event("review")
     refute s.assigns.review
+  end
+
+  test "portable policy import is validated and only replaces the reviewed session draft", %{
+    panel: p
+  } do
+    p = p |> section("policy") |> add("rules")
+    file = File.read!(Path.expand("../../test/freebsd/policy.json", __DIR__))
+    draft = event(p, "inspect-policy", %{"json" => file})
+    assert render(draft) =~ "Replace draft with 8 entries"
+    assert draft.assigns.plan == p.assigns.plan
+    refute draft.assigns.review
+
+    key = draft.assigns.gate.nonce
+    assert event(draft, "replace-policy", %{"nonce" => p.assigns.gate.nonce}) == draft
+    stale = event(draft, "change", %{"fields" => %{"port" => "55"}})
+    assert event(stale, "replace-policy", %{"nonce" => key}) == stale
+    imported = event(draft, "replace-policy", %{"nonce" => key, "plan" => %{}})
+    assert imported.assigns.plan == Jason.decode!(file)
+    assert Jason.decode!(event(imported, "review").assigns.review) == Jason.decode!(file)
+    assert event(imported, "replace-policy", %{"nonce" => key}) == imported
+
+    for invalid <- [
+          "{",
+          "null",
+          %{},
+          file <> "{}",
+          String.duplicate(" ", 65_537),
+          String.replace(file, ~s("version": 1), ~s("version": 9, "version": 1)),
+          String.replace(file, ~s("interface": "lan"), ~s("interface": "opt99")),
+          String.replace(file, ~s("pass"), ~s("unsafe"))
+        ] do
+      failed = event(p, "inspect-policy", %{"json" => invalid})
+      assert failed.assigns.notice
+      refute failed.assigns.candidate
+      assert failed.assigns.plan == p.assigns.plan
+    end
+  end
+
+  test "renaming a referenced alias repairs dependent filter and NAT fields in the same edit", %{
+    panel: p
+  } do
+    draft =
+      p
+      |> section("policy")
+      |> add("aliases", %{"type" => "host", "name" => "Printer", "values" => "192.0.2.10"})
+      |> add("rules", %{"destination" => "Printer"})
+      |> add("nat", %{"source" => "Printer"})
+      |> add("forwards", %{"source" => "Printer"})
+
+    assert render(draft) =~ "References · 3"
+    editing = event(draft, "edit", %{"kind" => "aliases", "index" => "0"})
+    assert submit(editing, %{"name" => "lan"}).assigns.plan == draft.assigns.plan
+    renamed = submit(editing, %{"name" => "Office"})
+    plan = Jason.decode!(event(renamed, "review").assigns.review)
+    assert hd(plan["rules"])["destination"] == "Office"
+    assert hd(plan["nat"])["source"] == "Office"
+    assert hd(plan["forwards"])["source"] == "Office"
+    assert hd(plan["forwards"])["target"] == "192.0.2.10"
+  end
+
+  test "copy uses a fresh row and flags an earlier quick match until reordered", %{panel: p} do
+    first = %{"kind" => "rules", "index" => "0"}
+    draft = p |> section("policy") |> add("rules", %{"port" => "any"}) |> event("review")
+    copy = event(draft, "copy", first)
+    refute copy.assigns.review
+    refute copy.assigns.editing
+    assert copy.assigns.fields == hd(draft.assigns.plan["rules"])
+    appended = submit(copy, %{"port" => "443", "action" => "pass"})
+    assert length(appended.assigns.plan["rules"]) == 2
+    assert render(appended) =~ "Rule 1 already matches this traffic"
+    refute render(event(appended, "down", first)) =~ "already matches"
+  end
+
+  defp queue(p, operation, fields \\ %{}) do
+    p
+    |> event("operation", %{"operation" => operation})
+    |> event("submit", %{"intent" => "queue", "fields" => fields})
+  end
+
+  test "deployment keeps draft links separate from active assignments and exports a typed bundle",
+       %{panel: p} do
+    draft =
+      p
+      |> section("policy")
+      |> add("rules")
+      |> section("network")
+      |> queue("vlan-add")
+      |> queue("gateway-add")
+      |> queue("route-add")
+
+    assert render(draft) =~ "vlan0.37"
+    assert render(draft) =~ "GS_LAN"
+    assert render(draft) =~ "203.0.113.0/24"
+    assert draft.assigns.context == p.assigns.context
+    refute draft.assigns.command
+
+    bundle =
+      draft
+      |> section("deployment")
+      |> submit(%{"policy" => "true", "services" => "unbound.kea", "revision" => "5"})
+
+    assert render(bundle) =~ "gaosense-gateway bundle_plan 5"
+    assert render(bundle) =~ "bundle_trial 5"
+
+    assert %{
+             "services" => ["unbound", "kea"],
+             "network" => [vlan, gateway, route],
+             "policy" => policy
+           } = Jason.decode!(bundle.assigns.review)
+
+    assert policy == draft.assigns.plan
+    assert vlan == %{"action" => "vlan-add", "target" => "igb0", "address" => "37"}
+    assert gateway == %{"action" => "gateway-add", "target" => "GS_LAN", "address" => "192.0.2.2"}
+    assert route["target"] == "203.0.113.0/24"
+    moved = event(bundle, "queue-row", %{"move" => "up", "index" => "2"})
+    refute moved.assigns.review
+    assert render(submit(moved, %{})) =~ "Add gateways before dependent routes"
+    removed = event(moved, "queue-row", %{"move" => "remove", "index" => "1"})
+    assert removed.assigns.bundle.queue == [vlan, gateway]
+    assert removed.assigns.bundle.services == "unbound.kea"
+    assert p.assigns.bundle.queue == []
+  end
+
+  test "invalid or conflicting proposals cannot produce a deployment", %{panel: p} do
+    p = section(p, "network")
+
+    for {op, fields} <- [
+          {"address-set", %{}},
+          {"gateway-add", %{"name" => "LAN"}},
+          {"gateway-delete", %{"name" => "GS_a"}},
+          {"gateway-add", %{"gateway" => "192.0.2.1"}},
+          {"gateway-add", %{"gateway" => "127.0.0.1"}},
+          {"vlan-add", %{"tag" => "0"}}
+        ] do
+      refused = queue(p, op, fields)
+      assert refused.assigns.notice
+      assert refused.assigns.bundle.queue == []
+    end
+
+    route = queue(p, "route-add")
+    overlap = queue(route, "route-add", %{"prefix" => "203.0.113.0/25"})
+    assert overlap.assigns.notice
+    assert overlap.assigns.bundle == route.assigns.bundle
+    deploy = section(route, "deployment")
+    refute submit(deploy, %{"services" => "dnsmasq.kea"}).assigns.review
+    refute submit(deploy, %{"policy" => "true"}).assigns.review
+    refute submit(deploy, %{"revision" => "0;whoami"}).assigns.review
+    full = Enum.reduce(1..8, p, fn i, s -> queue(s, "vlan-add", %{"tag" => to_string(i)}) end)
+    assert queue(full, "vlan-add").assigns.notice =~ "eight network operations"
+    assert render(p |> submit(%{})) =~ "New address"
   end
 
   test "a firewall trial needs the root compiler digest, restore takes only a revision", %{

@@ -11,7 +11,7 @@ alias GaoSense.Configd.{ActionRegistry, Client}
 137 = Enum.count(actions, & &1.parameterized)
 
 counts = Enum.frequencies_by(actions, &ActionRegistry.support/1)
-%{native: 37, partial: 33, local: 130, catalog: 166} = counts
+%{native: 41, partial: 34, local: 155, catalog: 136} = counts
 IO.inspect(counts, label: "Pinned 366-action baseline")
 
 for a <- actions do
@@ -58,12 +58,16 @@ checks =
     {"ids.list.installablerulesets", [], &(&1["count"] == 1)},
     {"firmware.product", [], &(&1["product_version"] == "26.7.1_2")},
     {"firmware.changelog.current", [], &(&1 == "26.7.1")},
+    {"firmware.changelog.html", ["26.7.2"], &(&1["content"] == "<p>release</p>")},
+    {"firmware.changelog.text", ["26.7.2"], &(&1["content"] == "release")},
     {"firmware.changelog.latest", [], &(&1 == "26.7.2")},
     {"firmware.changelog.date", ["26.7.2"], &(&1 == "2026-09-01")},
     {"firmware.changelog.list", [], &match?([%{"version" => "26.7.2"}], &1)},
     {"openssh.query", [], &match?(%{"kex" => [_ | _], "key-sig" => [_ | _]}, &1)},
     {"system.show.vmstat_mem", [], &match?(%{"malloc" => [_ | _], "zones" => [_ | _]}, &1)},
     {"system.show.swapinfo", [], &is_list(&1["swap"])},
+    {"system.sensors", [], &is_list/1},
+    {"zfs.snapshot.supported", [], &is_boolean(&1["supported"])},
     {"system.show.mbuf", [], &is_integer(&1.total)},
     {"interface.show.memory", [], &is_integer(&1.total)},
     {"interface.show.interfaces", [], &Enum.any?(&1, fn row -> row.name == "lo0" end)},
@@ -99,6 +103,7 @@ checks =
     {"configd.actions", ["json"], &(length(&1) == 366)},
     {"configd.lookup", ["interface show interfaces"], &(&1 == "OK")},
     {"template.list", [], &(length(&1) == 3)},
+    {"template.cleanup", ["OPNsense/Monit"], &(&1["removed"] == false)},
     {"template.reload", ["OPNsense/Dnsmasq"],
      &(&1["content"] == "dnsmasq_enable=\"YES\"\ndnsmasq_skip=\"YES\"\n")}
   ] ++

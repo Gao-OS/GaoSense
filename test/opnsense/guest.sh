@@ -185,7 +185,12 @@ deploy_dhcp() {
     test ! -e "$fragment"
     "$rc" status
     printf '%s\n' dnsmasq-v1 > "$profiles/enable-live"
-    cat "$operator" "$secret" | client _gaosense activate
+    saved_xml=$(sha256 -q "$xml")
+    cat "$operator" "$secret" "$media/policy.json" | client _gaosense activate "$nic"
+    test "$saved_xml" = "$(sha256 -q "$xml")"
+    if ifconfig vlan0.43 >/dev/null 2>&1; then exit 1; fi
+    same_policy
+    step "Verified cancelled network policy and service trial"
     test "$(stat -f '%u/%Lp/%l' "$fragment")" = 0/600/1
     cmp "$profiles/current.conf" "$fragment"
     cmp "$resolver/current.conf" /usr/local/etc/unbound.opnsense.d/gaosense.conf
@@ -284,6 +289,34 @@ FAIL
     check_dns 192.168.1.12
     /usr/local/etc/rc.d/gaosense_kea onestatus
     dhcp_client kea
+    step "Reviewing coordinated VLAN PF and DNS publication"
+    printf '%s\n' unbound-v1 > "$root/unbound/enable-live"
+    sed -i '' 's/192\.168\.1\.12/192.168.1.13/' /root/gs-dns.json
+    review=$(gaosense-gateway profile_plan unbound < /root/gs-dns.json)
+    sha=$(printf '%s\n' "$review" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
+    gaosense-gateway profile_publish unbound "$sha" < /root/gs-dns.json >/dev/null
+    /usr/local/bin/python3 -I -B -c '
+import json,sys
+network = [{"action":"vlan-add","target":sys.argv[1],"address":"43"}]
+print(json.dumps(dict(network=network, policy=json.load(sys.stdin), services=["unbound"])))' \
+        "$nic" < "$media/policy.json" > /root/gs-bundle.json
+    state=$(gaosense-gateway status)
+    rev=$(printf '%s\n' "$state" | sed -n 's/.*"revision":\([0-9]*\).*/\1/p')
+    review=$(gaosense-gateway bundle_plan "$rev" < /root/gs-bundle.json)
+    sha=$(printf '%s\n' "$review" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
+    before=$(sha256 -q "$xml")
+    step "Checking live VLAN PF and DNS before the XML swap"
+    trial bundle_trial "$rev" "$sha" < /root/gs-bundle.json
+    test "$(sha256 -q "$xml")" = "$before"
+    ifconfig vlan0.43 | grep -q "vlan: 43 .*parent interface: $nic"
+    same_policy
+    check_dns 192.168.1.13
+    step "Confirming all three with one operator ticket"
+    gaosense-gateway confirm "$ticket"
+    grep -qF '<vlanif>vlan0.43</vlanif>' "$xml"
+    ownership
+    test ! -e "$root/bundle.json" && test ! -e "$root/transaction.json" || exit 1
+    rm "$root/unbound/enable-live"
     echo 'gaosense_kea_enable="YES"' > /etc/rc.conf.d/gaosense_kea
     sysctl -n kern.boottime > "$first"
 }
@@ -462,12 +495,19 @@ third)
     case "$nic" in vtnet0|vtnet1) ;; *) exit 1 ;; esac
     "$watchdog" onestatus
     /usr/local/etc/rc.d/gaosense_kea status
-    check_dns 192.168.1.12
+    check_dns 192.168.1.13
+    wait_for same_policy
+    grep -qF '<vlanif>vlan0.43</vlanif>' "$xml"
+    ifconfig vlan0.43 | grep -q "vlan: 43 .*parent interface: $nic"
+    gaosense-gateway audit | grep -qF '"action":"bundle.confirm"'
+    gaosense-gateway policy_current | grep -qF '"port":"12345"'
+    step "Verified coordinated VLAN XML editable PF policy and DNS after reboot"
     dhcp_client kea reboot
     step "Stopping independent DHCP before restoring factory service settings"
     /usr/local/etc/rc.d/gaosense_kea stop
     rm /etc/rc.conf.d/gaosense_kea
     "$watchdog" onestop
+    if ifconfig vlan0.43 >/dev/null 2>&1; then ifconfig vlan0.43 destroy; fi
     cat /root/gs-dnsmasq.xml > "$xml"
     ownership
     rm /usr/local/etc/unbound.opnsense.d/gaosense.conf

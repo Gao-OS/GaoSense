@@ -38,14 +38,40 @@ defmodule GaoSense.Configd.Templates do
 
   def invoke("template.list", [], _, _), do: {:ok, @names}
 
-  def invoke("template.reload", [name], config, directory) when is_map_key(@aliases, name),
-    do: invoke("template.reload", [Map.fetch!(@aliases, name)], config, directory)
+  def invoke(action, [name], config, directory)
+      when action in ["template.reload", "template.cleanup"] and is_map_key(@aliases, name),
+      do: invoke(action, [Map.fetch!(@aliases, name)], config, directory)
+
+  def invoke("template.cleanup", [name], _, directory) when name in @names do
+    file = filename(name)
+    path = Path.join(directory, file)
+
+    with {:ok, %{type: :directory, mode: mode, uid: uid}} <- File.lstat(directory),
+         0o700 <- band(mode, 0o7777) do
+      case File.lstat(path) do
+        {:error, :enoent} ->
+          {:ok, %{file: file, removed: false}}
+
+        {:ok, %{type: :regular, uid: ^uid, links: 1, mode: m}} when band(m, 0o7777) == 0o600 ->
+          case File.rm(path) do
+            :ok -> {:ok, %{file: file, removed: true}}
+            _ -> {:error, :storage}
+          end
+
+        _ ->
+          {:error, :storage}
+      end
+    else
+      _ -> {:error, :storage}
+    end
+  end
 
   def invoke("template.reload", [name], config, directory) when name in @names do
     case config do
       %{templates: %{dnsmasq: dns, monit: mon, netflow: net} = flags}
       when is_boolean(dns) and is_boolean(mon) and is_boolean(net) ->
-        {file, content} = render(name, flags)
+        file = filename(name)
+        content = render(name, flags)
         with :ok <- stage(directory, file, content), do: {:ok, %{file: file, content: content}}
 
       _ ->
@@ -55,14 +81,11 @@ defmodule GaoSense.Configd.Templates do
 
   def invoke(_, _, _, _), do: {:error, :invalid_parameters}
 
-  defp render("OPNsense/Dnsmasq", flags),
-    do: {"rc.dnsmasq.preview", dnsmasq(flags.dnsmasq)}
+  defp filename("OPNsense/" <> service), do: "rc." <> String.downcase(service) <> ".preview"
 
-  defp render("OPNsense/Monit", flags),
-    do: {"rc.monit.preview", monit(flags.monit)}
-
-  defp render("OPNsense/Netflow", flags),
-    do: {"rc.netflow.preview", netflow(flags.netflow)}
+  defp render("OPNsense/Dnsmasq", flags), do: dnsmasq(flags.dnsmasq)
+  defp render("OPNsense/Monit", flags), do: monit(flags.monit)
+  defp render("OPNsense/Netflow", flags), do: netflow(flags.netflow)
 
   defp stage(directory, file, content) do
     target = Path.join(directory, file)

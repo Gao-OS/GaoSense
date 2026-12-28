@@ -23,13 +23,14 @@ defmodule GaoSense.Configd.PFPlan do
 
   def compile(_, _), do: {:error, :invalid_plan}
 
-  defp decode(bytes) do
+  @doc false
+  def decode(bytes) do
     push = fn k, v, pairs ->
       if List.keymember?(pairs, k, 0), do: throw(:duplicate)
       [{k, v} | pairs]
     end
 
-    {value, :ok, ""} = :json.decode(bytes, :ok, %{object_push: push})
+    {value, :ok, ""} = :json.decode(bytes, :ok, %{object_push: push, null: nil})
     {:ok, value}
   catch
     _, _ -> {:error, :invalid_plan}

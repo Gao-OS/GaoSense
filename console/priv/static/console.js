@@ -16,7 +16,7 @@ const OperatorPlan = {
           const blob = new Blob([source.textContent], {type: "application/json"})
           const link = document.createElement("a")
           link.href = URL.createObjectURL(blob)
-          link.download = "policy.json"
+          link.download = id === "bundle-json" ? "bundle.json" : "policy.json"
           link.click()
           setTimeout(() => URL.revokeObjectURL(link.href), 10000)
           message.textContent = "Download requested."
@@ -36,7 +36,7 @@ const OperatorPlan = {
   updated() {
     // On narrow screens the review sits below the form. Bring a newly
     // generated result into view without disturbing periodic refreshes.
-    const review = this.el.querySelector("#trial-command, #policy-json, #service-review")
+    const review = this.el.querySelector("#bundle-preflight") || this.el.querySelector("#trial-command, #policy-json, #service-review, #policy-preview, #bundle-json")
     if (review && review !== this.review && review.getBoundingClientRect().bottom > window.innerHeight) {
       review.scrollIntoView({block: "center"})
     }

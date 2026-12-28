@@ -127,7 +127,8 @@ defmodule GaoSense.Configd.ProfileStore do
 
   # Use one XML snapshot for the whole transaction. Only stored inputs
   # that still reproduce the exact private files can reach a live driver.
-  defp candidates(store, names, xml) do
+  @doc false
+  def candidates(store, names, xml) do
     Enum.reduce_while(names, {:ok, []}, fn name, {:ok, acc} ->
       sub = Map.merge(store, %{dir: Path.join(store.dir, name), name: name})
 

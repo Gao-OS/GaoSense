@@ -36,13 +36,24 @@ defmodule GaoSense.Configd.Filter do
   end
 
   def invoke(name, args, definitions, probe) do
-    with %{handler: handler, mode: mode} when handler in [:filter, :report, :firmware_public] <-
+    with %{handler: handler, mode: mode}
+         when handler in [
+                :filter,
+                :report,
+                :firmware_public,
+                :system_public,
+                :network_preview,
+                :dnsbl
+              ] <-
            ActionRegistry.lookup(name),
          ^mode <- Actions.mode(name, definitions[name]) do
       value =
-        if handler == :report,
-          do: GaoSense.Configd.ReportRead.dispatch(name, args, probe),
-          else: dispatch(name, args, probe)
+        case handler do
+          :report -> GaoSense.Configd.ReportRead.dispatch(name, args, probe)
+          :network_preview -> GaoSense.Configd.NetworkPreview.dispatch(name, args, probe)
+          :dnsbl -> GaoSense.Configd.DNSBlocklist.test(args, probe)
+          _ -> dispatch(name, args, probe)
+        end
 
       if byte_size(JSON.encode!(value)) > 1_048_576, do: {:error, :too_large}, else: {:ok, value}
     else

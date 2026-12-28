@@ -228,12 +228,7 @@ body {
 .gs .planner button:disabled {opacity:.48;cursor:default}
 .gs .planner .btn:hover:not(:disabled) {background:#075951}
 .gs .planner button:not(.btn):hover:not(:disabled) {text-decoration:underline;text-underline-offset:3px}
-.gs .plan-interfaces {margin-top:18px;border-block:1px solid var(--line);max-height:220px;overflow:auto}
-.gs .plan-interfaces div {display:grid;grid-template-columns:minmax(48px,auto) minmax(64px,auto) 1fr;gap:10px;align-items:baseline;padding:12px 0;font-size:13px;color:var(--subtle)}
-.gs .plan-interfaces div+div,.gs .plan-row+.plan-row {border-top:1px solid #e8edf0}
-.gs .plan-interfaces strong {font-weight:650;color:var(--accent)}
-.gs .plan-interfaces span {text-align:right}
-.gs .plan-interfaces+.plan-command,.gs .plan-interfaces+p {margin-top:16px}
+.gs .plan-row+.plan-row {border-top:1px solid #e8edf0}
 .gs .planner .plan-command {display:flex;align-items:center;justify-content:space-between;gap:15px;padding:14px 16px;margin:13px 0 0;background:#112637;border-radius:9px}
 .gs .planner .plan-command code {color:#eef6fb;line-height:1.65;overflow-wrap:anywhere}
 .gs .planner .plan-command button:not(.btn) {flex:none;white-space:nowrap;color:#7be6d0;border:1px solid #476975;border-radius:6px;padding:0 9px;font-size:12px}
@@ -249,7 +244,7 @@ body {
 .gs .planner .plan-row-actions button[phx-click=remove] {color:#a13528}
 .gs .plan-list {max-height:460px;overflow:auto}
 .gs #plan-review,.gs .plan-next {margin-top:16px}
-.gs #policy-json {font:13px/1.55 ui-monospace,monospace;padding:12px 14px;background:#f3f7f9;color:#16324a;border-radius:7px;overflow:auto;max-height:240px;white-space:pre-wrap;margin-top:12px}
+.gs #policy-json,.gs #bundle-json,.gs #policy-preview pre {font:13px/1.55 ui-monospace,monospace;padding:12px 14px;background:#f3f7f9;color:#16324a;border-radius:7px;overflow:auto;max-height:240px;white-space:pre-wrap;margin-top:12px}
 .gs .plan-clipboard:not(:empty) {position:fixed;inset:auto 18px 18px auto;max-width:calc(100vw - 36px);background:#112637;color:#fff;border-radius:8px;padding:10px 16px;z-index:2}
 @media(max-width:920px) {
   .gs .mast-inner {gap:22px}
@@ -266,13 +261,12 @@ body {
 @media(max-width:540px) {
   .gs .plan-top {gap:10px;margin-bottom:14px}
   .gs .plan-tabs {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%}
+  .gs #change-planner .plan-tabs {grid-template-columns:repeat(2,minmax(0,1fr))}
   .gs .planner .plan-tabs button:not(.btn) {padding:7px 0;font-size:13px}
   .gs .plan-mode {font-size:12px}
   .gs .plan-kinds {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
   .gs .plan-pair {gap:12px}
   .gs .planner input,.gs .planner select,.gs .planner textarea {font-size:16px}
-  .gs .plan-interfaces div {grid-template-columns:auto 1fr;gap:3px 14px}
-  .gs .plan-interfaces span {text-align:left;grid-column:1/-1}
   .gs .planner .plan-command {flex-wrap:wrap;gap:9px}
 }
 @media(max-width:430px) {
@@ -289,8 +283,58 @@ body {
 .gs .edit-approval .plan-buttons {gap:8px}
 .gs .edit-approval button[value=cancel] {background:#7a4034}
 
+/* Ordered deployment and proposed topology */
+.gs .queued-count {margin-left:6px;padding:0 6px;border-radius:10px;background:#c8ede6;color:#17564d;font-size:12px}
+.gs .queued-link {display:block;margin-top:10px}
+.gs .network-tree {margin:18px 0 14px;border-radius:10px;background:#f5f8fa;border:1px solid #e0e9ec;padding:18px}
+.gs .network-tree figcaption,.gs .network-tree small,.gs .topology-root,.gs .interface-node,.gs .draft-node,.gs .route-edge {display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap}
+.gs .network-tree figcaption {justify-content:space-between;font-size:15px;font-weight:650;margin-bottom:16px}
+.gs .network-tree small {font-size:12px;font-weight:500;color:var(--subtle);gap:6px}
+.gs .network-tree i {width:8px;height:8px;background:#0f8372;border-radius:50%}
+.gs .network-tree i.proposed {background:#c07719;margin-left:5px}
+.gs .topology-root {font-size:13px;font-weight:630;color:#fff;background:#173448;padding:8px 12px;width:fit-content;border-radius:8px;gap:8px}
+.gs .topology-root svg {color:#6cdeca}
+.gs .network-branches {list-style:none;max-height:300px;overflow:auto;margin:0;padding:0 0 2px 20px}
+.gs .network-branches li {position:relative;padding:10px 0 0 22px}
+.gs .network-branches li:before,.gs .network-branches li:after {content:"";position:absolute;left:0;top:0;border-left:2px solid #9fb8bf}
+.gs .network-branches li:before {height:30px;width:22px;border-bottom:2px solid #9fb8bf;border-bottom-left-radius:10px}
+.gs .network-branches li:not(:last-child):after {height:100%}
+.gs .interface-node {border-radius:7px;background:#fff;border:1px solid #cce2dc;padding:9px 12px;font-size:13px;gap:4px 9px}
+.gs .interface-node:before {content:"";height:7px;width:7px;background:#0f8372;border-radius:50%}
+.gs .interface-node strong {color:#006e65;font-weight:650}
+.gs .interface-node span {margin-left:auto;color:var(--subtle);font-size:12px}
+.gs .network-tree code,.gs .queue-detail code {font-size:13px}
+.gs .draft-node,.gs .route-edge {border-left:3px solid #c07719;background:#fff3df;border-radius:5px;padding:7px 10px;font-size:13px;color:#764514;margin-top:6px}
+.gs .draft-node {margin-left:14px}
+.gs .route-nodes {margin-top:12px;padding-top:6px;border-top:1px solid var(--line)}
+.gs .route-edge code:last-child {margin-left:auto}
+.gs .network-queue {margin:8px 0 16px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.gs .queue-detail {color:var(--subtle);margin-top:3px}
+.gs .network-queue .plan-row {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+.gs .network-queue .plan-row-actions {grid-column:2;grid-row:1/3}
+.gs .network-queue .plan-row-actions button:not(.btn),.gs .plan-row-actions button[phx-click=up]:not(.btn),.gs .plan-row-actions button[phx-click=down]:not(.btn) {min-width:28px}
+.gs .planner .network-queue button[phx-value-move=remove]:not(.btn) {color:#a13528}
+.gs .plan-import {border-top:1px solid var(--line);margin-top:16px;padding-top:14px}
+.gs .plan-import summary {cursor:pointer;color:var(--accent);font-weight:600;font-size:14px}
+.gs .rule-title {display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px}
+.gs .rule-index {font-size:12px;min-width:18px;color:var(--subtle);font-variant-numeric:tabular-nums}
+.gs .rule-action {display:inline-block;font-size:11px;font-weight:670;letter-spacing:.04em;text-transform:uppercase;border-radius:5px;padding:3px 7px}
+.gs .rule-action.pass {background:#dff4ee;color:#086358}
+.gs .rule-action.block {background:#ffede8;color:#a13528}
+.gs .rule-refs {color:var(--subtle)}
+.gs .planner .plan-row-actions button[phx-click=up]:not(.btn),.gs .planner .plan-row-actions button[phx-click=down]:not(.btn),.gs .network-queue .plan-row-actions button[phx-value-move=up]:not(.btn),.gs .network-queue .plan-row-actions button[phx-value-move=down]:not(.btn) {font-size:18px}
+@media(max-width:940px) {
+ .gs .network-queue .plan-row {display:block}
+ .gs .network-tree {padding:14px}
+ .gs .network-branches {padding-left:12px}
+ .gs .network-branches li {padding-left:16px}
+ .gs .network-branches li:before {width:16px}
+ .gs .interface-node span {width:100%}
+ .gs .route-edge code:last-child {margin-left:0}
+}
+
 /* Service management */
-.gs .service-panel .profile-text {white-space:pre-wrap;word-break:break-all;overflow:auto;max-height:20rem;overflow-wrap:anywhere;font:13px/1.55 ui-monospace,monospace;padding:14px 16px;border-radius:8px;background:#112637;color:#e6f5fa}
+.gs .planner .profile-text {white-space:pre-wrap;word-break:break-all;overflow:auto;max-height:20rem;overflow-wrap:anywhere;font:13px/1.55 ui-monospace,monospace;padding:14px 16px;border-radius:8px;background:#112637;color:#e6f5fa}
 .gs .service-panel .plan-kinds {display:flex}
 .gs .service-panel .edit-approval {margin-bottom:12px}
 .gs .service-row,.gs #service-audit li {display:flex;align-items:center;justify-content:space-between;gap:6px 14px;padding:11px 0;flex-wrap:wrap;border-top:1px solid var(--line)}
@@ -310,8 +354,8 @@ body {
 .gs .profile-entry {background:#f4f7f9;border-radius:9px;margin-top:10px;padding:14px}
 .gs .profile-entry .plan-pair label:first-child:nth-last-child(3) {grid-column:1/-1}
 .gs .planner .profile-entry button:not(.btn) {display:block;margin:7px 0 -6px auto;font-size:13px;color:#a13528}
-.gs .service-panel .profile-diff {padding-inline:0;white-space:normal;margin-top:10px}
-.gs .service-panel .profile-diff span {display:block;white-space:pre-wrap;padding:0 12px}
+.gs .planner .profile-diff {padding-inline:0;white-space:normal;margin-top:10px}
+.gs .planner .profile-diff span {display:block;white-space:pre-wrap;padding:0 12px}
 .gs .profile-diff .del {color:#ffd0ce;background:#4e3035}
 .gs .profile-diff .ins {color:#adf5cd;background:#124645}
 .gs .service-panel .edit-approval button:is([value=profile_deploy], [value=batch_deploy]) {background:#7a4034}

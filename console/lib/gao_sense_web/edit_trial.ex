@@ -4,15 +4,16 @@ defmodule GaoSenseWeb.EditTrial do
   one-use form nonce. Bind each request to the last server-side review.
   """
 
-  alias GaoSenseWeb.{EditClient, NetworkPlan, Source}
+  alias GaoSenseWeb.{EditClient, NetworkBundle, NetworkPlan, Source}
 
-  @derive {Inspect, except: [:ticket]}
+  @derive {Inspect, except: [:ticket, :bundle]}
   defstruct [
     :nonce,
     :revision,
     :durable,
     :digest,
     :ticket,
+    :bundle,
     :deadline,
     :working,
     :feedback,
@@ -22,7 +23,7 @@ defmodule GaoSenseWeb.EditTrial do
   def new(feedback \\ nil), do: invalidate(%__MODULE__{feedback: feedback})
 
   def invalidate(s) do
-    %{s | nonce: Base.url_encode64(:crypto.strong_rand_bytes(16)), digest: nil}
+    %{s | nonce: Base.url_encode64(:crypto.strong_rand_bytes(16)), digest: nil, bundle: nil}
   end
 
   def prepare(%{gate: s} = a, %{
@@ -72,6 +73,30 @@ defmodule GaoSenseWeb.EditTrial do
     end
   end
 
+  defp request(action, %{section: "deployment", review: json} = a) when is_binary(json) do
+    with {:ok, ^json} <- NetworkBundle.export(a.bundle, a.plan, a.context) do
+      case {action, a.gate.bundle} do
+        {"bundle_plan", nil} ->
+          {:ok, ["bundle_plan", a.gate.revision, json], nil}
+
+        {"bundle_trial", %{digest: digest}} ->
+          {:ok, ["bundle_trial", a.gate.revision, digest, json],
+           "Network deployment · SHA-256 " <> digest}
+
+        _ ->
+          :ignore
+      end
+    end
+  end
+
+  defp request("policy_current", %{
+         section: "policy",
+         candidate: nil,
+         review: nil,
+         gate: %{durable: true}
+       }),
+       do: {:ok, ["policy_current"], nil}
+
   defp request(action, %{section: "policy", review: json} = a) when is_binary(json) do
     with {:ok, ^json} <- NetworkPlan.export(a.plan, a.context.assignments) do
       case {action, a.gate.digest} do
@@ -93,6 +118,16 @@ defmodule GaoSenseWeb.EditTrial do
   def finish(%{working: "status"}, {:ok, %{revision: rev, durable: durable}}),
     do: %{new() | revision: rev, durable: durable}
 
+  def finish(%{working: "policy_current"} = s, {:ok, %{policy: _, digest: _}}),
+    do: %{invalidate(s) | working: nil}
+
+  def finish(%{working: "policy_current"} = s, {:error, :snapshot}),
+    do: %{invalidate(s) | working: nil, feedback: "No editable confirmed policy is available."}
+
+  def finish(%{working: "bundle_plan"} = s, {:ok, %{digest: digest} = bundle})
+      when is_binary(digest),
+      do: %{invalidate(s) | working: nil, bundle: bundle}
+
   def finish(%{working: "plan"} = s, {:ok, sha}) when is_binary(sha),
     do: %{invalidate(s) | working: nil, digest: sha}
 
@@ -100,7 +135,7 @@ defmodule GaoSenseWeb.EditTrial do
         %{working: verb, revision: rev} = s,
         {:ok, %{id: id, remaining_ms: ms, revision: rev}}
       )
-      when verb in ~w(persist restore firewall) do
+      when verb in ~w(persist restore firewall bundle_trial) do
     %{invalidate(s) | ticket: id, deadline: now() + ms, working: nil}
   end
 
@@ -131,6 +166,12 @@ defmodule GaoSenseWeb.EditTrial do
 
   def finish(_, {:error, :busy}),
     do: new("The watchdog is busy or recovering. Check status again later.")
+
+  def finish(_, {:error, :rolled_back}),
+    do: new("The deployment failed and the watchdog restored the previous state.")
+
+  def finish(_, {:error, :validation}),
+    do: new("Validation failed. Check the network order, policy and saved profiles.")
 
   def finish(_, {:error, :anchor}),
     do: new("The managed PF anchor is unavailable. Check the local configuration.")

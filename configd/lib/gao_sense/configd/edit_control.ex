@@ -117,6 +117,7 @@ defmodule GaoSense.Configd.EditControl do
   defp dispatch(["status"] = args, request, _), do: request.(args)
 
   defp dispatch(["audit"] = args, request, _), do: request.(args)
+  defp dispatch(["policy_current"] = args, request, _), do: request.(args)
 
   defp dispatch(["service", name, verb] = args, request, _)
        when name != "unbound" and verb in ~w(start restart stop reload) and
@@ -126,6 +127,14 @@ defmodule GaoSense.Configd.EditControl do
       _ -> {:error, :invalid_request}
     end
   end
+
+  defp dispatch(["bundle_plan", rev, data] = args, request, _)
+       when byte_size(rev) in 1..19 and byte_size(data) in 1..65_536,
+       do: request.(args)
+
+  defp dispatch(["bundle_trial", rev, sha, data] = args, request, _)
+       when byte_size(rev) in 1..19 and byte_size(sha) == 64 and byte_size(data) in 1..65_536,
+       do: request.(args)
 
   defp dispatch(["profile_plan", service, json] = args, request, _)
        when service in ~w(unbound dnsmasq kea) and byte_size(json) in 1..4096,

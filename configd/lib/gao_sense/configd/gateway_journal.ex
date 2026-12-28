@@ -5,7 +5,8 @@ defmodule GaoSense.Configd.GatewayJournal do
   filesystem directory is private to the independent watchdog.
   """
   import Bitwise, only: [band: 2]
-  alias GaoSense.Configd.{GatewayAdapter, NetworkAdapter, PFAnchor}
+  alias GaoSense.Configd.{GatewayAdapter, GatewayBundle, NetworkAdapter, PFAnchor}
+  @bytes 131_072
 
   @max 9_223_372_036_854_775_807
   @limit 16
@@ -39,8 +40,17 @@ defmodule GaoSense.Configd.GatewayJournal do
     }
 
     # The active policy and its inverse outlive the bounded change history.
-    if op["action"] == "firewall", do: Map.put(next, :policy, op), else: next
+    case policy_of(op) do
+      nil -> next
+      pf -> Map.put(next, :policy, pf)
+    end
   end
+
+  defp policy_of(%{"action" => "bundle", "policy" => pf}), do: pf
+  defp policy_of(%{"action" => "firewall"} = op), do: op
+  defp policy_of(_), do: nil
+
+  def validate(%{"action" => "bundle"} = op), do: GatewayBundle.validate(op)
 
   def validate(
         %{"network" => op, "before" => old, "after" => new, "publishing" => phase} = record
@@ -72,7 +82,7 @@ defmodule GaoSense.Configd.GatewayJournal do
         :empty
 
       {:ok, %{type: :regular, uid: ^uid, links: 1, mode: mode, size: size}}
-      when band(mode, 0o7777) == 0o600 and size in 37..16384 ->
+      when band(mode, 0o7777) == 0o600 and size in 37..@bytes ->
         {:ok, <<"GGW1", digest::binary-size(32), body::binary>>} = File.read(path)
         ^digest = :crypto.hash(:sha256, body)
         [revision, history, pending | policy] = JSON.decode!(body)
@@ -86,7 +96,7 @@ defmodule GaoSense.Configd.GatewayJournal do
 
         if pending != nil, do: :ok = validate(pending)
         record = %{revision: revision, history: history, pending: pending}
-        last = Enum.find(history, &(&1["action"] == "firewall"))
+        last = Enum.find_value(history, &policy_of/1)
 
         case policy do
           [] when is_nil(last) ->
@@ -109,7 +119,8 @@ defmodule GaoSense.Configd.GatewayJournal do
     bytes = "GGW1" <> :crypto.hash(:sha256, body) <> body
     tmp = path <> "." <> Base.url_encode64(:crypto.strong_rand_bytes(16))
 
-    with ^old <- read(path),
+    with true <- byte_size(bytes) <= @bytes,
+         ^old <- read(path),
          {:ok, fd} <- File.open(tmp, [:raw, :binary, :write, :exclusive]) do
       try do
         written =

@@ -17,6 +17,14 @@ defmodule GaoSense.Configd.PFPlanTest do
   @data File.read!(@external_resource)
   @plan JSON.decode!(@data)
 
+  test "editable checkpoints round-trip aliases, filter rules and both NAT forms" do
+    assert {:ok, %{content: bytes}} = PFPreviewCLI.build(@xml, @data)
+    assert {:ok, %{policy: @plan, sha256: sha}} = PFPreviewCLI.editable(@xml, bytes)
+    assert sha == digest(bytes)
+    assert {:error, :stale_preview} = PFPreviewCLI.editable(@xml, bytes <> "pass all\n")
+    assert {:error, :no_snapshot} = PFPreviewCLI.editable(@xml, "# Empty GaoSense anchor\n")
+  end
+
   test "the same operator transfer used by VNET resolves devices from the appliance" do
     assert :ok = FirewallPlan.validate(@plan)
 

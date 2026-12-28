@@ -107,7 +107,7 @@ defmodule GaoSense.Configd.ApplianceRegistry do
          "type" => "script_output",
          "allowed_groups" => "wheel,wwwonly"
        }},
-      {"system.sensors", :local, :filter,
+      {"system.sensors", :native, :system_public,
        %{
          "command" =>
            "sysctl -aF | awk -F \": \" '$2 ~ \"^IK\" { print $1 }' | grep -v -e \"\\._\" -e \"\\.ctt\" -e \"\\.[pt][m012]\" -e \"\\.tjmax\" | sort",
@@ -134,7 +134,7 @@ defmodule GaoSense.Configd.ApplianceRegistry do
          "parameters" => "list",
          "type" => "script_output"
        }},
-      {"zfs.snapshot.supported", :local, :filter,
+      {"zfs.snapshot.supported", :native, :system_public,
        %{
          "command" => "/usr/local/opnsense/scripts/system/bectl.py",
          "parameters" => "is_supported",

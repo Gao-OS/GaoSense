@@ -169,7 +169,8 @@ defmodule GaoSense.Configd.ActionRegistry do
                 GaoSense.Configd.InspectionRegistry.definitions() ++
                 GaoSense.Configd.ApplianceRegistry.definitions() ++
                 GaoSense.Configd.OperatorRegistry.definitions() ++
-                GaoSense.Configd.ReportRegistry.definitions() ++ @changes ++ @network
+                GaoSense.Configd.ReportRegistry.definitions() ++
+                GaoSense.Configd.ReconcileRegistry.definitions() ++ @changes ++ @network
   @definitions Enum.reduce(@additional, @standard, fn {name, mode, handler, options}, acc ->
                  [topic, _] = String.split(name, ".", parts: 2)
                  if Map.has_key?(acc, name), do: raise("Duplicate action #{name}")

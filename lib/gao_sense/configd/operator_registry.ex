@@ -39,7 +39,7 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "parameters" => "%s",
          "type" => "script_output"
        }},
-      {"firmware.changelog.html", :local, :filter,
+      {"firmware.changelog.html", :native, :firmware_public,
        %{
          "command" => "/usr/local/opnsense/scripts/firmware/launcher.sh",
          "parameters" => "-u changelog html %s",
@@ -57,7 +57,7 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "parameters" => "-u changelog list",
          "type" => "script_output"
        }},
-      {"firmware.changelog.text", :local, :filter,
+      {"firmware.changelog.text", :native, :firmware_public,
        %{
          "command" => "/usr/local/opnsense/scripts/firmware/launcher.sh",
          "parameters" => "-u changelog text %s",

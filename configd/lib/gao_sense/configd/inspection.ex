@@ -240,6 +240,26 @@ defmodule GaoSense.Configd.Inspection do
     end
   end
 
+  # Read daemon-controlled paths only as Unbound. One extra byte makes
+  # oversized files fail the Limited collector rather than parse a prefix.
+  def read(:dnsbl),
+    do:
+      command(
+        ~w(/usr/sbin/chroot -u unbound -g unbound -G unbound / /usr/bin/head -c 2097153 /var/unbound/data/dnsbl.json)
+      )
+
+  def read(:devices) do
+    with {:unix, :freebsd} <- :os.type(),
+         {:ok, [_ | _] = rows} <- :inet.getifaddrs() do
+      Map.new(rows, fn {name, attrs} ->
+        addresses = for {:addr, ip} <- attrs, is_tuple(ip), do: to_string(:inet.ntoa(ip))
+        {to_string(name), addresses}
+      end)
+    else
+      _ -> throw(:unavailable)
+    end
+  end
+
   def read(:internal), do: regular("/tmp/rules_internal.json", true)
   def read(:leases), do: regular("/var/db/dnsmasq.leases", false)
 

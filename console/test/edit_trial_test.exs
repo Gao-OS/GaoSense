@@ -1,6 +1,6 @@
 defmodule GaoSenseWeb.EditTrialTest do
   use ExUnit.Case, async: false
-  alias GaoSenseWeb.{EditClient, EditTrial, NetworkPanel, Source}
+  alias GaoSenseWeb.{EditClient, EditTrial, NetworkBundle, NetworkPanel, Source}
 
   @login String.duplicate("a", 28)
   @secret String.duplicate("s", 28)
@@ -36,7 +36,12 @@ defmodule GaoSenseWeb.EditTrialTest do
 
     compat = %{
       config: %{interfaces: [%{id: "lan", device: "igb0", enabled: true}]},
-      actions: [%{support: "local", name: "interface.reconfigure"}],
+      actions:
+        for(
+          name <-
+            ~w(interface.reconfigure interface.vlan.configure interface.routes.configure filter.reload),
+          do: %{support: "local", name: name}
+        ),
       imported_at: 1
     }
 
@@ -169,35 +174,201 @@ defmodule GaoSenseWeb.EditTrialTest do
     refute render(reply(trial, {:error, "private gateway output"})) =~ "private gateway output"
   end
 
-  test "one framed request with strict reply validation and no retry after lost acknowledgement" do
-    opts = [:binary, active: false, packet: 4, ip: {127, 0, 0, 1}]
-    {:ok, listener} = :gen_tcp.listen(0, opts)
-    {:ok, port} = :inet.port(listener)
+  test "reading a checkpoint requires separate approval and explicit draft replacement", %{
+    panel: p
+  } do
+    p = p |> ready() |> section("policy")
+    assert render(p) =~ "Read confirmed policy"
+    plan = submit(p, %{"action" => "pass", "port" => "443"}).assigns.plan
+    loading = decision(p, "policy_current", %{"policy" => plan})
+    assert loading.assigns.gate.working == "policy_current"
+    failed = reply(loading, {:error, :snapshot})
+    assert render(failed) =~ "No editable confirmed policy"
+    refute failed.assigns.candidate
+    stale = reply(loading, {:error, :stale})
+    refute stale.assigns.gate.revision
+    wrong = put_in(plan, ["rules", Access.at(0), "interface"], "opt99")
+    rejected = reply(loading, {:ok, %{policy: wrong, digest: @digest}})
+    assert rejected.assigns.notice
+    refute rejected.assigns.candidate
 
+    candidate = reply(loading, {:ok, %{policy: plan, digest: @digest}})
+    assert candidate.assigns.plan == p.assigns.plan
+    refute candidate.assigns.review
+    refute candidate.assigns.gate.digest
+    assert render(candidate) =~ "Confirmed PF SHA-256"
+    assert render(candidate) =~ @digest
+    refute decision(candidate, "firewall").assigns.gate.working
+    imported = event(candidate, "replace-policy", %{"nonce" => candidate.assigns.gate.nonce})
+    assert imported.assigns.plan == plan
+    refute imported.assigns.candidate
+    refute imported.assigns.gate.digest
+    reviewed = event(imported, "review", %{})
+    assert render(reviewed) =~ "Check policy"
+    refute decision(reviewed, "firewall").assigns.gate.working
+    assert decision(reviewed, "plan").assigns.gate.working == "plan"
+  end
+
+  test "checkpoint reads reject unconfirmed plans and unexpected fields on the wire", %{panel: p} do
+    plan =
+      p
+      |> ready()
+      |> section("policy")
+      |> submit(%{"port" => "443"})
+      |> Map.fetch!(:assigns)
+      |> Map.fetch!(:plan)
+
+    good = %{"policy" => plan, "sha256" => @digest}
+
+    for {result, expected} <- [
+          {good, {:ok, %{policy: plan, digest: @digest}}},
+          {%{good | "sha256" => "bad"}, {:error, :unknown}},
+          {Map.put(good, "unexpected", "extra"), {:error, :unknown}},
+          {put_in(good["policy"]["rules"], []), {:error, :unknown}}
+        ] do
+      assert exchange(["policy_current"], [1, "ok", result]) == expected
+    end
+
+    transient =
+      p
+      |> decision("status")
+      |> reply({:ok, %{revision: "7", durable: false}})
+      |> section("policy")
+
+    refute render(transient) =~ "Read confirmed policy"
+    refute decision(transient, "policy_current").assigns.gate.working
+  end
+
+  defp bundle(p) do
+    p
+    |> ready()
+    |> section("policy")
+    |> submit(%{"port" => "23"})
+    |> section("network")
+    |> event("operation", %{"operation" => "gateway-add"})
+    |> submit(%{"name" => "GS_LAN", "gateway" => "192.0.2.2"})
+    |> section("deployment")
+    |> submit(%{"revision" => "99", "policy" => "true", "services" => "unbound.kea"})
+  end
+
+  defp preview(p) do
+    %{"network" => queue} = JSON.decode!(p.assigns.review)
+
+    %{
+      "sha256" => @digest,
+      "revision" => 7,
+      "network" => queue,
+      "policy" => String.duplicate("3", 64),
+      "profiles" => [
+        %{"service" => "unbound", "previous" => "", "content" => "resolver-configuration"},
+        %{"service" => "kea", "previous" => "old", "content" => "new"}
+      ]
+    }
+  end
+
+  test "deployment binds the exact queue, PF plan, services, server revision and one-use approval",
+       %{panel: p} do
+    review = bundle(p)
+    assert JSON.decode!(review.assigns.review)["services"] == ~w(unbound kea)
+    assert render(review) =~ "Validate deployment"
+    refute decision(review, "bundle_trial", %{"sha256" => @digest}).assigns.gate.working
+    checked = NetworkBundle.decode(["bundle_plan", "7", review.assigns.review], preview(review))
+    verified = review |> decision("bundle_plan") |> reply(checked)
+    assert render(verified) =~ "Start 60s trial"
+    assert render(verified) =~ "resolver-configuration"
+    refute inspect(verified.assigns.gate) =~ "resolver-configuration"
+
+    refute decision(verified, "bundle_trial", %{"nonce" => review.assigns.gate.nonce}).assigns.gate.working
+
+    stale = event(verified, "change", %{"fields" => %{"services" => "dnsmasq"}})
+    refute stale.assigns.gate.bundle
+    refute decision(stale, "bundle_trial").assigns.gate.working
+
+    trial = verified |> decision("bundle_trial") |> reply(@trial)
+    assert trial.assigns.gate.ticket == @ticket
+    refute render(trial) =~ @ticket
+    refute trial.assigns.gate.bundle
+    assert trial |> decision("cancel") |> reply(:ok) |> render() =~ "Trial cancelled"
+    confirmed = trial |> decision("confirm") |> reply(:ok)
+    assert confirmed.assigns.bundle.queue == []
+    assert render(confirmed) =~ "Change confirmed"
+  end
+
+  test "mismatched deployments and incomplete or malformed profile projections are unusable", %{
+    panel: p
+  } do
+    reviewed = bundle(p)
+    args = ["bundle_plan", "7", reviewed.assigns.review]
+    good = preview(reviewed)
+    assert {:ok, _} = NetworkBundle.decode(args, good)
+    [first, second] = good["profiles"]
+
+    for mismatch <- [
+          %{good | "revision" => 8},
+          %{good | "sha256" => "raw"},
+          %{good | "network" => []},
+          %{good | "policy" => nil},
+          %{good | "profiles" => [second, first]},
+          %{good | "profiles" => [first]},
+          %{good | "profiles" => [first, second, first]},
+          %{good | "profiles" => [first, %{second | "content" => "old"}]},
+          %{good | "profiles" => [first, %{second | "content" => "\0"}]},
+          %{good | "profiles" => [first, Map.put(second, "private", @secret)]}
+        ] do
+      assert {:error, :unknown} == NetworkBundle.decode(args, mismatch)
+    end
+  end
+
+  test "leaving the page or refreshing the import during deployment review discards the reply", %{
+    panel: p,
+    state: state
+  } do
+    review = bundle(p)
+    waiting = decision(review, "bundle_plan")
+    checked = NetworkBundle.decode(["bundle_plan", "7", review.assigns.review], preview(review))
+
+    for changed <- [%{state | active: false}, put_in(state.snapshot.compat.imported_at, 2)] do
+      {:ok, changed} = NetworkPanel.update(changed, waiting)
+      {:ok, returned} = NetworkPanel.update(state, changed)
+      stale = reply(returned, checked)
+      refute stale.assigns.gate.bundle
+      refute stale.assigns.review
+      refute decision(stale, "bundle_trial").assigns.gate.working
+    end
+  end
+
+  test "one framed request with strict reply validation and no retry after lost acknowledgement" do
     for {result, expected} <- [
           {[1, "ok", %{id: @ticket, remaining_ms: 50_000, revision: 7}], @trial},
           {[1, "ok", %{id: "malformed", remaining_ms: 50_000, revision: 7}], {:error, :unknown}},
           {[1, "error", "denied"], {:error, :denied}},
           {nil, {:error, :unknown}}
         ] do
-      args = ["restore", "7"]
-
-      server =
-        Task.async(fn ->
-          {:ok, peer} = :gen_tcp.accept(listener, 1500)
-          {:ok, packet} = :gen_tcp.recv(peer, 0, 1500)
-          assert [1, @secret, ^args] = JSON.decode!(packet)
-          if result, do: :ok = :gen_tcp.send(peer, JSON.encode!(result))
-          :gen_tcp.close(peer)
-        end)
-
-      {:ok, client} = :gen_tcp.connect({127, 0, 0, 1}, port, opts, 1500)
-      assert EditClient.exchange(client, @secret, args) == expected
-      :gen_tcp.close(client)
-      Task.await(server)
+      assert exchange(["restore", "7"], result) == expected
     end
 
-    :gen_tcp.close(listener)
     assert EditTrial.finish(EditTrial.new(), {:error, :unknown}).feedback
+  end
+
+  defp exchange(args, result) do
+    opts = [:binary, active: false, packet: 4, ip: {127, 0, 0, 1}]
+    {:ok, listener} = :gen_tcp.listen(0, opts)
+    {:ok, port} = :inet.port(listener)
+
+    server =
+      Task.async(fn ->
+        {:ok, peer} = :gen_tcp.accept(listener, 1500)
+        {:ok, packet} = :gen_tcp.recv(peer, 0, 1500)
+        assert [1, @secret, ^args] = JSON.decode!(packet)
+        if result, do: :ok = :gen_tcp.send(peer, JSON.encode!(result))
+        :gen_tcp.close(peer)
+      end)
+
+    {:ok, client} = :gen_tcp.connect({127, 0, 0, 1}, port, opts, 1500)
+    decoded = EditClient.exchange(client, @secret, args)
+    :gen_tcp.close(client)
+    Task.await(server)
+    :gen_tcp.close(listener)
+    decoded
   end
 end

@@ -184,7 +184,7 @@ defmodule GaoSenseWeb.ServiceRecords do
     """
   end
 
-  defp comparison(assigns) do
+  def comparison(assigns) do
     ~H"""
     <div>
       <p :if={@change.previous == @change.content}>The files are identical.</p>

@@ -1,21 +1,27 @@
 defmodule GaoSense.Configd.NetworkXML do
   @moduledoc """
-  Project one validated network trial onto an OPNsense config.xml in memory.
-  Only a static primary address or one owned VLAN / route may change. The
-  caller is responsible for the runtime trial and conditional file commit.
+  Project validated network edits onto an OPNsense config.xml in memory.
+  Each step changes one static address or one owned VLAN, gateway or route.
+  The caller handles the runtime trial and conditional file commit.
   """
   alias GaoSense.Configd.{Config, NetworkAdapter}
   alias __MODULE__.Splice
 
   @spec edit(binary(), map()) :: {:ok, binary()} | {:error, atom()}
-  def edit(xml, op) do
-    with :ok <- NetworkAdapter.validate(op),
+  def edit(xml, op), do: edit_batch(xml, [op])
+
+  # Bound full SAX parses to two even for the largest batch. Resolve
+  # dependencies against the expected tree at each step and verify
+  # that the final byte-level edits reproduce this tree exactly.
+  @doc false
+  def edit_batch(xml, ops) do
+    with true <- Enum.all?(ops, &(validate(&1) == :ok)),
          {:ok, tree} <- Config.parse(xml),
-         {path, index, patch, expected} = plan(tree, op),
-         candidate = Splice.edit(xml, path, index, patch),
+         {candidate, expected} = Enum.reduce(ops, {xml, tree}, &splice/2),
          {:ok, ^expected} <- Config.parse(candidate) do
       {:ok, candidate}
     else
+      false -> {:error, :invalid_parameters}
       {:error, reason} -> {:error, reason}
       _ -> {:error, :network_config_conflict}
     end
@@ -23,6 +29,15 @@ defmodule GaoSense.Configd.NetworkXML do
     # Reject missing, repeated, unsupported and ambiguous XML. Never return
     # exception details: unmatched values can contain private configuration.
     _ -> {:error, :network_config_conflict}
+  end
+
+  defp splice(op, {xml, tree}) do
+    {path, index, patch, expected} = plan(tree, op)
+    {Splice.edit(xml, path, index, patch), expected}
+  end
+
+  defp validate(op) do
+    if NetworkAdapter.valid_gateway?(op), do: :ok, else: NetworkAdapter.validate(op)
   end
 
   defp plan(tree, %{"action" => "address-set"} = op) do
@@ -63,6 +78,62 @@ defmodule GaoSense.Configd.NetworkXML do
     # FreeBSD first creates parent.tag, then renames it to vlan0.tag.
     names = [device, parent <> "." <> tag]
     change_row(tree, op, {"vlans", "1.0.0", "vlan"}, fields, conflict, names)
+  end
+
+  defp plan(tree, %{"action" => action, "target" => name, "address" => ip} = op)
+       when action in ["gateway-add", "gateway-delete"] do
+    # Stock 26.7 falls back to legacy gateways when the MVC list is empty.
+    # Do not hide or reactivate a legacy list by changing the MVC section.
+    [] = Config.select(tree, ~w(gateways gateway_item))
+    [interfaces] = Config.select(tree, ["interfaces"])
+    next_hop = ipv4(ip)
+
+    [nic] =
+      Enum.filter(children(interfaces), fn nic ->
+        local = field(nic, "ipaddr")
+
+        if is_binary(local) and String.contains?(local, ".") do
+          {low, high} = range(local <> "/" <> field(nic, "subnet"))
+          low < next_hop and next_hop < high
+        end
+      end)
+
+    device = field(nic, "if")
+    true = Regex.match?(~r/\A[a-z][a-z0-9_.-]{0,14}\z/, device)
+    ^nic = assigned(tree, device)
+    local = field(nic, "ipaddr")
+    {low, high, own, bits} = NetworkAdapter.network(local <> "/" <> field(nic, "subnet"))
+    true = bits in 8..30 and low < own and own < high and own != next_hop
+    false = directly_connected?(tree, {low, high}, nic)
+    false = in_pool?(tree, ip)
+    false = Enum.any?(Config.select(tree, ~w(virtualip vip)), &(field(&1, "subnet") == ip))
+
+    fields = [
+      {"disabled", "0"},
+      {"name", name},
+      {"descr", "GaoSense"},
+      {"interface", nic.tag},
+      {"ipprotocol", "inet"},
+      {"gateway", ip},
+      {"defaultgw", "0"},
+      {"fargw", "0"},
+      {"monitor_disable", "1"},
+      {"priority", "255"},
+      {"weight", "1"}
+    ]
+
+    conflict = fn item ->
+      field(item, "gateway") == ip or String.upcase(field(item, "name"), :ascii) == name
+    end
+
+    change_row(
+      tree,
+      Map.put(op, "device", device),
+      {~w(OPNsense Gateways), "1.0.0", "gateway_item"},
+      fields,
+      conflict,
+      [name]
+    )
   end
 
   defp plan(tree, %{"action" => action} = op)
@@ -169,11 +240,22 @@ defmodule GaoSense.Configd.NetworkXML do
     uuid = row.attrs["uuid"]
     references = [uuid | references]
 
-    case Config.select(tree, [section]) do
+    path = List.wrap(section)
+    parent = Enum.drop(path, -1)
+
+    case Config.select(tree, path) do
       [] ->
         true = adding
         unused!(tree, references)
-        append(tree, [], %Config{tag: section, attrs: %{"version" => version}, content: [row]})
+        node = %Config{tag: List.last(path), attrs: %{"version" => version}, content: [row]}
+
+        case Config.select(tree, parent) do
+          [_] ->
+            append(tree, parent, node)
+
+          [] when parent == ["OPNsense"] ->
+            append(tree, [], %Config{tag: "OPNsense", attrs: %{}, content: [node]})
+        end
 
       [container] ->
         ^version = Config.attribute(container, "version")
@@ -184,14 +266,14 @@ defmodule GaoSense.Configd.NetworkXML do
         if adding do
           [] = matches
           unused!(tree, references)
-          append(tree, [section], row)
+          append(tree, path, row)
         else
           [owned] = matches
           ^row = %{owned | content: children(owned)}
           index = Enum.find_index(rows, &(&1 == owned))
-          expected = update(tree, [section], &remove(&1, owned))
+          expected = update(tree, path, &remove(&1, owned))
           unused!(expected, references)
-          {[section, tag], index, :delete, expected}
+          {path ++ [tag], index, :delete, expected}
         end
     end
   end

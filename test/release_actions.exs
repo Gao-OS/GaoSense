@@ -13,16 +13,17 @@ rows = Actions.summary(definitions)
 true = Enum.all?(rows, &ActionRegistry.valid?/1)
 
 counts = Enum.frequencies_by(rows, &ActionRegistry.support/1)
-%{native: 34, partial: 33, local: 105, catalog: 187} = counts
+%{native: 38, partial: 34, local: 124, catalog: 163} = counts
 IO.inspect(counts, label: "OPNsense 26.7 core release (359 actions)")
 
 # Missing definitions, different CLI arguments and changes to allowed_groups
 # must not silently gain a handler when the migration registry expands.
 unavailable = ~w(
-  dnsmasq.stop filter.add.table filter.delete.table filter.list.automatic_destination_nat
+  captiveportal.stop dnsmasq.stop filter.add.table filter.delete.table filter.list.automatic_destination_nat
   filter.list.automatic_source_nat filter.list.non_mvc_rules hostwatch.stop ids.stop
   interface.capture.view interface.list.media-opts interface.list.wlan-adapters interface.route.del
-  interface.wlan.regdomain kea.stop monit.fetch monit.stop netflow.collect.stop netflow.stop
+  interface.tap.configure interface.wlan.configure interface.wlan.regdomain kea.stop monit.fetch monit.stop
+  netflow.aggregate.stop netflow.collect.stop netflow.stop radvd.stop syslog.stop
   system.diag.activity system.diag.log system.diag.log_live system.diag.log_stream
   unbound.qstats.clients unbound.qstats.details unbound.qstats.query unbound.qstats.rolling
   unbound.qstats.totals unbound.stop

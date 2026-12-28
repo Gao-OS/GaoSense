@@ -79,7 +79,8 @@ defmodule GaoSense.Configd.PFPreviewCLI do
     _ -> {:error, :stale_preview}
   end
 
-  defp build(xml, plan) do
+  @doc false
+  def build(xml, plan) do
     with {:ok, policy} <- PFPlan.compile(xml, plan) do
       # Short comment lines stay within the PF parser's line limit.
       meta =
@@ -115,6 +116,21 @@ defmodule GaoSense.Configd.PFPreviewCLI do
          {:ok, ^rebuilt} <- verify_candidate(xml, rebuilt, digest(rebuilt)) do
       :ok
     else
+      _ -> {:error, :stale_preview}
+    end
+  end
+
+  # Recover only the typed source of a confirmed portable plan. Plain
+  # generated previews and arbitrary PF source are never editable input.
+  def editable(xml, bytes) do
+    with [_ | lines] <- String.split(bytes, "\n"),
+         [_ | _] = chunks <- for("# plan " <> part <- lines, do: part),
+         :ok <- revalidate(xml, bytes),
+         {:ok, json} when byte_size(json) in 1..65_536 <- Base.decode64(Enum.join(chunks)),
+         {:ok, plan} <- PFPlan.decode(json) do
+      {:ok, %{sha256: digest(bytes), policy: plan}}
+    else
+      [] -> {:error, :no_snapshot}
       _ -> {:error, :stale_preview}
     end
   end

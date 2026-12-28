@@ -119,6 +119,114 @@ defmodule GaoSense.Configd.ProfileDeploy do
     end
   end
 
+  # A gateway bundle holds this same durable undo stack open for the
+  # duration of the trial. Only the XML commit can release it.
+  @doc false
+  def bundle_prepare(_, [], _, _), do: {:ok, []}
+
+  def bundle_prepare(store, names, xml, candidate) do
+    with true <- valid?(names),
+         :ok <- PrivateFiles.directory(store),
+         {:ok, drafts} <- GaoSense.Configd.ProfileStore.candidates(store, names, xml),
+         # The same files must still render after the planned network edits.
+         {:ok, _} <- GaoSense.Configd.ProfileStore.candidates(store, names, candidate),
+         {:ok, plans} <- preflight(store, drafts),
+         true <- Enum.all?(plans, &(&1.new != &1.old)),
+         true <- fresh?(store, plans) do
+      {:ok, plans}
+    else
+      {:error, _} = err -> err
+      _ -> {:error, :invalid_parameters}
+    end
+  end
+
+  @doc false
+  def bundle_stage(_, []), do: :ok
+
+  def bundle_stage(store, plans) do
+    with false <- pending?(store),
+         :ok <- activate_all(store, plans),
+         true <- still_healthy?(plans) and fresh?(store, plans) do
+      :ok
+    else
+      _ -> {:error, :unconfirmed}
+    end
+  end
+
+  # The boot-local journal contains only hashes. Never copy the raw private
+  # profiles into history or infer permission from an unvalidated name.
+  defp stack_entries(store, refs) do
+    with {:ok, stack} <- load(store),
+         entries = Enum.reverse(stack),
+         true <-
+           Enum.map(entries, fn e ->
+             [e["name"], digest(e["old"]), digest(e["new"])]
+           end) == refs do
+      {:ok, entries}
+    else
+      _ -> {:error, :storage}
+    end
+  end
+
+  @doc false
+  def bundle_check(store, refs, xml) do
+    with {:ok, entries} <- stack_entries(store, refs) do
+      Enum.all?(entries, fn %{"name" => name, "new" => new, "old" => old} ->
+        sub = member(store, name)
+        adapter = driver(sub)
+
+        enabled?(sub) and journal(sub) == {:ok, old, nil} and
+          PrivateFiles.read(Path.join(sub.dir, "current.conf"), sub.uid, @max) == {:ok, new} and
+          match?({:ok, _}, adapter.preflight(sub, new, new, xml))
+      end)
+    else
+      _ -> false
+    end
+  end
+
+  @doc false
+  def bundle_finalize(_, []), do: :ok
+
+  def bundle_finalize(store, refs) do
+    if File.lstat(Path.join(store.dir, @undo)) == {:error, :enoent} do
+      # Already finalized before a lost acknowledgement.
+      if Enum.all?(refs, fn [name, _, sha] ->
+           case journal(member(store, name)) do
+             {:ok, bytes, nil} -> digest(bytes) == sha
+             _ -> false
+           end
+         end),
+         do: PrivateFiles.sync(store.dir),
+         else: {:error, :storage}
+    else
+      with {:ok, entries} <- stack_entries(store, refs),
+           :ok <-
+             Enum.reduce_while(entries, :ok, fn %{"name" => name, "old" => old, "new" => new},
+                                                _ ->
+               sub = member(store, name)
+
+               with {:ok, active, nil} when active in [old, new] <- journal(sub),
+                    :ok <- save(sub, new) do
+                 {:cont, :ok}
+               else
+                 _ -> {:halt, {:error, :storage}}
+               end
+             end),
+           do: finish(store)
+    end
+  end
+
+  @doc false
+  def bundle_undo(store, audit, refs) do
+    with {:ok, stack} <- load(store),
+         true <- length(stack) <= length(refs),
+         {:ok, _} <- stack_entries(store, Enum.take(refs, length(stack))) do
+      if stack == [], do: :ok, else: compensate(store, audit, stack)
+    else
+      _ -> {:error, :storage}
+    end
+  end
+
   defp commit(store, audit, plans, names, sha) do
     with :ok <- activate_all(store, plans),
          true <- still_healthy?(plans),

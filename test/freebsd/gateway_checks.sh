@@ -311,5 +311,67 @@ grep -qF '<hostname>lab-only</hostname>' "$xml"
 normalized=$(sed -e 's|<ipaddr>192\.168\.50\.9</ipaddr>|<ipaddr>192.168.50.1</ipaddr>|' \
     -e 's|<vlans version="1\.0\.0"></vlans><staticroutes version="1\.0\.1"></staticroutes>||' "$xml" | sha256 -q)
 test "$normalized" = "$external"
-jexec "$gw" "$rc" onestop
 echo "Verified static route changes using peer TCP and all five confirmed XML transactions"
+
+# Give the peer a second on-link address distinct from the stock GW_TEST.
+# Pair an owned gateway with a static route and an unassigned VLAN.
+jexec "$lan" ifconfig peer0 inet 192.168.50.3/32 alias
+baseline=$(sha256 -q "$xml")
+create='{"network":[
+    {"action":"vlan-add","target":"gsl0","address":"120"},
+    {"action":"gateway-add","target":"GS_LAN","address":"192.168.50.3"},
+    {"action":"route-add","target":"198.51.100.0/24","address":"192.168.50.3"}
+],"policy":null,"services":[]}'
+remove='{"network":[
+    {"action":"route-delete","target":"198.51.100.0/24","address":"192.168.50.3"},
+    {"action":"gateway-delete","target":"GS_LAN","address":"192.168.50.3"},
+    {"action":"vlan-delete","target":"gsl0","address":"120"}
+],"policy":null,"services":[]}'
+
+bundle() {
+    echo "Reviewing network bundle at revision $1"
+    sum=$(sha256 -q "$xml")
+    review=$(printf '%s\n' "$2" | guard bundle_plan "$1")
+    digest=$(printf '%s\n' "$review" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
+    test "${#digest}" -eq 64
+    result=$(printf '%s\n' "$2" | guard bundle_trial "$1" "$digest")
+    ticket=$(printf '%s\n' "$result" | sed -n 's/.*"id":"\([a-f0-9]*\)".*/\1/p')
+    test "${#ticket}" -eq 48
+    test "$sum" = "$(sha256 -q "$xml")"
+}
+
+bundle 9 "$create"
+routed
+jexec "$gw" ifconfig vlan0.120 | grep -q 'vlan: 120 .*parent interface: gsl0'
+guard cancel "$ticket"
+if routed || jexec "$gw" ifconfig vlan0.120; then exit 1; fi
+test "$baseline" = "$(sha256 -q "$xml")"
+test ! -e /usr/local/etc/gaosense-services/bundle.json
+management 9
+echo "Verified VLAN and route cancellation before grouped XML publication"
+
+bundle 9 "$create"
+routed
+guard confirm "$ticket"
+grep -qF '<name>GS_LAN</name>' "$xml"
+grep -qF '<gateway>GS_LAN</gateway>' "$xml"
+grep -qF '<vlanif>vlan0.120</vlanif>' "$xml"
+test "$(find /conf/.gaosense -name 'config-*.xml' | wc -l | tr -d ' ')" = 6
+test "$baseline" = "$(sha256 -q /conf/.gaosense/config-00000000000000000006.xml)"
+guard status | grep -qF '"revision":10'
+
+# The route still references the new gateway. A standalone deletion must fail.
+if printf '%s\n' '{"network":[{"action":"gateway-delete","target":"GS_LAN","address":"192.168.50.3"}],"policy":null,"services":[]}' |
+    guard bundle_plan 10; then exit 1; fi
+routed
+bundle 10 "$remove"
+if routed || jexec "$gw" ifconfig vlan0.120; then exit 1; fi
+guard confirm "$ticket"
+guard status | grep -qF '"revision":11'
+test "$baseline" = "$(sha256 -q "$xml")"
+test ! -e /usr/local/etc/gaosense-services/bundle.json
+test "$(find /conf/.gaosense -name 'config-*.xml' | wc -l | tr -d ' ')" = 7
+jexec "$lan" ifconfig peer0 inet 192.168.50.3 -alias
+management 9
+echo "Verified coordinated VLAN, gateway and route commits, live TCP and exact XML restoration"
+jexec "$gw" "$rc" onestop

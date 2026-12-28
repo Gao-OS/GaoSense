@@ -1,0 +1,308 @@
+defmodule GaoSense.Configd.GatewayBundle do
+  @moduledoc """
+  One reviewed network change set, optionally with a managed PF program
+  and private service profiles. The writer in Gateway serializes every
+  operation. Only publication of the reviewed XML commits the bundle.
+  """
+  alias GaoSense.Configd.{
+    Actions,
+    BundleJournal,
+    Import,
+    NetworkBatch,
+    NetworkConfig,
+    PFAnchor,
+    PFCheckpoint,
+    PFPreviewCLI,
+    ProfileDeploy
+  }
+
+  import PFPreviewCLI, only: [digest: 1]
+
+  @actions %{
+    "route-add" => "interface.routes.configure",
+    "route-delete" => "interface.route.del",
+    "gateway-add" => "interface.routes.configure",
+    "gateway-delete" => "interface.routes.configure",
+    "vlan-add" => "interface.vlan.configure",
+    "vlan-delete" => "interface.vlan.configure"
+  }
+
+  @groups [[], ["unbound"], ["kea"], ["dnsmasq"], ["unbound", "dnsmasq"], ["unbound", "kea"]]
+  defp hash?(value), do: is_binary(value) and Regex.match?(~r/\A[0-9a-f]{64}\z/, value)
+
+  def validate(
+        %{
+          "action" => "bundle",
+          "network" => ops,
+          "policy" => pf,
+          "profiles" => refs,
+          "before" => before,
+          "after" => next,
+          "address" => sha,
+          "publishing" => publishing
+        } = op
+      )
+      when map_size(op) == 8 and is_boolean(publishing) and is_list(refs) and length(refs) <= 2 do
+    with true <- before != next and Enum.all?([before, next, sha], &hash?/1),
+         :ok <- NetworkBatch.validate(ops),
+         true <- is_nil(pf) or PFAnchor.validate(pf) == :ok,
+         true <-
+           Enum.all?(refs, fn
+             [_, old, new] -> old != new and hash?(old) and hash?(new)
+             _ -> false
+           end),
+         true <- Enum.map(refs, &hd/1) in @groups do
+      :ok
+    else
+      _ -> {:error, :invalid_parameters}
+    end
+  end
+
+  def validate(_), do: {:error, :invalid_parameters}
+
+  def prepare(s, data) when is_binary(data) and byte_size(data) in 1..65_536 do
+    with {:ok, input} <- GaoSense.Configd.PFPlan.decode(data),
+         %{"network" => network, "policy" => policy, "services" => names} = input
+         when map_size(input) == 3 and is_list(network) and length(network) in 1..8 and
+                (is_map(policy) or is_nil(policy)) and names in @groups <- input,
+         :ok <- authorize(s, network, policy),
+         {:ok, xml} <- NetworkConfig.snapshot(s.source),
+         {:ok, ops, candidate} <- NetworkBatch.prepare(s.network, network, xml),
+         true <- xml != candidate,
+         {:ok, pf} <- prepare_policy(s, policy, xml, candidate),
+         {:ok, plans} <- ProfileDeploy.bundle_prepare(s.profiles, names, xml, candidate),
+         {:ok, ^xml} <- NetworkConfig.snapshot(s.source) do
+      refs = for p <- plans, do: [p.sub.name, digest(p.old), digest(p.new)]
+
+      trial = %{
+        "action" => "bundle",
+        "network" => ops,
+        "before" => digest(xml),
+        "after" => digest(candidate),
+        "policy" => pf,
+        "publishing" => false,
+        "profiles" => refs
+      }
+
+      sha =
+        digest(
+          :erlang.term_to_binary(
+            {:bundle_v1, s.record.revision, trial, Enum.map(plans, & &1.review)},
+            [:deterministic]
+          )
+        )
+
+      op = Map.put(trial, "address", sha)
+      profiles = for p <- plans, do: %{service: p.sub.name, previous: p.old, content: p.new}
+
+      preview = %{
+        sha256: sha,
+        network: network,
+        policy: pf && pf["address"],
+        profiles: profiles,
+        revision: s.record.revision
+      }
+
+      with :ok <- validate(op), do: {:ok, op, plans, preview}
+    else
+      {:error, _} = err -> err
+      _ -> {:error, :invalid_parameters}
+    end
+  rescue
+    _ -> {:error, :invalid_parameters}
+  end
+
+  def prepare(_, _), do: {:error, :invalid_parameters}
+
+  defp authorize(s, ops, policy) do
+    required = for %{"action" => action} <- ops, do: @actions[action]
+    all = if policy, do: ["filter.reload" | required], else: required
+
+    with true <- length(required) == length(ops),
+         {:ok, defs} <- Import.inventory(s.directory),
+         true <- Enum.all?(all, &(is_binary(&1) and Actions.mode(&1, defs[&1]) == :local)) do
+      :ok
+    else
+      _ -> {:error, :denied}
+    end
+  end
+
+  defp prepare_policy(_, nil, _, _), do: {:ok, nil}
+  defp prepare_policy(%{checkpoint: nil}, _, _, _), do: {:error, :denied}
+
+  defp prepare_policy(s, policy, xml, candidate) do
+    last = s.record[:policy] || s.boot_policy
+
+    with true <- PFCheckpoint.matches?(s.checkpoint, last),
+         {:ok, %{content: bytes}} <- PFPreviewCLI.build(xml, JSON.encode!(policy)),
+         :ok <- PFPreviewCLI.revalidate(candidate, bytes),
+         {:ok, %{"address" => sha} = op} <- s.firewall.prepare({:bundle, bytes}, last),
+         true <- sha == digest(bytes),
+         do: {:ok, op}
+  end
+
+  def stage(s, plans) do
+    op = s.record.pending
+    before_each = fn i -> BundleJournal.progress(s.profiles, op, i, false) end
+
+    with :ok <- BundleJournal.start(s.profiles, op),
+         true <- unchanged?(s, op),
+         :ok <- NetworkBatch.apply(s.network, op["network"], before_each),
+         :ok <- stage_policy(s, op, op["policy"]),
+         :ok <- ProfileDeploy.bundle_stage(s.profiles, plans),
+         true <- unchanged?(s, op) and ready?(s, op) do
+      :ok
+    else
+      _ -> {:error, :unconfirmed}
+    end
+  catch
+    _, _ -> {:error, :unconfirmed}
+  end
+
+  defp stage_policy(_, _, nil), do: :ok
+
+  defp stage_policy(s, op, policy) do
+    with :ok <- BundleJournal.progress(s.profiles, op, length(op["network"]), true),
+         do: s.firewall.apply(policy)
+  end
+
+  defp unchanged?(s, op) do
+    with {:ok, xml} <- NetworkConfig.snapshot(s.source),
+         do: digest(xml) == op["before"] and authorized_context?(s, op)
+  end
+
+  defp authorized_context?(s, op) do
+    authorize(s, op["network"], op["policy"]) == :ok
+  end
+
+  defp ready?(s, op) do
+    NetworkBatch.state(s.network, op["network"]) == :after and
+      (is_nil(op["policy"]) or s.firewall.state(op["policy"]) == :after)
+  end
+
+  # Run expensive checks before taking the native XML lock. Re-read the
+  # actual kernel state again inside the final conditional publication.
+  def publish(s, write_intent, valid) do
+    op = s.record.pending
+
+    with :ok <- authorize(s, op["network"], op["policy"]),
+         true <- ready?(s, op),
+         {:ok, xml} <- NetworkConfig.snapshot(s.source),
+         true <- digest(xml) == op["before"],
+         true <- ProfileDeploy.bundle_check(s.profiles, op["profiles"], xml),
+         {:ok, programs} <- programs(s, op["policy"]),
+         true <- valid.() do
+      prepare = fn ->
+        with true <- valid.() and ready?(s, op),
+             :ok <- BundleJournal.intent(s.profiles, op, programs),
+             do: write_intent.()
+      end
+
+      NetworkConfig.publish(s.source, op, prepare, valid)
+    else
+      _ -> {:error, :config_changed}
+    end
+  end
+
+  defp programs(_, nil), do: {:ok, nil}
+
+  defp programs(s, policy) do
+    last = s.record[:policy] || s.boot_policy
+
+    with true <- PFCheckpoint.matches?(s.checkpoint, last),
+         {:ok, {^policy, bytes, previous}} <- s.firewall.programs(policy) do
+      {:ok, [last, Base.encode64(bytes), Base.encode64(previous)]}
+    else
+      _ -> {:error, :drift}
+    end
+  end
+
+  def rollback(s, rollback_pf) do
+    op = s.record.pending
+
+    with {:ok, count, applied_pf} <- BundleJournal.progress(s.profiles, op) do
+      # A conflict in one member does not prevent attempts on earlier ones.
+      services = safe(fn -> ProfileDeploy.bundle_undo(s.profiles, s.audit, op["profiles"]) end)
+      pf = if applied_pf, do: safe(fn -> rollback_pf.(op["policy"]) end), else: :ok
+      network = safe(fn -> NetworkBatch.rollback(s.network, op["network"], count) end)
+
+      if [services, pf, network] == [:ok, :ok, :ok],
+        do: BundleJournal.clear(s.profiles),
+        else: {:error, :unconfirmed}
+    end
+  end
+
+  defp safe(f) do
+    f.()
+  catch
+    _, _ -> :error
+  end
+
+  # Called after the XML rename, including after a lost acknowledgement.
+  # No adapter is allowed to undo a published change here.
+  def finalize(s, trial) do
+    op = Map.put(trial, "publishing", false)
+
+    with {:ok, %{"op" => ^op, "phase" => "publishing", "programs" => programs}} <-
+           BundleJournal.read(s.profiles),
+         :ok <- publish_pf(s, op["policy"], programs),
+         :ok <- ProfileDeploy.bundle_finalize(s.profiles, op["profiles"]) do
+      :ok
+    else
+      _ -> {:error, :storage}
+    end
+  rescue
+    _ -> {:error, :storage}
+  end
+
+  defp publish_pf(_, nil, nil), do: :ok
+  defp publish_pf(%{checkpoint: nil}, _, _), do: :error
+
+  defp publish_pf(s, policy, [last, active, prior]) do
+    case PFCheckpoint.committed?(s.checkpoint, policy) do
+      :yes ->
+        :ok
+
+      :no ->
+        programs = {policy, Base.decode64!(active), Base.decode64!(prior)}
+
+        case PFCheckpoint.publish(s.checkpoint, last, programs, fn -> true end) do
+          :published -> :ok
+          _ -> :error
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  defp publish_pf(_, _, _), do: :error
+
+  # A cold boot discards the kernel trial, boot-local journal and ticket.
+  # Persistent activation records must be resolved before ordinary service
+  # recovery or PF reconciliation, even if the new watchdog has revision 0.
+  def boot(%{profiles: nil}), do: :ok
+
+  def boot(s) do
+    case BundleJournal.read(s.profiles) do
+      :missing ->
+        :ok
+
+      {:ok, %{"op" => op, "phase" => phase}} ->
+        outcome =
+          if phase == "publishing", do: NetworkConfig.outcome(s.source, op), else: :unpublished
+
+        result =
+          case outcome do
+            :published -> finalize(s, op)
+            :unpublished -> ProfileDeploy.recover(s.profiles, s.audit)
+            _ -> :error
+          end
+
+        if result == :ok, do: BundleJournal.clear(s.profiles), else: {:error, :recovery_required}
+
+      _ ->
+        {:error, :storage}
+    end
+  end
+end

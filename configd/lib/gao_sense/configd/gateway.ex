@@ -9,6 +9,8 @@ defmodule GaoSense.Configd.Gateway do
 
   alias GaoSense.Configd.{
     Actions,
+    BundleJournal,
+    GatewayBundle,
     ChangeAudit,
     ProfileStore,
     ProfileDeploy,
@@ -43,10 +45,10 @@ defmodule GaoSense.Configd.Gateway do
 
   def request(pid, [verb, ticket], origin)
       when verb in ["confirm", "cancel"] and is_binary(ticket),
-      do: GenServer.call(pid, {{verb, :crypto.hash(:sha256, ticket)}, now(), origin}, 30_000)
+      do: GenServer.call(pid, {{verb, :crypto.hash(:sha256, ticket)}, now(), origin}, 175_000)
 
   def request(pid, [verb | _] = args, origin)
-      when verb in ~w(profile_deploy batch_deploy profile_preview batch_preview),
+      when verb in ~w(profile_deploy batch_deploy profile_preview batch_preview bundle_plan bundle_trial drain),
       do: GenServer.call(pid, {args, now(), origin}, 175_000)
 
   def request(pid, args, origin), do: GenServer.call(pid, {args, now(), origin}, 30_000)
@@ -82,15 +84,27 @@ defmodule GaoSense.Configd.Gateway do
         draining: false
       }
 
-      if ProfileDeploy.recover(state.profiles, state.audit) != :ok,
-        do: Logger.error("Service rollback unconfirmed. Check the private deployment journal.")
+      # An open bundle owns any profile undo stack. In particular, do not
+      # undo services if the XML was already published before a crash.
+      unless match?(%{"action" => "bundle"}, record.pending) do
+        if GatewayBundle.boot(state) != :ok, do: exit(:bundle_recovery_required)
+
+        if ProfileDeploy.recover(state.profiles, state.audit) != :ok,
+          do: Logger.error("Service rollback unconfirmed. Check the private deployment journal.")
+      end
 
       if state.checkpoint, do: send(self(), :reconcile)
 
       if record.pending do
         # Allow an orphaned command to reach its 2s deadline plus the
         # 1s kill grace. The adapter also takes a process-external lock.
-        Keyword.get(opts, :settle, fn -> Process.sleep(4_000) end).()
+        Keyword.get(opts, :settle, fn ->
+          if match?(%{"action" => "bundle"}, record.pending) and
+               ProfileDeploy.pending?(state.profiles),
+             do: Process.sleep(21_000),
+             else: Process.sleep(4_000)
+        end).()
+
         {:ok, revert(state, :restart)}
       else
         {:ok, state}
@@ -158,6 +172,8 @@ defmodule GaoSense.Configd.Gateway do
     end
   end
 
+  defp blocked?(s), do: ProfileDeploy.pending?(s.profiles) or BundleJournal.pending?(s.profiles)
+
   defp dispatch(["status"], s) do
     info = %{
       revision: s.record.revision,
@@ -166,7 +182,7 @@ defmodule GaoSense.Configd.Gateway do
       policy_persistent: not is_nil(s.checkpoint),
       policy_ready: s.policy_ready,
       recovery_required:
-        ProfileDeploy.pending?(s.profiles) or not s.policy_ready or
+        (s.record.pending == nil and blocked?(s)) or not s.policy_ready or
           (s.record.pending != nil and s.deadline == nil),
       draining: s.draining
     }
@@ -176,6 +192,23 @@ defmodule GaoSense.Configd.Gateway do
 
   defp dispatch(["audit"], s), do: {:reply, ChangeAudit.list(s.audit), s}
 
+  defp dispatch(["policy_current"], s) do
+    result =
+      with :ok <- available(s, Integer.to_string(s.record.revision)),
+           :ok <- allowed(s, "filter.reload"),
+           %{} = store <- s.checkpoint,
+           {:ok, {op, bytes, _}} <- PFCheckpoint.load(store),
+           true <- op == active(s),
+           {:ok, xml} <- NetworkConfig.snapshot(s.source) do
+        GaoSense.Configd.PFPreviewCLI.editable(xml, bytes)
+      else
+        {:error, _} = error -> error
+        _ -> {:error, :no_snapshot}
+      end
+
+    {:reply, result, s}
+  end
+
   # Keep long rc.d and validator calls away from an active rollback timer.
   defp dispatch([verb | _] = args, s) when verb in @service_ops do
     result =
@@ -183,7 +216,7 @@ defmodule GaoSense.Configd.Gateway do
         s.draining -> {:error, :draining}
         not s.policy_ready -> {:error, :recovery_required}
         s.record.pending != nil -> {:error, :busy}
-        ProfileDeploy.pending?(s.profiles) -> {:error, :recovery_required}
+        blocked?(s) -> {:error, :recovery_required}
         is_nil(s.audit) -> {:error, :unavailable}
         true -> service_request(args, s)
       end
@@ -210,6 +243,25 @@ defmodule GaoSense.Configd.Gateway do
     else
       {:reply, {:ok, :draining}, %{s | draining: true}}
     end
+  end
+
+  defp dispatch(["bundle_plan", rev, data], s) do
+    result =
+      with :ok <- available(s, rev),
+           {:ok, _, _, preview} <- GatewayBundle.prepare(s, data),
+           do: {:ok, preview}
+
+    {:reply, result, s}
+  end
+
+  defp dispatch(["bundle_trial", rev, sha, data], s) when byte_size(sha) == 64 do
+    begin_trial(s, rev, fn ->
+      case GatewayBundle.prepare(s, data) do
+        {:ok, %{"address" => ^sha} = op, plans, _} -> {:ok, op, plans}
+        {:ok, _, _, _} -> {:error, :stale_preview}
+        error -> error
+      end
+    end)
   end
 
   defp dispatch({:web_policy, rev, sha, data}, s),
@@ -271,6 +323,7 @@ defmodule GaoSense.Configd.Gateway do
   defp note(s, action, outcome) do
     {kind, target} =
       case s.record.pending do
+        %{"action" => "bundle"} -> {"bundle", "gateway"}
         %{"network" => op} -> {"network", op["action"]}
         %{"action" => "firewall"} -> {"firewall", "gaosense"}
         %{"action" => op} -> {"runtime", op}
@@ -279,36 +332,33 @@ defmodule GaoSense.Configd.Gateway do
     ChangeAudit.record(s.audit, s.origin, kind <> "." <> action, target, outcome)
   end
 
-  defp begin_trial(s, rev, prepare) do
+  defp available(s, rev) do
     cond do
-      s.draining ->
-        {:reply, {:error, :draining}, s}
-
-      not s.policy_ready or ProfileDeploy.pending?(s.profiles) ->
-        {:reply, {:error, :recovery_required}, s}
-
-      s.record.pending != nil ->
-        {:reply, {:error, :busy}, s}
-
-      rev != Integer.to_string(s.record.revision) ->
-        {:reply, {:error, :stale_revision}, s}
-
-      s.record.revision == 9_223_372_036_854_775_807 ->
-        {:reply, {:error, :storage}, s}
-
-      true ->
-        with {:ok, op} <- prepare.(),
-             :ok <- GatewayJournal.validate(op),
-             next = %{s.record | pending: op},
-             ready = %{s | record: next},
-             :ok <- note(ready, "trial", :started),
-             :ok <- GatewayJournal.write(s.path, s.record, next) do
-          stage(ready)
-        else
-          {:error, _} = error -> {:reply, error, s}
-        end
+      s.draining -> {:error, :draining}
+      s.record.pending != nil -> {:error, :busy}
+      not s.policy_ready or blocked?(s) -> {:error, :recovery_required}
+      rev != Integer.to_string(s.record.revision) -> {:error, :stale_revision}
+      s.record.revision == 9_223_372_036_854_775_807 -> {:error, :storage}
+      true -> :ok
     end
   end
+
+  defp begin_trial(s, rev, prepare) do
+    with :ok <- available(s, rev),
+         {:ok, op, plans} <- prepared(prepare.()),
+         :ok <- GatewayJournal.validate(op),
+         next = %{s.record | pending: op},
+         ready = %{s | record: next},
+         :ok <- note(ready, "trial", :started),
+         :ok <- GatewayJournal.write(s.path, s.record, next) do
+      stage(ready, plans)
+    else
+      {:error, _} = error -> {:reply, error, s}
+    end
+  end
+
+  defp prepared({:ok, op}), do: {:ok, op, nil}
+  defp prepared(other), do: other
 
   defp prepare_policy(s, request) do
     with :ok <- allowed(s, "filter.reload"),
@@ -359,6 +409,10 @@ defmodule GaoSense.Configd.Gateway do
   defp authorize(_, _), do: {:error, :denied}
 
   defp public(nil), do: nil
+
+  defp public(%{"action" => "bundle"} = op),
+    do: %{"action" => "bundle", "target" => "gateway", "sha256" => op["address"]}
+
   defp public(%{"network" => op}), do: Map.put(public(op), "persistent", true)
 
   defp public(%{"action" => "firewall"} = op),
@@ -374,15 +428,19 @@ defmodule GaoSense.Configd.Gateway do
 
   defp device(s), do: {s.adapter, s.record.pending}
 
-  defp stage(s) do
+  defp activate(s, nil) do
+    {adapter, op} = device(s)
+    with :ok <- adapter.apply(op), :after <- adapter.state(op), do: :ok
+  end
+
+  defp activate(s, plans), do: GatewayBundle.stage(s, plans)
+
+  defp stage(s, plans) do
     deadline = now() + s.timeout
     timer = :erlang.start_timer(s.timeout, self(), :expired)
     s = %{s | deadline: deadline, timer: timer}
 
-    {adapter, op} = device(s)
-
-    with :ok <- adapter.apply(op),
-         :after <- adapter.state(op),
+    with :ok <- activate(s, plans),
          true <- not expired?(s),
          :ok <- note(s, "trial", :ok),
          true <- not expired?(s) do
@@ -392,6 +450,27 @@ defmodule GaoSense.Configd.Gateway do
       {:reply, {:ok, result}, %{s | digest: :crypto.hash(:sha256, ticket)}}
     else
       _ -> reply_after_revert(s, :apply_failed, {:error, :unconfirmed})
+    end
+  end
+
+  defp confirm(%{record: %{pending: %{"action" => "bundle"} = trial}} = s) do
+    intent = %{s.record | pending: Map.put(trial, "publishing", true)}
+    valid = fn -> not expired?(s) end
+    prepare = fn -> GatewayJournal.write(s.path, s.record, intent, valid) end
+
+    case GatewayBundle.publish(s, prepare, valid) do
+      :published ->
+        next = finish_bundle(reset(s, intent))
+        reply_after_recovery(next, {:ok, %{revision: next.record.revision}})
+
+      :uncertain ->
+        {:reply, {:error, :recovery_required}, retry(reset(s, intent), :sync)}
+
+      :unpublished ->
+        reply_after_recovery(rollback(reset(s, intent), :publish_failed), {:error, :unconfirmed})
+
+      {:error, _} ->
+        reply_after_revert(s, :confirm_failed, {:error, :unconfirmed})
     end
   end
 
@@ -499,6 +578,13 @@ defmodule GaoSense.Configd.Gateway do
 
   defp resolve_pending(s, reason) do
     case s.record.pending do
+      %{"publishing" => true, "action" => "bundle"} = intent ->
+        case NetworkConfig.outcome(s.source, intent) do
+          :published -> finish_bundle(s)
+          :unpublished -> rollback(s, reason)
+          _ -> retry(s, reason)
+        end
+
       %{"publishing" => true, "action" => "firewall"} = intent ->
         case s.checkpoint &&
                PFCheckpoint.committed?(s.checkpoint, Map.delete(intent, "publishing")) do
@@ -520,6 +606,22 @@ defmodule GaoSense.Configd.Gateway do
   end
 
   # Never undo a published configuration when only the bookkeeping failed.
+  defp finish_bundle(s) do
+    if GatewayBundle.finalize(s, s.record.pending) == :ok do
+      next = finish(s)
+
+      if is_nil(next.record.pending) and BundleJournal.clear(s.profiles) != :ok do
+        # The published state is recoverable from the durable intent.
+        # Keep mutations blocked until startup can complete cleanup.
+        Logger.error("Published gateway bundle needs journal cleanup")
+      end
+
+      next
+    else
+      retry(s, :sync)
+    end
+  end
+
   defp finish(s) do
     record = GatewayJournal.commit(s.record)
 
@@ -533,11 +635,18 @@ defmodule GaoSense.Configd.Gateway do
     end
   end
 
-  defp rollback(s, reason) do
+  defp restore_trial(%{record: %{pending: %{"action" => "bundle"}}} = s),
+    do: GatewayBundle.rollback(s, &restore_device(s, s.firewall, &1))
+
+  defp restore_trial(s) do
     {adapter, op} = device(s)
+    restore_device(s, adapter, op)
+  end
+
+  defp rollback(s, reason) do
     record = %{s.record | pending: nil}
 
-    with :ok <- restore_device(s, adapter, op),
+    with :ok <- restore_trial(s),
          :ok <- GatewayJournal.write(s.path, s.record, record) do
       origin = if reason == :cancelled, do: s.origin, else: :system
       note(%{s | origin: origin}, "rollback." <> Atom.to_string(reason), :ok)

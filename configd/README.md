@@ -39,19 +39,21 @@ kernel data or legacy output compatibility.
 | `interface.show.sockets`, `interface.dump.sockstat` | Protocol counts limited to visible kernel sockets or descriptors. Peer addresses, ports and processes are omitted. |
 | `interface.settings.gen_duid` | Preview DUIDs for a local MAC or an IPv4 neighbor already in the ARP table. No client file is installed. |
 | `services.list` | Independent of import. Discover installed programs from the fixed registry. Operations describe capabilities, subject to definition checks. |
-| `*.status` for eight [registered names](../docs/action-migration.md#native-37) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
+| `*.status` for eight [registered names](../docs/action-migration.md#native-41) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
 | `interface.show.top [LIST]` | Rank up to 20 mapped interfaces by combined RX/TX byte deltas over one second. Optional comma-separated logical IDs or device names. No packet inspection or host rankings. |
 | `configd.environment` | Recognized locale values only (`LANG`, `LC_ALL`, `LC_CTYPE`) |
 | `system.ha.options`, `system.trust.ext_sources` | Nine core sync options shared by both baselines, or local certificate source IDs. No plugin evaluation or access to external locations. |
 | `syslog.list.applications` | Facilities and literal program names in the installed local Syslog templates |
 | `ids.list.installablerulesets` | Installable rule filenames, property names and source manifests in the installed IDS metadata. No download. |
 | `firmware.product`, `firmware.changelog.current`, `firmware.changelog.latest`, `firmware.changelog.list`, `firmware.changelog.date VERSION` | Public product and release metadata. Also available via the local CLI. |
+| `firmware.changelog.text VERSION`, `firmware.changelog.html VERSION` | Indexed installed release documents returned as data only. Escape HTML if displaying the result. |
+| `zfs.snapshot.supported`, `system.sensors` | Root filesystem ZFS support or sorted temperature sensor names. Also available through the operator CLI. |
 | `configd.lookup`, `configd.actions` | Look up a dotted or space-separated name, or list the sanitized catalog with no argument or `json` |
 | `dnsmasq.list.dhcp_options`, `dnsmasq.list.dhcp_options6`, `kea.list.dhcp_options`, `kea.list.dhcp_options6` | Installed IANA DHCP option catalogs for IPv4 and IPv6. Dnsmasq also merges its own help output. |
 | `hostwatch.dump`, `hostwatch.dump_full` | Current passive ARP/NDP neighbors. The full view also adds vendor names. No archived discovery data. |
 | `filter.list.diverts`, `filter.geoip.stats` | Divert targets or aggregate GeoIP counts |
 | `interface.capture.macinfo`, `interface.list.macdb` | Local neighbor and vendor lookup, or one page of MAC vendors |
-| `template.list`, `template.reload` | List supported namespaces or stage one EEx preview as described below. |
+| `template.list`, `template.reload`, `template.cleanup` | List supported namespaces, stage an EEx preview or remove one private preview. |
 
 The [registry](../lib/gao_sense/configd/action_registry.ex) fixes the set
 of handlers at compilation. OPNsense command strings are comparison data
@@ -78,6 +80,20 @@ install configuration previews. When a packaged definition has different
 access groups, the operation remains catalog-only. This includes the
 stock 26.7 stop actions for Dnsmasq, Kea and Unbound.
 
+The [local-only service registry](../lib/gao_sense/configd/reconcile_registry.ex)
+adds the following operations to `gaosense-service SERVICE OPERATION`.
+They use already generated service files. The watchdog denies these
+verbs to Web callers even with valid operator credentials. On the 26.7
+core tag the four stop definitions differ in access groups and remain
+unavailable. A successful restart can still interrupt clients.
+
+| Service | Local operations | Verification |
+| --- | --- | --- |
+| `captiveportal` | start, restart, stop | Stock rc.d script and the lighttpd dispatcher PID. The rc.d script still runs upstream helpers. |
+| `netflow.aggregate` | start, restart, stop | `flowd_aggregate` rc.d status after allowing the aggregator to fork |
+| `syslog` | start, restart, reload, stop | `syslog-ng` rc.d status |
+| `radvd` | start, restart, stop | Validate `/var/etc/radvd.conf` before start or restart. Check process identity against the root-owned PID file. |
+
 ### Local diagnostic reads
 
 The normal listener rejects all `local` definitions, including gateway writes.
@@ -86,6 +102,7 @@ for PF diagnostics, `interface.show.bpf` and these bounded reads.
 
 | Operation | Local projection |
 | --- | --- |
+| `unbound.domain.test DOMAIN` | Evaluate one A lookup for 127.0.0.1 against the installed DNS blocklist, including wildcard labels and source networks. Reads at most 2 MiB as the Unbound user. An applicable pass regex returns unavailable. No DNS traffic. |
 | `kea.list.leases4`, `kea.list.leases6` | Query the corresponding Kea socket for addresses, prefixes, lifetimes, subnet IDs and state. Limit 2 MiB and 8192 leases. No hostname, DUID, hardware address or client ID. |
 | `dns.query HOST`, `system.list.nameservers` | Query A and AAAA through the system resolver with no server override, or list numeric servers in resolv.conf |
 | `system.sensors`, `system.diag.activity` | Temperature sensor names and up to 100 processes by CPU, with no command arguments |
@@ -152,6 +169,31 @@ view and Monit fetch lack matching definitions and remain unavailable.
 | `firmware.running`, `firmware.health` | Open descriptors on the progress file as a busy indicator, or installed versus expected core version and package locks. No package audit or update. |
 | `firmware.status`, `firmware.log.show` | Up to 100 recognized events from the progress file or retained log. Excludes log lines, URLs and credentials. |
 
+### Network configuration previews
+
+Use `gaosense-filter ACTION` as root with no arguments for these 15
+[network previews](lib/gao_sense/configd/network_preview.ex). The result
+combines current XML and observed kernel devices. Each step describes its
+target, requested operation, dependencies and selected parameters.
+`missing_devices` lists unresolved kernel dependencies. These dry runs
+do not publish configuration, remove unlisted devices, generate shell
+commands, start services or reserve a ticket. They count as local CLI
+handlers with preview scope. The separate watchdog owns live changes.
+
+| Action | Preview |
+| --- | --- |
+| `interface.bridge.configure`, `interface.lagg.configure` | Resolve logical members, check spanning-tree membership and choose primary failover port |
+| `interface.gif.configure`, `interface.gre.configure`, `interface.vxlan.configure` | Resolve outer endpoints, tunnel prefixes or VNI and port defaults |
+| `interface.loopback.configure`, `interface.tap.configure`, `interface.wlan.configure` | Derive clone names and check device presence or radio dependencies. Omit wireless credentials. |
+| `interface.neighbor.configure`, `interface.vip.configure` | Static ARP or NDP entries, IP aliases, CARP timing and proxy ARP |
+| `interface.pfsync.configure`, `interface.monitor.configure` | State-sync interface, optional IPv4 peer and defer flag, or enabled static gateway monitors and host-route requirements |
+| `interface.settings.configure` | Global checksum, TSO, LRO and VLAN filtering preferences per assigned device. Device capabilities and overrides may differ. |
+| `dhcrelay.configure`, `radvd.configure` | Resolve enabled relay destinations and family, or map advertisement mode to DHCPv6 and prefix flags |
+
+The stock 26.7 checkout lacks matching TAP and WLAN definitions.
+Previews support up to 256 rows per model. Ambiguous targets, duplicate
+members or invalid fields fail the request.
+
 ### Local network operations
 
 The [watchdog](lib/gao_sense/configd/gateway.ex) checks the exact installed
@@ -213,6 +255,9 @@ dotted alias such as `OPNsense.Monit` also works. Only the compiled
 templates and three boolean conditions from the last import are used.
 `template.reload` returns the content and atomically stages a mode-0600
 `rc.<name>.preview` under `/var/db/gaosense-configd`. Review it locally.
+Use `template.cleanup` with one supported namespace to remove the matching
+regular, owner-only preview. It refuses symbolic links, hard links and
+unsafe directory modes. Repeating cleanup on a missing file is harmless.
 The daemon never writes to `/etc`, installs a template or restarts services.
 The browser exposes only the listing.
 

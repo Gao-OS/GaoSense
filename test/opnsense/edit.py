@@ -135,6 +135,24 @@ def run(uid, mode):
                 print(f"\nGS-STEP Preflight {name}", flush=True)
                 check(ok("profile_preview", name)["previous"] == "")
 
+        if mode == "activate":
+            print("\nGS-STEP Reviewing VLAN PF and DNS from the unprivileged console", flush=True)
+            state = ok("status")
+            rev = str(state["revision"])
+            check(ok("policy_current")["policy"] == json.loads(policy))
+            rules = json.loads(policy)
+            rules["rules"][0]["port"] = "12346"
+            rows = [{"action": "vlan-add", "target": sys.argv[3], "address": "43"}]
+            bundle = json.dumps({"network": rows, "policy": rules, "services": ["unbound"]})
+            review = ok("bundle_plan", rev, bundle)
+            check(review["network"] == rows and len(review["policy"]) == 64)
+            check(review["profiles"][0]["service"] == "unbound")
+            print("\nGS-STEP Staging and cancelling VLAN PF and DNS", flush=True)
+            ticket = ok("bundle_trial", rev, review["sha256"], bundle)["id"]
+            check(ok("status")["pending"]["sha256"] == review["sha256"])
+            check(ok("cancel", ticket) == "cancelled")
+            check(ok("status")["revision"] == state["revision"])
+
         print("\nGS-STEP Reviewing both profiles under one digest", flush=True)
         preview = ok("batch_preview", "unbound", "dnsmasq")
         check([p["service"] for p in preview["profiles"]] == ["unbound", "dnsmasq"])

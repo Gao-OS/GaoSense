@@ -204,7 +204,7 @@ echo "Verified offline XML edit, confirmation, private export and byte-exact res
 # All rc scripts below are fresh fixtures in an isolated FreeBSD guest.
 operator=/usr/local/sbin/gaosense-service
 test -x "$operator"
-for service in monit suricata netflow flowd syslog-ng dnsmasq hostwatch kea; do
+for service in monit suricata netflow flowd syslog-ng dnsmasq hostwatch kea flowd_aggregate; do
   program="/usr/local/etc/rc.d/$service"
   test ! -e "$program"
   test ! -L "$program"
@@ -233,6 +233,8 @@ test "$(wc -l < /var/run/gaosense-test-events | tr -d ' ')" = 2
            /usr/local/opnsense/service/templates/OPNsense/Syslog/local \
            /usr/local/opnsense/scripts/suricata/metadata/rules
   echo '[{"version":"26.7.2","series":"26.7","date":"2026-09-01"}]' > /usr/local/opnsense/changelog/index.json
+  printf '%s' '<p>release</p>' > /usr/local/opnsense/changelog/26.7.2.htm
+  printf '%s' 'release' > /usr/local/opnsense/changelog/26.7.2.txt
   echo 'filter f_local_filter { program("filterlog"); };' > /usr/local/opnsense/service/templates/OPNsense/Syslog/local/filter.conf
   printf '%s\n' '[location]' 'base=/nonexistent' 'pattern=example' > /usr/local/etc/ssl/ext_sources/lab.conf
   echo '<ruleset><location url="https://example.invalid"/><files><file>lab.rules</file></files></ruleset>' > /usr/local/opnsense/scripts/suricata/metadata/rules/lab.xml
@@ -257,6 +259,9 @@ CONTROL
   if /usr/local/sbin/gaosense-filter unbound.stats reset; then exit 1; fi
   /usr/local/sbin/gaosense-filter firmware.changelog.current | grep -qF '"26.7.1"'
   /usr/local/sbin/gaosense-filter auth.list.groups > /dev/null
+  /usr/local/sbin/gaosense-filter interface.loopback.configure | grep -qF '"preview":true'
+  if /usr/local/sbin/gaosense-filter interface.loopback.configure apply; then exit 1; fi
+  cmp "$fixture/etc/config.xml.sample" /conf/config.xml
   /usr/local/sbin/gaosense-filter filter.list.legacy_rules | grep -qF '[]'
 )
 configd_eval _gaosense "$(cat "$root/test/freebsd/actions.exs")"
@@ -271,8 +276,9 @@ test "$(stat -f '%u:%g:%Lp' "$state/rc.dnsmasq.preview")" = "$cfg_uid:$gid:600"
 test ! -e /var/run/gaosense-test-service.pid
 # Exercise all other approved verbs using the expected rc.d file for
 # each service. Never run production service scripts in this guest.
-for pair in ids:suricata netflow:netflow netflow.collect:flowd hostwatch:hostwatch kea:kea dnsmasq:dnsmasq; do
+for pair in ids:suricata netflow:netflow netflow.collect:flowd hostwatch:hostwatch kea:kea dnsmasq:dnsmasq syslog:syslog-ng netflow.aggregate:flowd_aggregate; do
   "$operator" "${pair%:*}" start
+  if [ "$pair" = syslog:syslog-ng ]; then "$operator" syslog reload; fi
   "$operator" "${pair%:*}" restart
   "$operator" "${pair%:*}" stop
   test ! -e /var/run/gaosense-test-service.pid
@@ -308,10 +314,11 @@ chmod 0755 /usr/local/sbin/unbound /usr/local/sbin/unbound-control /usr/local/sb
 "$operator" unbound restart
 "$operator" unbound stop
 test ! -e /var/run/gaosense-test-service.pid
-for program in monit suricata netflow flowd hostwatch kea dnsmasq unbound; do
+for program in monit suricata netflow flowd hostwatch kea dnsmasq syslog-ng flowd_aggregate unbound; do
   printf '%s\n' "$program" "$program"
 done | cmp - /var/run/gaosense-test-events
-echo "Verified 25 lifecycle actions on eight disposable service fixtures"
+sh test/freebsd/operator_services.sh --ephemeral-ci
+echo "Verified 38 lifecycle actions on twelve disposable service fixtures"
 
 # Exercise the separate edit socket on the same fixtures. Do not expose
 # credentials to argv, the service accounts' filesystem or the job log.

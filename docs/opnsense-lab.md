@@ -40,8 +40,10 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    checkpoint and capture the active rule from PF. Trial a second port,
    empty the guest's managed anchor and cancel. Verify restoration of
    the first rule. Reload the stock parent and check for the same policy
-   and a single set of call sites. Enable both Unbound and Dnsmasq, publish
-   the pair under one digest and check a real A lookup. Change the record
+   and a single set of call sites. Enable Unbound and Dnsmasq. Read the confirmed PF plan through the
+   authenticated console socket, then stage a VLAN, a changed PF rule and
+   Unbound together. Cancel, check the previous rule and XML, and verify
+   the trial VLAN is gone. Publish Unbound and Dnsmasq under one digest and check a real A lookup. Change the record
    and lease lifetime, then inject a failed Dnsmasq restart. The guest
    restores the original rc.d script before returning that failure.
    Check rollback ordering, the activity feed and the previous A answer.
@@ -62,8 +64,11 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    standalone Kea. Inject a failed Kea start with a changed lease lifetime.
    Require automatic restoration, verify the A answer and complete a real
    DHCP exchange with the original reservation and lease lifetime.
-9. Reboot again with the independent Kea startup flag. Recheck DNS, DHCP
-   and the lease view. Stop Kea and the watchdog, restore the guest XML,
+   Use the root CLI to combine a new VLAN, the managed PF policy and an
+   updated A record. Verify live results before the XML changes and confirm
+   with one ticket. Check ownership and journal cleanup.
+9. Reboot again with the independent Kea startup flag. Recheck DNS, DHCP,
+   the lease view, VLAN, restored PF rule and editable policy. Stop Kea and the watchdog, restore the guest XML,
    remove managed fragments and return DHCP to Dnsmasq. Remove the PF opt-in
    marker and reload the stock rules. Verify the hooks are gone. Uninstall
    the package and recheck the LAN, stock configd, PF and the GUI.

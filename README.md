@@ -55,8 +55,20 @@ All screenshots use sample data.
 
 ## OPNsense compatibility
 
-Version 0.11.0 coordinates live DNS and DHCP changes on an isolated
-appliance. **Manage → Versions** compares and restores up to 16 previous
+Version 0.12.0 adds [coordinated trials](opnsense/sysutils/gaosense#gateway-bundles).
+Queue up to eight VLAN, gateway and route changes in **Changes → Network**.
+Review the topology, an optional managed PF policy and saved DNS or DHCP
+profiles in **Deployment**. One ticket controls the entire trial. Confirmation
+publishes one XML revision and retains a single preimage. The watchdog
+reverses unconfirmed changes after 60 seconds.
+
+![Network topology and deployment review with demo data](docs/images/deployment.png)
+
+[Mobile deployment](docs/images/deployment-mobile.png) · [Rollback and recovery](docs/architecture.md#coordinated-gateway-trials)
+
+The firewall editor can reopen a confirmed portable policy, import a draft
+and update references when renaming aliases. **Manage → Versions** compares
+and restores up to 16 previous
 [private profiles](opnsense/sysutils/gaosense#service-profiles).
 Saving a profile leaves the running service untouched.
 
@@ -88,22 +100,22 @@ anchor across reboot. These features are disabled by default. The
 [Mobile approval](docs/images/approval.png) · [Mobile network planner](docs/images/network-mobile.png) · [Managed policy fixture](test/freebsd/policy.json) and the
 [OPNsense 26.7 boot lab](docs/opnsense-lab.md).
 Search and filter the imported actions, then read supported results in the console.
-Rerun the import after upgrading to classify existing definitions.
+Rerun `gaosense-import` after upgrading to refresh the classification of existing definitions.
 
 | [Pinned baseline](docs/action-migration.md) | Count | Scope |
 | --- | ---: | --- |
-| Native | 37 | Firmware metadata, IDS rulesets, SSH algorithm inventory, diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
-| Partial | 33 | Socket counts, restricted arguments, single samples, catalog projection and EEx previews |
-| Local CLI | 130 | 25 service operations, 98 local reads, 2 PF table trials, 4 network actions and a managed anchor reload |
-| Catalog only | 166 | Browse definitions without execution |
+| Native | 41 | Firmware metadata, IDS rulesets, SSH algorithm inventory, diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
+| Partial | 34 | Socket counts, restricted arguments, single samples, catalog projection and EEx previews |
+| Local CLI | 155 | 38 service operations, 95 local reads, 15 network previews and 7 gateway operations |
+| Catalog only | 136 | Browse definitions without execution |
 
-200 of 366 baseline actions have handlers (54.6%). Local CLI counts privileged
+230 of 366 baseline actions have handlers (62.8%). Local CLI counts privileged
 operations, including the subset also available through Web approvals.
 CI checks all 366 definitions and the [migration report](docs/action-migration.md).
 A [separate check](test/release_actions.exs) compares the [26.7 core tag](https://github.com/opnsense/core/tree/821598263289e177b40971600f06f5a91d9faef3/src/opnsense/service/conf/actions.d).
 Its inventory includes 352 entries in `actions.d` and seven in the parent
-`actions_service.conf`. Of those 359 definitions, 172 match handlers
-(34 native, 33 partial, 105 local).
+`actions_service.conf`. Of those 359 definitions, 196 match handlers
+(38 native, 34 partial, 124 local).
 Installed plugins and updates can change the on-device totals. The boot lab
 prints aggregate counts from the installed files.
 The [local operator tools](opnsense/sysutils/gaosense#local-operator-commands)

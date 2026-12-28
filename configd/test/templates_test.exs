@@ -55,7 +55,7 @@ defmodule GaoSense.Configd.TemplatesTest do
              Templates.invoke("template.list", [], %{}, dir)
 
     for {action, args} <- [
-          {"template.cleanup", ["OPNsense/Dnsmasq"]},
+          {"template.cleanup", ["OPNsense/../Dnsmasq"]},
           {"template.reload", ["OPNsense/*"]},
           {"template.reload", ["../OPNsense/Monit"]},
           {"template.reload", ["OPNsense/Netflow", "/etc"]},
@@ -102,6 +102,29 @@ defmodule GaoSense.Configd.TemplatesTest do
     end
 
     assert Enum.sort(File.ls!(dir)) == ~w(rc.dnsmasq.preview rc.monit.preview rc.netflow.preview)
+  end
+
+  test "cleanup only removes a private regular preview for the chosen template", %{directory: dir} do
+    config = %{templates: @enabled}
+
+    for id <- ["OPNsense/Monit", "OPNsense/Dnsmasq"] do
+      assert {:ok, _} = Templates.invoke("template.reload", [id], config, dir)
+    end
+
+    delete = fn -> Templates.invoke("template.cleanup", ["OPNsense.Monit"], config, dir) end
+    assert {:ok, %{file: "rc.monit.preview", removed: true}} = delete.()
+    assert {:ok, %{removed: false}} = delete.()
+    target = Path.join(dir, "rc.dnsmasq.preview")
+    preview = Path.join(dir, "rc.monit.preview")
+    File.ln_s!(target, preview)
+    assert {:error, :storage} = delete.()
+    File.rm!(preview)
+    File.ln!(target, preview)
+    assert {:error, :storage} = delete.()
+    File.rm!(preview)
+    File.chmod!(dir, 0o755)
+    assert {:error, :storage} = delete.()
+    assert File.exists?(target)
   end
 
   test "a failed replacement leaves no temporary files and an unsafe directory is rejected", %{

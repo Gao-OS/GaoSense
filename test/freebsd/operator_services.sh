@@ -1,0 +1,63 @@
+#!/bin/sh
+# Run only from the disposable FreeBSD appliance test. Give the sleeping
+# stand-ins the exact process names inspected by the two service adapters.
+set -eu
+[ "$(uname -s)" = FreeBSD ] && [ "${1:-}" = --ephemeral-ci ] &&
+    [ "$(sysctl -n kern.vm_guest)" != none ] && [ "$(id -u)" = 0 ] &&
+    [ -f /var/run/gaosense-test-events ] || exit 64
+portal=/usr/local/etc/rc.d/captiveportal
+radvd=/usr/local/sbin/radvd
+base=/usr/local/libexec/gaosense-test
+for f in "$base" "$portal" "$radvd" /var/run/lighttpd-api-dispatcher.pid /var/run/radvd.pid /var/etc/radvd.conf; do
+    [ ! -e "$f" ] && [ ! -L "$f" ] || exit 1
+done
+if /bin/pgrep -x radvd >/dev/null; then exit 1; fi
+mkdir -p "$base" /var/etc
+install -m 0755 /bin/sleep "$base/lighttpd"
+install -m 0755 /bin/sleep "$base/radvd"
+echo 'fixture' >/var/etc/radvd.conf
+chmod 0600 /var/etc/radvd.conf
+cat >"$portal" <<'PORTAL'
+#!/bin/sh
+set -eu
+pid=/var/run/lighttpd-api-dispatcher.pid
+case "$1" in
+    onestop|restart)
+        /bin/pkill -TERM -x -F "$pid" lighttpd
+        n=0
+        while [ -e "$pid" ]; do
+            n=$((n + 1))
+            [ "$n" -lt 50 ] || exit 1
+            sleep 0.1
+        done
+        [ "$1" = restart ] || exit 0
+        ;;
+    start) ;;
+    *) exit 1 ;;
+esac
+/usr/sbin/daemon -f -p "$pid" /usr/local/libexec/gaosense-test/lighttpd 240
+n=0
+until /bin/pgrep -F "$pid" -x lighttpd >/dev/null 2>&1; do
+    n=$((n + 1))
+    [ "$n" -lt 50 ] || exit 1
+    sleep 0.1
+done
+PORTAL
+cat >"$radvd" <<'ROUTER'
+#!/bin/sh
+set -eu
+case "$*" in
+    '-c -C /var/etc/radvd.conf') grep -qx fixture /var/etc/radvd.conf ;;
+    '-d1 -p /var/run/radvd.pid -C /var/etc/radvd.conf -m syslog')
+        /usr/sbin/daemon -f -p /var/run/radvd.pid /usr/local/libexec/gaosense-test/radvd 240 ;;
+    *) exit 1 ;;
+esac
+ROUTER
+chmod 0755 "$portal" "$radvd"
+for service in captiveportal radvd; do
+    for verb in start restart stop; do
+        /usr/local/sbin/gaosense-service "$service" "$verb"
+    done
+done
+rm "$portal" "$radvd" "$base/radvd" "$base/lighttpd" /var/etc/radvd.conf
+rmdir "$base"
