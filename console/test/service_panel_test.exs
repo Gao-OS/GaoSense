@@ -260,6 +260,38 @@ defmodule GaoSenseWeb.ServicePanelTest do
     assert render(review(full, %{"hosts" => entries})) =~ "exceeds 4 KiB"
   end
 
+  test "only Dnsmasq can add a stateful IPv6 range, keep it on reload and explicitly remove it",
+       %{panel: p} do
+    row = %{"start" => "2001:db8::100", "end" => "2001:db8::1ff", "dns" => "2001:db8::53"}
+    form = Map.put(@pool, "dhcp6", %{"0" => row})
+    dns = event(p, "profile", %{"profile" => "dnsmasq"})
+    kea = event(p, "profile", %{"profile" => "kea"})
+    assert render(dns) =~ "Stateful DHCPv6"
+    refute render(kea) =~ "Stateful DHCPv6"
+    refute review(kea, form).assigns.review
+    refute review(dns, form).assigns.review
+    draft = event(dns, "add", %{"group" => "dhcp6"})
+    assert render(draft) =~ "IPv6 DNS server"
+
+    for invalid <- ["192.0.2.1", "fe80::1", "2001:db8::2\n"] do
+      refute review(draft, put_in(form, ["dhcp6", "0", "dns"], invalid)).assigns.review
+    end
+
+    checked = review(draft, form)
+    params = JSON.decode!(checked.assigns.review)
+    assert params["dhcp6"] == [row]
+    assert GaoSenseWeb.ServiceDraft.load("dnsmasq", params) == checked.assigns.fields
+    refute GaoSenseWeb.ServiceDraft.load("kea", params)
+    deleted = event(checked, "remove", %{"group" => "dhcp6", "index" => "0"})
+    refute deleted.assigns.review
+    refute Map.has_key?(JSON.decode!(review(deleted, @pool).assigns.review), "dhcp6")
+
+    ipv6 = %{@forward | "address" => "2001:db8::42"}
+    dns_form = Map.put(@record, "forwards", %{"0" => ipv6})
+    result = p |> event("add", %{"group" => "forwards"}) |> review(dns_form)
+    assert %{"forwards" => [^ipv6]} = JSON.decode!(result.assigns.review)
+  end
+
   test "both DHCP editors publish typed pools and bindings and require a pool", %{panel: p} do
     for name <- ~w(kea dnsmasq) do
       s = event(p, "profile", %{"profile" => name})
@@ -521,6 +553,23 @@ defmodule GaoSenseWeb.ServicePanelTest do
     "address" => "192.0.2.42",
     "expires" => 1_700_000_000
   }
+  test "only Dnsmasq can show global and ULA DHCPv6 leases with no client identifiers" do
+    entry = %{@lease | "address" => "fd00::42", "mac" => ""}
+    data = %{"service" => "dnsmasq", "leases" => [entry], "truncated" => false}
+
+    assert {:ok, %{rows: [%{address: "fd00::42"}]}} =
+             ServicePlan.decode(["leases", "dnsmasq"], data)
+
+    assert {:error, :unknown} =
+             ServicePlan.decode(["leases", "kea"], %{data | "service" => "kea"})
+
+    assert {:error, :unknown} =
+             ServicePlan.decode(["leases", "dnsmasq"], %{
+               data
+               | "leases" => [%{entry | "mac" => @lease["mac"]}]
+             })
+  end
+
   test "bounded lease reads strip unapproved data and clear when switching daemons", %{panel: p} do
     for name <- ~w(dnsmasq kea) do
       s = p |> section("leases") |> event("profile", %{"profile" => name})

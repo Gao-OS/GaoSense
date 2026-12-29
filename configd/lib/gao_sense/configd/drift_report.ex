@@ -1,11 +1,11 @@
 defmodule GaoSense.Configd.DriftReport do
   @moduledoc """
-  A bounded projection of declared IPv4 resources, owned PF rules and
+  A bounded projection of declared IPv4/IPv6 resources, owned PF rules and
   deployed service files. Probes never apply changes. Missing resources
   differ from failed observations. No raw XML or service bytes leave here.
   """
   alias GaoSense.Configd.{Config, Limited, NetworkAdapter, NetworkConfig, PFAnchor, ProfileDeploy}
-  alias NetworkAdapter.Probe
+  alias NetworkAdapter.{IPv6, Probe}
   @limit 128
 
   def sample(ctx), do: sample(ctx, &read/2)
@@ -98,6 +98,12 @@ defmodule GaoSense.Configd.DriftReport do
           field(entry, "ipaddr") not in [nil, "", "dhcp", "pppoe", "none"],
           do: check("interface", fn -> primary(entry, nics) end)
 
+    primary6 =
+      for entry <- entries,
+          Config.select(entry, ["enable"]) != [],
+          String.contains?(field(entry, "ipaddrv6") || "", ":"),
+          do: check("interface6", fn -> primary6(entry, nics) end)
+
     devices =
       for {kind, path} <- [
             {"vlan", ~w(vlans vlan)},
@@ -111,7 +117,9 @@ defmodule GaoSense.Configd.DriftReport do
                not String.contains?(field(entry, "subnet") || "", ":")),
           do: check(kind, fn -> device(kind, entry, names, nics) end)
 
-    primary ++ devices ++ routes(tree, names, run)
+    primary ++
+      primary6 ++
+      devices ++ routes(tree, names, run, "route") ++ routes(tree, names, run, "route6")
   rescue
     _ -> [unknown("config", "network")]
   end
@@ -160,6 +168,23 @@ defmodule GaoSense.Configd.DriftReport do
 
     compare("interface", name(field(nic, "if")), expected, nics, fn dev ->
       List.last(dev.addresses, "No IPv4")
+    end)
+  end
+
+  defp primary6(nic, nics) do
+    expected = field(nic, "ipaddrv6") <> "/" <> field(nic, "subnetv6")
+    true = IPv6.static?(expected)
+
+    compare("interface6", name(field(nic, "if")), expected, nics, fn dev ->
+      case IPv6.addresses(dev) do
+        [] ->
+          "Absent"
+
+        addresses ->
+          if Enum.any?(addresses, fn {addr, _, flags} -> addr == expected and flags == [] end),
+            do: expected,
+            else: "Changed"
+      end
     end)
   end
 
@@ -256,18 +281,21 @@ defmodule GaoSense.Configd.DriftReport do
     "#{parent} tag #{tag} #{proto} pcp #{pcp}"
   end
 
-  defp routes(tree, names, run) do
+  defp routes(tree, names, run, kind) do
     configured =
       for r <- Config.select(tree, ~w(staticroutes route)),
           field(r, "enabled") != "0",
-          not String.contains?(field(r, "network") || "", ":"),
+          String.contains?(field(r, "network") || "", ":") == (kind == "route6"),
           do: r
 
     gateways =
       Config.select(tree, ~w(OPNsense Gateways gateway_item)) ++
         Config.select(tree, ~w(gateways gateway_item))
 
-    live = if configured != [], do: Probe.routes(run)
+    live =
+      if configured != [],
+        do: if(kind == "route6", do: Probe.routes6(run), else: Probe.routes(run))
+
     by_name = Enum.group_by(gateways, &field(&1, "name"))
 
     table =
@@ -276,36 +304,44 @@ defmodule GaoSense.Configd.DriftReport do
         _ -> nil
       end
 
-    for r <- configured, do: check("route", fn -> route(r, by_name, names, table) end)
+    for r <- configured, do: check(kind, fn -> route(r, by_name, names, table, kind) end)
   end
 
-  defp route(r, by_name, names, table) do
+  defp route(r, by_name, names, table, kind) do
     target = field(r, "network")
-    {base, _, base, _} = NetworkAdapter.network(target)
+
+    {base, _, base, _} =
+      if kind == "route6", do: IPv6.network(target), else: NetworkAdapter.network(target)
+
     [gw] = Map.get(by_name, field(r, "gateway"))
     true = field(gw, "disabled") in [nil, "", "0"]
-    expected = hop(field(gw, "gateway"), Map.fetch!(names, field(gw, "interface")))
+    expected = hop(field(gw, "gateway"), Map.fetch!(names, field(gw, "interface")), kind)
 
     case table && Map.get(table, target, []) do
       nil ->
-        unknown("route", target)
+        unknown(kind, target)
 
       [] ->
-        row("route", target, expected, "Absent")
+        row(kind, target, expected, "Absent")
 
       [%{gateway: ip, netif: dev, flags: flags}] ->
         if String.contains?(flags, "G") and String.contains?(flags, "U") do
-          row("route", target, expected, hop(ip, dev))
+          row(kind, target, expected, hop(ip, dev, kind))
         else
-          row("route", target, expected, "Not an active gateway")
+          row(kind, target, expected, "Not an active gateway")
         end
 
       _ ->
-        unknown("route", target)
+        unknown(kind, target)
     end
   end
 
-  defp hop(ip, dev) do
+  defp hop(ip, dev, "route6") do
+    true = IPv6.host?(ip)
+    ip <> " via " <> name(dev)
+  end
+
+  defp hop(ip, dev, "route") do
     _ = cidr(ip, "32")
     ip <> " via " <> name(dev)
   end

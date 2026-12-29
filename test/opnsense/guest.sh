@@ -435,7 +435,7 @@ report=json.load(sys.stdin)
 checks={(i["kind"], i["target"]):i["state"] for i in report["items"]}
 for kind,dev,want in (("vlan","vlan0.43",sys.argv[1]),("interface",sys.argv[2],"ok"),
                       ("bridge","bridge13","ok"),("lagg","lagg13","ok"),
-                      ("interface","vtnet6","ok"),("vip","vtnet6","ok"),
+                      ("interface","vtnet6","ok"),("interface6","vtnet6","ok"),("vip","vtnet6","ok"),
                       ("firewall","gaosense","ok"),("service","unbound","ok"),("service","kea","ok")):
     if checks.get((kind,dev)) != want:
         print("\nGS-STEP Unexpected observation for "+kind+" "+dev+" "+checks.get((kind,dev),"missing"),flush=True)
@@ -636,6 +636,16 @@ second)
     empty_anchor
     check_hooks 1
     deploy_kea
+    step "Testing static IPv6 confirmation on OPT3 outside the DHCP LAN"
+    ifconfig vtnet6 inet6 -accept_rtadv -no_dad -ifdisabled
+    rev=$(gaosense-gateway status | sed -n 's/.*"revision":\([0-9]*\).*/\1/p')
+    before=$(sha256 -q "$xml")
+    trial persist "$rev" address6-add vtnet6 2001:db8:6::1/64
+    test "$(sha256 -q "$xml")" = "$before"
+    ifconfig vtnet6 | grep -qF 'inet6 2001:db8:6::1 prefixlen 64'
+    gaosense-gateway confirm "$ticket"
+    grep -qF '<ipaddrv6>2001:db8:6::1</ipaddrv6>' "$xml"
+    ownership
     sync
     ;;
 third)
@@ -651,6 +661,8 @@ third)
     ifconfig vlan0.43 | grep -q "vlan: 43 .*parent interface: $nic"
     check_link_xml
     check_links up
+    ifconfig vtnet6 | grep -qF 'inet6 2001:db8:6::1 prefixlen 64'
+    step "Verified static IPv6 address on OPT3 after reboot"
     gaosense-gateway audit | grep -qF '"action":"bundle.confirm"'
     gaosense-gateway policy_current | grep -qF '"port":"12345"'
     step "Verified coordinated VLAN XML editable PF policy and DNS after reboot"
@@ -672,6 +684,7 @@ third)
     ifconfig vlan0.43 destroy
     ifconfig bridge13 destroy
     ifconfig lagg13 destroy
+    ifconfig vtnet6 inet6 2001:db8:6::1 -alias
     ifconfig vtnet6 inet 198.18.0.77 -alias
     ifconfig vtnet6 inet 198.18.0.1 -alias
     for dev in vtnet2 vtnet3 vtnet4 vtnet5 vtnet6; do ifconfig "$dev" down; done

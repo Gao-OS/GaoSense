@@ -15,13 +15,13 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"filter.read.log", :local, :filter,
+      {"filter.read.log", :native, :passive,
        %{
          "command" => "/usr/local/opnsense/scripts/filter/read_log.py",
          "parameters" => "--limit %s --digest %s",
          "type" => "script_output"
        }},
-      {"filter.stream.log", :local, :filter,
+      {"filter.stream.log", :native, :passive,
        %{
          "command" => "/usr/local/opnsense/scripts/filter/read_log.py --stream",
          "parameters" => "",
@@ -129,13 +129,13 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"ids.query.alerts", :local, :filter,
+      {"ids.query.alerts", :native, :passive,
        %{
          "command" => "/usr/local/opnsense/scripts/suricata/queryAlertLog.py",
          "parameters" => "--limit %s --offset %s --filter=%s --fileid %s",
          "type" => "script_output"
        }},
-      {"interface.capture.list", :local, :filter,
+      {"interface.capture.list", :native, :passive,
        %{
          "command" => "/usr/local/opnsense/scripts/interfaces/capture.py list",
          "parameters" => "",
@@ -147,13 +147,13 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "type" => "script_output",
          "parameters" => ""
        }},
-      {"interface.ping.list", :local, :filter,
+      {"interface.ping.list", :native, :passive,
        %{
          "command" => "/usr/local/opnsense/scripts/interfaces/ping.py list",
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"interface.ping.view", :local, :filter,
+      {"interface.ping.view", :native, :passive,
        %{
          "command" => "/usr/local/opnsense/scripts/interfaces/ping.py",
          "parameters" => "--job %s --detail %s view",

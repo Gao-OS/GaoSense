@@ -17,13 +17,13 @@ defmodule GaoSense.Configd.ApplianceRegistry do
          "type" => "script_output",
          "cache_ttl" => "-1"
        }},
-      {"kea.list.leases4", :local, :filter,
+      {"kea.list.leases4", :native, :passive,
        %{
          "command" => "/usr/local/opnsense/scripts/kea/get_kea_leases.py",
          "parameters" => "--proto inet",
          "type" => "script_output"
        }},
-      {"kea.list.leases6", :local, :filter,
+      {"kea.list.leases6", :native, :passive,
        %{
          "command" => "/usr/local/opnsense/scripts/kea/get_kea_leases.py",
          "parameters" => "--proto inet6",

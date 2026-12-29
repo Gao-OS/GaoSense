@@ -12,7 +12,10 @@ defmodule GaoSense.Configd.RetentionPlan do
     health: "/var/db/rrd",
     ping: "/tmp/ping",
     capture: "/tmp/captures",
-    alerts: "/var/log/suricata"
+    alerts: "/var/log/suricata",
+    flows: "/var/netflow",
+    system_trust: "/usr/share/certs/trusted",
+    local_trust: "/usr/local/share/certs"
   }
   @files %{
     event: "/conf/event_config_changed.json",

@@ -145,6 +145,7 @@ defmodule GaoSense.Configd.OperatorProbe do
 
   def read({:jobs, kind}, _, _) do
     dir = Map.fetch!(@job_dirs, kind)
+    trusted_directory!(dir)
 
     for file <- entries(dir),
         String.ends_with?(file, ".json"),

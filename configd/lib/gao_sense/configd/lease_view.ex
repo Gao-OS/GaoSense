@@ -1,6 +1,6 @@
 defmodule GaoSense.Configd.LeaseView do
   @moduledoc """
-  A bounded snapshot of active DHCPv4 leases for the operator. The lease
+  A bounded snapshot of active DHCP leases for the operator. The lease
   database is controlled in part by clients. Never relay raw rows, identifiers,
   user context or malformed names to the console.
   """
@@ -30,9 +30,14 @@ defmodule GaoSense.Configd.LeaseView do
         true = Regex.match?(~r/\A[0-9]{1,12}\z/, expiry)
         expires = String.to_integer(expiry)
 
-        if tuple_size(addr) == 4 and
+        # DHCPv6 lease rows carry an IAID in place of the MAC and a
+        # DUID in the final column. Keep both private.
+        ipv4 = tuple_size(addr) == 4
+        supported = ipv4 or elem(addr, 0) in 0x2000..0x3FFF or elem(addr, 0) in 0xFC00..0xFDFF
+
+        if supported and
              (expires == 0 or (expires > now and expires <= 253_402_300_799)),
-           do: [entry(addr, hw, host, expires) | acc],
+           do: [entry(addr, if(ipv4, do: hw), host, expires) | acc],
            else: acc
     end
     |> Enum.reverse()

@@ -60,6 +60,89 @@ defmodule GaoSenseWeb.NetworkPanelTest do
     assert event(drift, "approve", %{"decision" => "repair_plan"}) == drift
   end
 
+  test "static IPv6 trials check interface, family, canonical form and prefix", %{panel: p} do
+    for {op, args} <- [
+          {"address6-add", "igb1 2001:db8:1::1/64"},
+          {"address6-set", "igb0 2001:db8::9/64"},
+          {"address6-delete", "igb0 2001:db8::1/64"}
+        ] do
+      s = p |> event("operation", %{"operation" => op}) |> submit(%{"revision" => "17"})
+      assert s.assigns.command == "gaosense-gateway persist 17 #{op} #{args}"
+      assert render(s) =~ if(op == "address6-delete", do: "Remove address", else: "New address")
+    end
+
+    for {op, fields} <- [
+          {"address6-add", %{"device" => "igb0"}},
+          {"address6-add", %{"address" => "2001:db8::5/64"}},
+          {"address6-set", %{"address" => "2001:db8:1::1/64"}},
+          {"address6-set", %{"address" => "2001:db8::1/64"}},
+          {"address6-delete", %{"address" => "2001:db8::2/64"}},
+          {"address6-delete", %{"device" => "igb1"}}
+        ] do
+      s = p |> event("operation", %{"operation" => op}) |> submit(fields)
+      refute s.assigns.command
+      assert s.assigns.notice
+    end
+
+    add = event(p, "operation", %{"operation" => "address6-add"})
+
+    for addr <-
+          ~w(2001:DB8::1/64 2001:db8::/64 2001:db8::1/63 2001:db8::1/064 fe80::2/64 ::1/64 ff02::1/64 192.0.2.9/24) ++
+            ["fd00::1/64\n"] do
+      refute submit(add, %{"address" => addr}).assigns.command
+    end
+
+    assert submit(add, %{"address" => "fd00::1/64"}).assigns.command
+  end
+
+  test "IPv6 routes require on-link gateways, canonical prefixes and ordered deployment", %{
+    panel: p
+  } do
+    for {first, second} <- [{"gateway6-add", "route6-add"}, {"route6-delete", "gateway6-delete"}] do
+      jobs = p |> queue(first) |> queue(second)
+      deploy = jobs |> section("deployment") |> submit(%{})
+      assert render(deploy) =~ "2001:db8:2::/64"
+      assert render(deploy) =~ "2001:db8::2"
+
+      assert [%{"action" => ^first}, %{"action" => ^second}] =
+               JSON.decode!(deploy.assigns.review)["network"]
+
+      refute jobs.assigns.command
+      out_of_order = p |> queue(second) |> queue(first) |> section("deployment") |> submit(%{})
+      refute out_of_order.assigns.review
+      assert out_of_order.assigns.notice =~ "Add gateways before dependent routes"
+    end
+
+    for ip <- ~w(2001:db8::1 2001:db8:1::2 fe80::2 2001:db8::2/64 2001:DB8::2 ::1) do
+      assert queue(p, "gateway6-add", %{"gateway" => ip}).assigns.notice
+      assert queue(p, "route6-add", %{"gateway" => ip}).assigns.notice
+    end
+
+    for prefix <-
+          ~w(::/0 2001:db8::/64 2001:db8::100/120 2001:db8:2::/125 2001:db8:2::1/64 2001:db8:2::/064) do
+      assert queue(p, "route6-add", %{"prefix" => prefix}).assigns.notice
+    end
+
+    assert p
+           |> queue("route6-add")
+           |> queue("route6-add", %{"prefix" => "2001:db8:2::/80"})
+           |> then(& &1.assigns.notice)
+
+    assert p
+           |> queue("gateway-add")
+           |> queue("gateway6-add", %{"name" => "GS_LAN"})
+           |> then(& &1.assigns.notice)
+
+    mixed =
+      p
+      |> queue("gateway6-add")
+      |> queue("gateway-add")
+      |> queue("route-add")
+      |> queue("route6-add")
+
+    assert length(mixed.assigns.bundle.queue) == 4
+  end
+
   test "all five operations prepare scoped commands and never request a ticket", %{panel: p} do
     for {op, args} <- [
           {"address-set", "igb0 192.0.2.9/24"},
@@ -283,6 +366,86 @@ defmodule GaoSenseWeb.NetworkPanelTest do
     assert length(appended.assigns.plan["rules"]) == 2
     assert render(appended) =~ "Rule 1 already matches this traffic"
     refute render(event(appended, "down", first)) =~ "already matches"
+  end
+
+  test "filter order covers static aliases by family, supports an exception and one undo", %{
+    panel: p
+  } do
+    draft =
+      p
+      |> section("policy")
+      |> add("aliases")
+      |> add("aliases", %{
+        "name" => "Office",
+        "type" => "network",
+        "values" => "192.0.2.0/24, 2001:db8::/32"
+      })
+      |> add("aliases", %{
+        "name" => "Hosts",
+        "type" => "host",
+        "values" => "192.0.2.4, 2001:db8:2::8"
+      })
+      |> add("rules", %{"source" => "Office", "port" => "WebPorts"})
+      |> add("rules", %{"source" => "Office", "port" => "WebPorts", "family" => "inet6"})
+      |> add("rules", %{
+        "source" => "Hosts",
+        "port" => "443",
+        "family" => "inet6",
+        "action" => "pass"
+      })
+      |> add("rules", %{"source" => "192.0.2.0/25", "port" => "80"})
+      |> event("review")
+
+    assert draft.assigns.coverage == %{
+             2 => %{prior: 1, conflict: true},
+             3 => %{prior: 0, conflict: false}
+           }
+
+    page = render(draft)
+    assert page =~ "Action conflict"
+    assert page =~ "Redundant rule"
+    assert page =~ "Move rule 3 before 2"
+    assert page =~ "1 with a different action"
+    assert draft.assigns.review
+    args = %{"nonce" => draft.assigns.gate.nonce, "index" => "2", "before" => "0"}
+    assert event(draft, "promote-rule", %{args | "index" => "3"}) == draft
+    moved = event(draft, "promote-rule", args)
+    refute moved.assigns.review
+    assert Enum.at(moved.assigns.plan["rules"], 1)["action"] == "pass"
+    refute render(moved) =~ "Action conflict"
+    assert event(moved, "undo-policy", args) == moved
+    undo = event(moved, "undo-policy", %{"nonce" => moved.assigns.gate.nonce})
+    assert undo.assigns.plan == draft.assigns.plan
+    refute undo.assigns.undo
+    refute undo.assigns.review
+    assert event(undo, "promote-rule", args) == undo
+  end
+
+  test "partial address overlap, distinct devices and dynamic networks never imply coverage", %{
+    panel: p
+  } do
+    draft =
+      p
+      |> section("policy")
+      |> add("aliases", %{
+        "name" => "Clients",
+        "type" => "host",
+        "values" => "192.0.2.1, 198.51.100.2"
+      })
+      |> add("rules", %{"source" => "192.0.2.0/24", "port" => "443"})
+
+    for fields <- [
+          %{"source" => "Clients"},
+          %{"source" => "192.0.2.1", "interface" => "wan"},
+          %{"source" => "192.0.2.1", "port" => "any"},
+          %{"source" => "192.0.2.1", "protocol" => "udp"},
+          %{"source" => "lan"},
+          %{"source" => "any"}
+        ] do
+      next = add(draft, "rules", Map.merge(%{"action" => "pass", "port" => "443"}, fields))
+      assert length(next.assigns.plan["rules"]) == 2
+      assert next.assigns.coverage == %{}
+    end
   end
 
   defp queue(p, operation, fields \\ %{}) do

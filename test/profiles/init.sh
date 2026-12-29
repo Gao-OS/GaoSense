@@ -17,6 +17,9 @@ ip link add vtnet0 type veth
 ip addr add 192.168.1.9/24 dev vtnet0
 ip addr add 192.168.1.2/24 dev vtnet0
 ip link set vtnet0 up
+ip link set veth0 up
+ip -6 addr add 2001:db8:1::9/64 dev vtnet0
+ip -6 addr add 2001:db8:1::2/64 dev vtnet0
 ip link set lo up
 unbound-checkconf /unbound
 dnsmasq --test --conf-file=/dnsmasq
@@ -52,7 +55,7 @@ server:
     directory: "/etc/unbound"
     use-syslog: no
     interface: 127.0.0.1
-    do-ip6: no
+    do-ip6: yes
     module-config: "iterator"
     pidfile: /tmp/unbound.pid
 include: "/unbound"
@@ -62,9 +65,12 @@ cp /dnsmasq /etc/dnsmasq.conf.d/gaosense.conf
 cat >/dnsmasq.conf <<'END'
 conf-dir=/etc/dnsmasq.conf.d,*.conf
 dhcp-option=6,0.0.0.0
+dhcp-option=option6:23,[::]
 END
-dnsmasq --no-daemon --listen-address=192.168.1.2 --except-interface=lo --bind-interfaces \
-    --no-resolv --no-hosts --conf-file=/dnsmasq.conf --no-ping --address=/corp.example.org/192.168.1.47 &
+sleep 3
+dnsmasq --no-daemon --listen-address=192.168.1.2,2001:db8:1::2 --except-interface=lo --bind-interfaces \
+    --no-resolv --no-hosts --conf-file=/dnsmasq.conf --no-ping --address=/corp.example.org/192.168.1.47 \
+    --address=/office.example.com/192.168.1.48 &
 dns=$!
 unbound -d -c /unbound.conf &
 unb=$!
@@ -78,6 +84,18 @@ query A edge.example.test 192.168.1.10
 query AAAA edge.example.test 2001:db8::77
 query A printer.example.test 192.168.1.42
 query A web.corp.example.org 192.168.1.47
+query A web.office.example.com 192.168.1.48
+cat >/report6 <<'END'
+#!/bin/sh
+if [ "$1" = bound ]; then
+    echo "$ipv6 $dns $lease" >/tmp/lease6
+fi
+END
+chmod 755 /report6
+udhcpc6 -i veth0 -q -t 3 -T 2 -n -O 23 -s /report6
+prefix=2001:0db8:0001:0000:0000:0000:0000
+[ "$(cat /tmp/lease6)" = "$prefix:0100 $prefix:0053 3600" ]
+echo "Dnsmasq DHCPv6 stateful lease, DNS and lifetime passed"
 probe dnsmasq
 kill "$dns" "$unb"
 wait "$dns"

@@ -55,8 +55,10 @@ All screenshots use sample data.
 
 ## OPNsense compatibility
 
-Version 0.14.0 supports paired A and AAAA records in Unbound and optional
-DHCPv4 domain names in Kea and Dnsmasq. Monitor interface rates and recent
+Version 0.15.0 adds reversible [static IPv6 addresses and routes](opnsense/sysutils/gaosense#static-ipv6),
+[dual-stack Dnsmasq pools and IPv6 Unbound forwarding](docs/service-ipv6.md).
+The firewall editor flags covered rules, suggests a move and supports undo.
+Monitor interface rates and recent
 service health in LiveView. The [OPNsense boot lab](docs/opnsense-lab.md)
 exercises two-port bridges, failover LAGGs and IPv4 host aliases across reboots.
 Queue up to eight
@@ -64,7 +66,7 @@ changes including VLANs, gateways and static routes in **Changes → Network**.
 The [drift report](opnsense/sysutils/gaosense#configuration-drift)
 compares declared network settings, managed PF and deployed service files
 with the gateway every 30 seconds. An operator can review and trial repairs
-for missing owned VLANs, IPv4 aliases and routes. Repairs leave the XML
+for missing owned VLANs, bridges, failover LAGGs, IPv4 aliases and IPv4 routes. Repairs leave the XML
 unchanged and roll back unless confirmed within 60 seconds.
 The firewall view groups draft rules
 and translations by interface.
@@ -99,14 +101,14 @@ The LiveView shows recent deployment and recovery events.
 [Profile review](docs/images/service-profile.png) · [Mobile audit log](docs/images/service-audit.png)
 
 Enable optional [Web approvals](opnsense/sysutils/gaosense#web-approvals)
-to **Changes**. Review a static IPv4 address, VLAN, route, or managed firewall
+to **Changes**. Review a static IPv4 or IPv6 address, VLAN, route, or managed firewall
 policy. Submit a trial and confirm or cancel from the same LiveView.
 The [persistent policy mode](opnsense/sysutils/gaosense#persistent-managed-policy)
 registers the three PF hooks with OPNsense and restores the last confirmed
 anchor across reboot. These features are disabled by default. The
 [local operator](opnsense/sysutils/gaosense#pf-preview) remains available.
 
-![Duskmoon firewall policy editor with demo data](docs/images/policy.png)
+![Reviewing policy order in the Duskmoon firewall editor](docs/images/policy-order.png)
 
 [Mobile approval](docs/images/approval.png) · [Mobile network planner](docs/images/network-mobile.png) · [Managed policy fixture](test/freebsd/policy.json) and the
 [OPNsense 26.7 boot lab](docs/opnsense-lab.md).
@@ -115,19 +117,19 @@ Rerun `gaosense-import` after upgrading to refresh the classification of existin
 
 | [Pinned baseline](docs/action-migration.md) | Count | Scope |
 | --- | ---: | --- |
-| Native | 60 | Firmware metadata, NTP and RRD reads, IDS rulesets, SSH algorithm inventory, diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
+| Native | 80 | Readable lease, IDS, NetFlow and PF data, firmware metadata, NTP and RRD reads, IDS rulesets, SSH algorithm inventory, diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
 | Partial | 34 | Socket counts, restricted arguments, single samples, catalog projection and EEx previews |
-| Local CLI | 191 | 43 service operations, 79 local reads, 62 previews and 7 gateway operations |
-| Catalog only | 81 | Browse definitions without execution |
+| Local CLI | 191 | 43 service operations, 59 local reads, 82 previews and 7 gateway operations |
+| Catalog only | 61 | Browse definitions without execution |
 
-285 of 366 baseline actions have handlers (77.9%). The 62 local previews
+305 of 366 baseline actions have handlers (83.3%). The 82 local previews
 show impact without applying changes. Local CLI counts privileged
 operations, including the subset also available through Web approvals.
 CI checks all 366 definitions and the [migration report](docs/action-migration.md).
 A [separate check](test/release_actions.exs) compares the [26.7 core tag](https://github.com/opnsense/core/tree/821598263289e177b40971600f06f5a91d9faef3/src/opnsense/service/conf/actions.d).
 Its inventory includes 352 entries in `actions.d` and seven in the parent
-`actions_service.conf`. Of those 359 definitions, 277 match handlers
-(57 native, 34 partial, 186 local). Eight registered names are absent from that release.
+`actions_service.conf`. Of those 359 definitions, 297 match handlers
+(75 native, 34 partial, 188 local). Eight registered names are absent from that release.
 Installed plugins and updates can change the on-device totals. The boot lab
 prints aggregate counts from the installed files.
 The [local operator tools](opnsense/sysutils/gaosense#local-operator-commands)

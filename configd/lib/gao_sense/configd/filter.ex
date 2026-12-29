@@ -41,6 +41,8 @@ defmodule GaoSense.Configd.Filter do
                 :filter,
                 :report,
                 :observation,
+                :passive,
+                :change_impact,
                 :retention_plan,
                 :access_plan,
                 :firmware_public,
@@ -67,6 +69,12 @@ defmodule GaoSense.Configd.Filter do
 
           :access_plan ->
             GaoSense.Configd.AccessPlan.dispatch(name, args, probe)
+
+          :change_impact ->
+            GaoSense.Configd.ChangeImpact.dispatch(name, args, probe)
+
+          :passive ->
+            GaoSense.Configd.Passive.operator(name, args, probe)
 
           :retention_plan ->
             GaoSense.Configd.RetentionPlan.dispatch(name, args, probe)

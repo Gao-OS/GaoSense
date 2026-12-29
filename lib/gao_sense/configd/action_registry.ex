@@ -172,6 +172,7 @@ defmodule GaoSense.Configd.ActionRegistry do
                 GaoSense.Configd.ReportRegistry.definitions() ++
                 GaoSense.Configd.ReconcileRegistry.definitions() ++
                 GaoSense.Configd.MaintenanceRegistry.definitions() ++
+                GaoSense.Configd.ImpactRegistry.definitions() ++
                 GaoSense.Configd.PreviewRegistry.definitions() ++ @changes ++ @network
   @definitions Enum.reduce(@additional, @standard, fn {name, mode, handler, options}, acc ->
                  [topic, _] = String.split(name, ".", parts: 2)

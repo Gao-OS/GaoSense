@@ -112,6 +112,22 @@ defmodule GaoSense.Configd.LiveAdaptersTest do
     assert File.ls!(sub.dir) == []
   end
 
+  test "IPv6 forwarding must be visible in the live resolver", %{sub: sub} do
+    sub = unbound(sub)
+
+    params = %{
+      @dns
+      | "forwards" => [%{"domain" => "lab.example.org", "address" => "2001:db8::11"}]
+    }
+
+    {:ok, %{content: new}} = ServiceProfile.render("unbound", params, @xml)
+    assert {:ok, context} = UnboundLive.preflight(sub, "", new, @xml)
+    Process.put(:forwards, "lab.example.org. IN forward 2001:db8::11")
+    assert :ok = UnboundLive.activate(sub, "", new, context)
+    Process.put(:forwards, "lab.example.org. IN forward 2001:db8::22")
+    assert {:error, :unavailable} = UnboundLive.preflight(sub, new, new, @xml)
+  end
+
   test "AAAA requires a live answer and rollback checks the removed family separately", %{
     sub: sub,
     dns: old

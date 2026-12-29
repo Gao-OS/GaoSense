@@ -54,7 +54,7 @@ defmodule GaoSense.Configd.ReportActionsTest do
           assert {:error, :invalid_parameters} = Filter.invoke(name, [arg], defs, no_read)
         end
       else
-        if GaoSense.Configd.ActionRegistry.lookup(name).handler == :observation do
+        if GaoSense.Configd.ActionRegistry.lookup(name).handler in [:observation, :passive] do
           assert {:error, :invalid_parameters} = Filter.invoke(name, ["--reset"], defs, no_read)
         else
           assert {:error, :denied} = Filter.invoke(name, [], defs, no_read)

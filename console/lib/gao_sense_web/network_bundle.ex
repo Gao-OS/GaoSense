@@ -3,7 +3,7 @@ defmodule GaoSenseWeb.NetworkBundle do
   Compose the typed network queue, optional portable PF plan and profile
   names for one gateway review. Only the watchdog reads live service files.
   """
-  alias GaoSenseWeb.{NetworkPlan, ServicePlan}
+  alias GaoSenseWeb.{NetworkIPv6, NetworkPlan, ServicePlan}
 
   @services [
     {"", "None"},
@@ -28,7 +28,9 @@ defmodule GaoSenseWeb.NetworkBundle do
 
   @links ~w(bridge-add bridge-delete lagg-add lagg-delete)
   @vips ~w(vip-add vip-delete)
-  @queue_only @links ++ @vips ++ ~w(gateway-add gateway-delete)
+  @gateways ~w(gateway-add gateway-delete gateway6-add gateway6-delete)
+  @routes ~w(route-add route-delete route6-add route6-delete)
+  @queue_only @links ++ @vips ++ @gateways ++ ~w(route6-add route6-delete)
 
   def queue_only?(op), do: op in @queue_only
 
@@ -43,8 +45,14 @@ defmodule GaoSenseWeb.NetworkBundle do
     with {:ok, nic, ip} <- NetworkPlan.vip(ctx, op, fields), do: {:ok, entry(op, nic, ip)}
   end
 
-  def item(ctx, op, fields) when op in ~w(gateway-add gateway-delete) do
-    with {:ok, name, ip} <- NetworkPlan.gateway(ctx, fields), do: {:ok, entry(op, name, ip)}
+  def item(ctx, op, fields) when op in ~w(route6-add route6-delete) do
+    with {:ok, prefix, ip} <- NetworkIPv6.route(ctx, op, fields), do: {:ok, entry(op, prefix, ip)}
+  end
+
+  def item(ctx, op, fields) when op in @gateways do
+    with {:ok, name, ip} <-
+           NetworkPlan.gateway(ctx, fields, op in ~w(gateway6-add gateway6-delete)),
+         do: {:ok, entry(op, name, ip)}
   end
 
   def item(ctx, op, fields) when op in ~w(route-add route-delete vlan-add vlan-delete) do
@@ -54,7 +62,7 @@ defmodule GaoSenseWeb.NetworkBundle do
     end
   end
 
-  def item(_, _, _), do: {:error, "IPv4 address changes require an individual trial."}
+  def item(_, _, _), do: {:error, "Address changes require an individual trial."}
   defp entry(op, target, address), do: %{"action" => op, "target" => target, "address" => address}
 
   # Keep validation independent of insertion order. A named gateway and
@@ -65,8 +73,15 @@ defmodule GaoSenseWeb.NetworkBundle do
        }),
        do: not Range.disjoint?(NetworkPlan.range(a), NetworkPlan.range(b))
 
-  defp conflict?(%{"action" => "gateway-" <> _} = a, %{"action" => "gateway-" <> _} = b),
-    do: a["address"] == b["address"] or a["target"] == b["target"]
+  defp conflict?(%{"action" => "route6-" <> _, "target" => a}, %{
+         "action" => "route6-" <> _,
+         "target" => b
+       }),
+       do: not Range.disjoint?(NetworkIPv6.range(a), NetworkIPv6.range(b))
+
+  defp conflict?(%{"action" => left} = a, %{"action" => right} = b)
+       when left in @gateways and right in @gateways,
+       do: a["address"] == b["address"] or a["target"] == b["target"]
 
   defp conflict?(%{"action" => "vlan-" <> _} = a, %{"action" => "vlan-" <> _} = b),
     do: a["address"] == b["address"]
@@ -154,12 +169,15 @@ defmodule GaoSenseWeb.NetworkBundle do
     entries = Enum.with_index(rows)
 
     dependencies =
-      for {%{"action" => "route-" <> operation, "address" => ip}, route} <- entries,
-          {%{"action" => "gateway-" <> change, "address" => gateway}, index} <- entries,
-          gateway == ip do
+      for {%{"action" => operation, "address" => ip}, route} <- entries,
+          operation in @routes,
+          {%{"action" => change, "address" => gateway}, index} <- entries,
+          change in @gateways and gateway == ip do
         case {operation, change} do
-          {"add", "add"} -> index < route
-          {"delete", "delete"} -> index > route
+          {"route-add", "gateway-add"} -> index < route
+          {"route6-add", "gateway6-add"} -> index < route
+          {"route-delete", "gateway-delete"} -> index > route
+          {"route6-delete", "gateway6-delete"} -> index > route
           _ -> false
         end
       end

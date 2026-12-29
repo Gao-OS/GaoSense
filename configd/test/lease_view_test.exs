@@ -2,16 +2,18 @@ defmodule GaoSense.Configd.LeaseViewTest do
   use ExUnit.Case, async: true
   alias GaoSense.Configd.LeaseView
 
-  test "only active DHCPv4 records, safe names and normalized MACs leave the watchdog" do
+  test "only active DHCP records, safe names and normalized MACs leave the watchdog" do
     rows = """
     1700000001 02:ab:CD:00:ef:42 192.168.1.42 printer.test. secret-client-id
     0 * 192.168.1.43 <script> private
     1700000000 * 192.168.1.44 expired *
     duid 00:01:12
-    1700000002 345 fd00::1 v6 *
+    1700000002 345 fd00::1 v6 secret-duid
+    1700000002 345 fe80::1 link-local secret-duid
+    1700000000 345 fd00::2 expired secret-duid
     """
 
-    assert {:ok, %{leases: [first, second], truncated: false}} =
+    assert {:ok, %{leases: [first, second, third], truncated: false}} =
              LeaseView.read("dnsmasq", fn :leases -> rows end, 1_700_000_000)
 
     assert first == %{
@@ -21,6 +23,7 @@ defmodule GaoSense.Configd.LeaseViewTest do
              expires: 1_700_000_001
            }
 
+    assert third == %{address: "fd00::1", hostname: "v6", mac: "", expires: 1_700_000_002}
     assert second == %{address: "192.168.1.43", hostname: "", mac: "", expires: 0}
   end
 

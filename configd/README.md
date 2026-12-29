@@ -39,7 +39,7 @@ kernel data or legacy output compatibility.
 | `interface.show.sockets`, `interface.dump.sockstat` | Protocol counts limited to visible kernel sockets or descriptors. Peer addresses, ports and processes are omitted. |
 | `interface.settings.gen_duid` | Preview DUIDs for a local MAC or an IPv4 neighbor already in the ARP table. No client file is installed. |
 | `services.list` | Independent of import. Discover installed programs from the fixed registry. Operations describe capabilities, subject to definition checks. |
-| `*.status` for eight [registered names](../docs/action-migration.md#native-60) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
+| `*.status` for eight [registered names](../docs/action-migration.md#native-80) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
 | `captiveportal.status`, `ipsec.status`, `netflow.aggregate.status`, `radvd.status`, `unbound.status` | Check the service PID and kernel process name. Missing processes under restricted visibility return unknown. The listener never opens Unbound's control channel. |
 | `ntpd.status`, `health.fetch NAME`, `ids.list.alertlogs` | Numeric NTP peer view, an hour of RRD averages for one exact report name, or file sizes and timestamps for Suricata alert logs. No alert contents. |
 | `firmware.local`, `firmware.health` | Local package metadata, or installed core version comparison and package locks. No update or integrity scan. |
@@ -53,6 +53,7 @@ kernel data or legacy output compatibility.
 | `firmware.changelog.text VERSION`, `firmware.changelog.html VERSION` | Indexed installed release documents returned as data only. Escape HTML if displaying the result. |
 | `firmware.plugin NAME`, `firmware.details PACKAGE` | Presence of a version marker or cached name, version and summary from pkg |
 | `firmware.remote [PACKAGE]`, `firmware.tiers [PACKAGE]` | Cached package versions and origins or numeric tier annotations. Select one exact package on large repositories. No update or mirror access. |
+| [Passive reports](lib/gao_sense/configd/passive.ex) | Twenty local reads also run under Configd. Kea uses readable memfile CSVs, never the control socket. Dnsmasq returns only expiry and address. Job, NAT, PF, IDS, portal and NetFlow summaries require access under the daemon UID. A private or missing source returns unavailable. Keep the original permissions. |
 | `health.list`, `system.list.nameservers` | Installed RRD names and topics or numeric resolver addresses from resolv.conf. No report data, gateway mapping or search domains. |
 | `zfs.snapshot.supported`, `system.sensors` | Root filesystem ZFS support or sorted temperature sensor names. Also available through the operator CLI. |
 | `configd.lookup`, `configd.actions` | Look up a dotted or space-separated name, or list the sanitized catalog with no argument or `json` |
@@ -187,7 +188,7 @@ to 100 and ranges from 1 to 200. Stock 26.7 lacks the Monit fetch definition.
 
 ### Maintenance previews
 
-Use `gaosense-filter ACTION [ARG]` locally as root. These 47 previews set
+Use `gaosense-filter ACTION [ARG]` locally as root. These 67 previews set
 `preview` to true. They take no locks, change no live state and never
 return an apply ticket. They cannot establish whether an operation will
 succeed. Recheck on the appliance before making any independent change.
@@ -204,7 +205,14 @@ succeed. Recheck on the appliance before making any independent change.
 | `interface.flush.arp`, `interface.remove.arp` | All complete entries or one numeric IPv4 address. Separate dynamic and permanent entries and flag ambiguous addresses. |
 | `wireguard.configure`, `openvpn.configure` | No argument. Compare configured MVC devices to kernel device presence and count unavailable WireGuard peer references. Never read key files or show peer identities. |
 
-The following entries are included in the 47 previews. Account and service
+Twenty [change previews](lib/gao_sense/configd/change_impact.ex) are
+included. Give one kernel device for link events or an address refresh,
+or one job UUID for diagnostic start/stop. DNS reload, blocklists, pending
+interfaces, GeoIP, alias refresh, traffic shaping, flow repair, trust stores
+and CRL maintenance take no argument. These calls only summarize local
+state. They never trigger upstream scripts or downloads.
+
+The following entries are included in the 67 previews. Account and service
 plans can flag conflicts. No hook, signal or service operation follows
 a preview. File totals cover regular files directly in the selected
 directory and exclude symlinks. They report logical bytes. Actual disk space reclaimed may differ.
@@ -340,8 +348,8 @@ publish an operator-controlled snapshot without changing OPNsense files.
 Importing is optional. Neither the socket nor the web application accepts
 uploads, input paths, XML queries or command strings.
 
-After upgrading from 0.13, run `gaosense-import` again if using imported
-actions. Thirteen formerly local reads now have native support. A snapshot
+After upgrading from 0.14, run `gaosense-import` again if using imported
+actions. Twenty formerly local reads now have native support. A snapshot
 with the old support flags fails validation until a fresh import succeeds.
 
 | Layer | Support | Boundaries |

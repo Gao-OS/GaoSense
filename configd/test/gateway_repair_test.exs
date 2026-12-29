@@ -13,12 +13,19 @@ defmodule GaoSense.Configd.GatewayRepairTest do
   @moduletag :tmp_dir
 
   @xml """
-  <opnsense><interfaces><lan><if>em0</if><enable/><ipaddr>192.0.2.1</ipaddr><subnet>24</subnet></lan></interfaces>
+  <opnsense><interfaces><lan><if>em0</if><enable/><ipaddr>192.0.2.1</ipaddr><subnet>24</subnet></lan>
+  <opt1><if>em1</if><enable/></opt1><opt2><if>em2</if><enable/></opt2></interfaces>
   <system><secret>PRIVATE_XML</secret></system>
   <OPNsense><Gateways version="1.0.0"><gateway_item><name>LAB</name><interface>lan</interface>
   <gateway>192.0.2.254</gateway><ipprotocol>inet</ipprotocol></gateway_item></Gateways></OPNsense></opnsense>
   """
   @actions """
+  [bridge.configure]
+  command:/usr/local/opnsense/scripts/interfaces/reconfigure_bridges.php
+  type:script
+  [lagg.configure]
+  command:/usr/local/opnsense/scripts/interfaces/reconfigure_laggs.php
+  type:script
   [vlan.configure]
   command:/usr/local/opnsense/scripts/interfaces/reconfigure_vlans.php
   type:script
@@ -41,7 +48,10 @@ defmodule GaoSense.Configd.GatewayRepairTest do
        em0: flags=1008843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST,LOWER_UP> metric 0 mtu #{get(:mtu)}
        \tether 02:01:02:03:04:05
        \tinet 192.0.2.1/24 broadcast 192.0.2.255
-       """ <> get(:extra)}
+       """ <>
+         Enum.map_join(1..4, fn n ->
+           "em#{n}: flags=8802<BROADCAST,SIMPLEX,MULTICAST> metric 0 mtu 1500\n\tether 02:02:02:02:02:0#{n}\n"
+         end) <> get(:extra)}
     end
 
     defp probe("/usr/bin/netstat", ~w(-rWn -f inet --libxo json)) do
@@ -78,6 +88,8 @@ defmodule GaoSense.Configd.GatewayRepairTest do
   end
 
   @resources [
+    {"bridge", "bridge13", ~w(bridge-add bridge13 em1,em2), "em1,em2 unassigned, down"},
+    {"lagg", "lagg13", ~w(lagg-add lagg13 em3,em4), "em3,em4 primary em3 unassigned, down"},
     {"vlan", "vlan0.43", ~w(vlan-add em0 43), "em0 tag 43 802.1q pcp 0"},
     {"vip", "em0", ~w(vip-add em0 192.0.2.77/32), "192.0.2.77/32"},
     {"route", "203.0.113.0/24", ~w(route-add 203.0.113.0/24 192.0.2.254), "192.0.2.254 via em0"}
@@ -222,6 +234,32 @@ defmodule GaoSense.Configd.GatewayRepairTest do
     refute_received {:apply, _}
     refute_received {:undo, _}
     assert File.read!(ctx.config_path) == ctx.xml
+  end
+
+  test "rejects reassigned, altered or busy members on a missing clone", ctx do
+    pid = start(ctx)
+
+    for {kind, old, new} <- [
+          {"lagg", "<primary_member>em3", "<primary_member>em4"},
+          {"lagg", "</interfaces>", "<opt9><if>em4</if></opt9></interfaces>"},
+          {"bridge", "<if>em2</if>", "<if>em2</if><ipaddr>dhcp</ipaddr>"},
+          {"bridge", "<members>opt1,opt2", "<members>opt2,opt1"}
+        ] do
+      :ok = PrivateFiles.replace(ctx.config_path, String.replace(ctx.xml, old, new))
+
+      assert {:error, :network_config_conflict} =
+               Gateway.request(pid, ["repair_plan", "0", kind, kind <> "13"])
+    end
+
+    :ok = PrivateFiles.replace(ctx.config_path, ctx.xml)
+
+    Host.set(%{
+      extra:
+        "bridge27: flags=8843<UP,BROADCAST> metric 0 mtu 1500\n\tmember: em1 flags=3<LEARNING,DISCOVER>\n"
+    })
+
+    assert {:error, :drift} = Gateway.request(pid, ~w(repair_plan 0 bridge bridge13))
+    refute_received {:apply, _}
   end
 
   test "stale review, unknown ownership and live conflicts cannot trigger writes", ctx do

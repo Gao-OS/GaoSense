@@ -72,10 +72,10 @@ installation, in-place firmware upgrades and physical NICs remain untested.
 9. Use the root CLI to combine four network operations, the managed PF
    policy and a DNS update. Check the live results while the XML digest
    is unchanged. Confirm with one ticket. Check the saved model rows,
-   file ownership and journal cleanup.
+   file ownership and journal cleanup. Trial and confirm a static IPv6 /64 on OPT3 while retaining its IPv4 primary and host alias.
 10. Reboot with independent Kea enabled. Verify that the stock
     [interface configuration](https://github.com/opnsense/core/blob/26.7/src/etc/inc/interfaces.inc)
-    rebuilt the links and IP alias. Recheck DNS, DHCP, the lease view, the
+    rebuilt the links, IP alias and static IPv6 address. Recheck DNS, DHCP, the lease view, the
     restored PF rule and the editable policy. Compare the drift report with
     the actual interfaces, PF and deployed files.
 11. Destroy only the guest VLAN and require detection without any automatic
@@ -95,6 +95,7 @@ installation, in-place firmware upgrades and physical NICs remain untested.
 | VLAN 43 | Existing LAN on vtnet0 or vtnet1 | vlan0.43 on the same parent |
 | Bridge | Unnumbered OPT1 and OPT2 | bridge13 up with exactly vtnet2 and vtnet3 |
 | Failover LAGG | Unassigned vtnet4 and vtnet5 | lagg13 up with vtnet4 as primary and vtnet5 as standby |
+| Static IPv6 | OPT3 on vtnet6 | 2001:db8:6::1/64, also checked by the drift sampler |
 | IP Alias | OPT3 on vtnet6 with 198.18.0.1/24 | Original primary followed by 198.18.0.77/32 |
 
 The bridge and LAGG stay down during the trial. OPNsense raises both

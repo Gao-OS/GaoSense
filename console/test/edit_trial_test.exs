@@ -451,6 +451,61 @@ defmodule GaoSenseWeb.EditTrialTest do
     assert trial |> decision("confirm") |> reply(:ok) |> render() =~ "Change confirmed"
   end
 
+  test "bridge and failover repairs bind to both members while IPv6 drift remains read-only", %{
+    panel: p
+  } do
+    for {kind, target, expected} <- [
+          {"bridge", "bridge0", "igb2,igb3"},
+          {"lagg", "lagg0", "igb4,igb5"},
+          {"interface6", "igb0", "2001:db8::1/64"},
+          {"route6", "2001:db8:2::/64", "2001:db8::2 via igb0"}
+        ] do
+      row = %{
+        "kind" => kind,
+        "target" => target,
+        "actual" => "Absent",
+        "expected" => expected,
+        "state" => "drift"
+      }
+
+      report = %{GaoSenseWeb.DriftReport.sample() | "revision" => 7, "items" => [row]}
+      assert {:ok, ^report} = GaoSenseWeb.DriftReport.decode(report)
+      open = p |> section("drift") |> decision("drift") |> reply({:ok, report})
+      args = Map.put(Map.take(row, ~w(kind target)), "nonce", open.assigns.gate.nonce)
+      selected = event(open, "repair-select", args)
+
+      if kind in ["lagg", "bridge"] do
+        assert render(selected) =~ "down state"
+        waiting = decision(selected, "repair_plan")
+        plan = row |> Map.delete("state") |> Map.merge(%{"revision" => 7, "sha256" => @digest})
+        refute reply(waiting, {:ok, %{plan | "expected" => "other"}}).assigns.gate.digest
+
+        assert reply(waiting, {:ok, plan})
+               |> decision("repair_trial")
+               |> reply(@trial)
+               |> render() =~ "Restore #{kind} #{target}"
+      else
+        assert selected == open
+        refute render(open) =~ "Review repair"
+      end
+    end
+  end
+
+  test "IPv6 change uses the revalidated revision and one-use approval", %{panel: p} do
+    reviewed =
+      p
+      |> ready()
+      |> event("operation", %{"operation" => "address6-set"})
+      |> submit(%{"address" => "2001:db8::9/64", "revision" => "21"})
+
+    assert reviewed.assigns.command ==
+             "gaosense-gateway persist 7 address6-set igb0 2001:db8::9/64"
+
+    pending = reviewed |> decision("persist") |> reply(@trial)
+    assert render(pending) =~ "Confirm change"
+    assert render(pending) =~ "2001:db8::9/64"
+  end
+
   test "missing, mismatched, stale and unsupported repairs cannot advance", %{
     panel: p,
     state: state

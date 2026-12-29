@@ -4,7 +4,7 @@ alias GaoSense.Configd.ServiceProfile
 xml = """
 <opnsense>
   <system><hostname>router</hostname><domain>example.test</domain></system>
-  <interfaces><lan><enable/><if>vtnet0</if><ipaddr>192.168.1.9</ipaddr><subnet>24</subnet></lan></interfaces>
+  <interfaces><lan><enable/><if>vtnet0</if><ipaddr>192.168.1.9</ipaddr><subnet>24</subnet><ipaddrv6>2001:db8:1::9</ipaddrv6><subnetv6>64</subnetv6></lan></interfaces>
   <dnsmasq><dhcp_ranges><start_addr>192.168.1.100</start_addr><end_addr>192.168.1.199</end_addr></dhcp_ranges></dnsmasq>
 </opnsense>
 """
@@ -17,7 +17,7 @@ dns = %{
   ],
   "forwards" => [
     %{"domain" => "corp.example.org", "address" => "192.168.1.2"},
-    %{"domain" => "office.example.com", "address" => "192.168.1.3"}
+    %{"domain" => "office.example.com", "address" => "2001:db8:1::2"}
   ]
 }
 
@@ -36,7 +36,12 @@ dhcp = %{
   ]
 }
 
-for {name, params} <- [{"unbound", dns}, {"dnsmasq", dhcp}, {"kea", dhcp}] do
+dual_stack =
+  Map.put(dhcp, "dhcp6", [
+    %{"start" => "2001:db8:1::100", "end" => "2001:db8:1::100", "dns" => "2001:db8:1::53"}
+  ])
+
+for {name, params} <- [{"unbound", dns}, {"dnsmasq", dual_stack}, {"kea", dhcp}] do
   {:ok, %{content: content}} = ServiceProfile.render(name, JSON.encode!(params), xml)
   File.write!(Path.join(dir, name), content)
 end

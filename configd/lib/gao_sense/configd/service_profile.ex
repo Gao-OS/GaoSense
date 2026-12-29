@@ -1,7 +1,7 @@
 defmodule GaoSense.Configd.ServiceProfile do
   @moduledoc """
   Compile Unbound A and AAAA records and forwarding zones, or DHCPv4 pools and
-  reservations for a single assigned subnet. Unbound and dnsmasq consume
+  reservations with an optional Dnsmasq stateful DHCPv6 range. Unbound and dnsmasq consume
   include fragments. Kea consumes a full file in manual configuration mode.
 
   Lists are complete replacements. The original single-host and single-pool
@@ -58,7 +58,7 @@ defmodule GaoSense.Configd.ServiceProfile do
     _, _ -> {:error, :invalid_parameters}
   end
 
-  defp decode(params) when is_map(params) and map_size(params) in 2..6, do: {:ok, params}
+  defp decode(params) when is_map(params) and map_size(params) in 2..7, do: {:ok, params}
   defp decode(_), do: {:error, :invalid_parameters}
 
   defp compile("unbound", %{"domain" => _} = host, tree),
@@ -68,7 +68,7 @@ defmodule GaoSense.Configd.ServiceProfile do
        when map_size(fields) == 2 and length(hosts) <= 16 and length(forwards) <= 8 and
               (hosts != [] or forwards != []) do
     hosts = Enum.map(hosts, &record/1)
-    local = local_addresses(tree)
+    local = local_addresses(tree) ++ local_ipv6(tree)
     forwards = Enum.map(forwards, &forward(&1, local))
     true = distinct?(Enum.map(hosts, &{&1.domain, &1.type}))
     names = Enum.uniq(Enum.map(hosts, & &1.domain)) ++ Enum.map(forwards, & &1.domain)
@@ -97,13 +97,10 @@ defmodule GaoSense.Configd.ServiceProfile do
          } = fields,
          tree
        )
-       when service in ~w(dnsmasq kea) and map_size(fields) in 5..6 and
+       when service in ~w(dnsmasq kea) and map_size(fields) in 5..7 and
               length(pools) in 1..8 and length(reservations) <= 16 do
-    suffix =
-      case Map.fetch(fields, "domain") do
-        {:ok, name} -> domain(name)
-        :error when map_size(fields) == 5 -> nil
-      end
+    true = Map.drop(fields, ~w(interface lease dns pools reservations domain dhcp6)) == %{}
+    suffix = if Map.has_key?(fields, "domain"), do: domain(fields["domain"])
 
     {nic, device} = assignment(tree, id)
     router = field(nic, "ipaddr")
@@ -123,6 +120,7 @@ defmodule GaoSense.Configd.ServiceProfile do
 
     pool = %{
       device: device,
+      dhcp6: dhcp6(service, fields, tree, nic),
       network: format(net) <> "/" <> Integer.to_string(width),
       mask: format(0xFFFFFFFF - (broadcast - net)),
       ranges: ranges,
@@ -155,14 +153,7 @@ defmodule GaoSense.Configd.ServiceProfile do
 
   defp record_address(ip) when byte_size(ip) in 2..39 do
     if String.contains?(ip, ":") do
-      # No zone identifiers, local scope, multicast or embedded IPv4.
-      true = Regex.match?(~r/\A[0-9A-Fa-f:]+\z/, ip)
-
-      {:ok, {first, _, _, _, _, _, _, _} = addr} =
-        :inet.parse_ipv6strict_address(String.to_charlist(ip))
-
-      true = first in 0x2000..0x3FFF or first in 0xFC00..0xFDFF
-      {"AAAA", to_string(:inet.ntoa(addr))}
+      {"AAAA", text6(ipv6(ip))}
     else
       ipv4(ip)
       {"A", ip}
@@ -170,8 +161,93 @@ defmodule GaoSense.Configd.ServiceProfile do
   end
 
   defp forward(%{"domain" => name, "address" => ip} = row, local) when map_size(row) == 2 do
-    false = ipv4(ip) in local
-    %{domain: domain(name), address: ip}
+    address = if String.contains?(ip, ":"), do: ipv6(ip), else: ipv4(ip)
+    false = address in local
+    %{domain: domain(name), address: if(is_tuple(address), do: text6(address), else: ip)}
+  end
+
+  defp dhcp6(_, fields, _, _) when not is_map_key(fields, "dhcp6"), do: nil
+
+  defp dhcp6("dnsmasq", %{"dhcp6" => [row], "interface" => id}, tree, nic)
+       when map_size(row) == 3 do
+    %{"start" => first, "end" => last, "dns" => dns} = row
+    "64" = field(nic, "subnetv6")
+    router = ipv6(field(nic, "ipaddrv6"))
+    low = ipv6(first)
+    high = ipv6(last)
+    resolver = ipv6(dns)
+    prefix = prefix64(router)
+    true = prefix == prefix64(low) and prefix == prefix64(high)
+    true = host64(low) > 0 and host64(router) > 0
+    true = low <= high and host64(high) - host64(low) < 65_536
+
+    # Allow exactly one DHCPv6 provider. A competing constructor or RA
+    # could claim this prefix even if no literal start address overlaps.
+    flags = values(tree, [~w(OPNsense Kea dhcp6 general enabled), ~w(dnsmasq dhcp enable_ra)])
+    true = Enum.all?(flags, &(&1 == "0"))
+    [] = Config.select(tree, ["dhcpdv6", id, "enable"])
+
+    for range <- Config.select(tree, ~w(dnsmasq dhcp_ranges)) do
+      true = field(range, "constructor") in [nil, ""]
+      false = String.contains?(field(range, "start_addr"), ":")
+    end
+
+    for option <- Config.select(tree, ~w(dnsmasq dhcp_options)),
+        field(option, "type") == "set",
+        field(option, "option6") == "23" do
+      true = field(option, "tag") in [nil, ""] and field(option, "interface") in [nil, ""]
+    end
+
+    reserved =
+      values(tree, [
+        ~w(dnsmasq hosts ip),
+        ~w(OPNsense Kea dhcp6 reservations reservation ip_address),
+        ~w(OPNsense Gateways gateway_item gateway),
+        ~w(gateways gateway_item gateway)
+      ])
+
+    for address <- [resolver | local_ipv6(tree)] ++ addresses6(reserved) do
+      false = address >= low and address <= high
+      # A Dnsmasq binding like [::42] inherits the network prefix.
+      false = prefix64(address) == {0, 0, 0, 0} and host64(address) in host64(low)..host64(high)
+    end
+
+    %{first: text6(low), last: text6(high), dns: text6(resolver), router: text6(router)}
+  end
+
+  defp prefix64({a, b, c, d, _, _, _, _}), do: {a, b, c, d}
+
+  defp host64({_, _, _, _, a, b, c, d}),
+    do: :binary.decode_unsigned(<<a::16, b::16, c::16, d::16>>)
+
+  # No zone identifiers, local scope, multicast or embedded IPv4.
+  defp ipv6(ip) when byte_size(ip) in 2..39 do
+    true = Regex.match?(~r/\A[0-9A-Fa-f:]+\z/, ip)
+
+    {:ok, {first, _, _, _, _, _, _, _} = addr} =
+      :inet.parse_ipv6strict_address(String.to_charlist(ip))
+
+    true = first in 0x2000..0x3FFF or first in 0xFC00..0xFDFF
+    addr
+  end
+
+  defp text6(addr), do: to_string(:inet.ntoa(addr))
+
+  defp local_ipv6(tree) do
+    assigned =
+      for section <- Config.select(tree, ["interfaces"]),
+          %Config{} = nic <- section.content,
+          addr <- Config.select(nic, ["ipaddrv6"]),
+          do: addr
+
+    addresses6(values(assigned ++ Config.select(tree, ~w(virtualip vip subnet))))
+  end
+
+  defp addresses6(values) do
+    for ip <- values,
+        String.contains?(ip, ":"),
+        {:ok, address} <- [:inet.parse_ipv6strict_address(String.to_charlist(ip))],
+        do: address
   end
 
   defp range(%{"start" => first, "end" => last} = row) when map_size(row) == 2,

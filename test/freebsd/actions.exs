@@ -11,7 +11,7 @@ alias GaoSense.Configd.{ActionRegistry, Client}
 137 = Enum.count(actions, & &1.parameterized)
 
 counts = Enum.frequencies_by(actions, &ActionRegistry.support/1)
-%{native: 60, partial: 34, local: 191, catalog: 81} = counts
+%{native: 80, partial: 34, local: 191, catalog: 61} = counts
 IO.inspect(counts, label: "Pinned 366-action baseline")
 
 for a <- actions do
@@ -59,6 +59,35 @@ checks =
     {"health.fetch", ["gs13-traffic"],
      &match?(%{"samples" => [%{"values" => [120.0, nil]}]}, &1)},
     {"ids.list.alertlogs", [], &Enum.any?(&1, fn row -> row["filename"] == "eve.json" end)},
+    {"interface.ping.list", [], &match?(%{"jobs" => [%{"id" => _}]}, &1)},
+    {"interface.capture.list", [], &match?(%{"jobs" => [%{"id" => _}]}, &1)},
+    {"interface.ping.view", ["22bdc2c9-195b-460a-8213-bee40b418802"],
+     &match?(%{"samples" => [%{"received" => 3}]}, &1)},
+    {"filter.list.automatic_source_nat", [], &(&1 == [%{"interface" => "lan"}])},
+    {"filter.list.automatic_destination_nat", [], &(&1 == [%{"to_port" => "443"}])},
+    {"filter.read.log", ["2"], &match?(%{"rows" => [%{"rule" => 58}]}, &1)},
+    {"filter.stream.log", [], &match?(%{"interval_ms" => 1000, "rows" => []}, &1)},
+    {"dnsmasq.list.leases", [],
+     &(&1 == %{"records" => [%{"address" => "192.0.2.6", "expire" => 1_700_000_000}]})},
+    {"kea.list.leases4", [],
+     &match?(%{"source" => "memfile", "records" => [%{"address" => "192.0.2.1"}]}, &1)},
+    {"kea.list.leases6", [],
+     &match?(%{"source" => "memfile", "records" => [%{"prefix_len" => 56}]}, &1)},
+    {"ids.query.alerts", [], &match?(%{"rows" => [%{"sid" => 73}]}, &1)},
+    {"ids.list.rules", [], &match?([%{"sid" => 15, "rev" => 1}], &1)},
+    {"ids.query.rules", ["1"],
+     &match?([%{"sid" => 15, "enabled" => false, "action" => "drop"}], &1)},
+    {"ids.list.rulemetadata", [], &match?([%{"value" => "high", "count" => 2}], &1)},
+    {"captiveportal.list_clients", ["2"],
+     &(&1 == [%{"zone" => 2, "address" => "192.0.2.7", "started" => 42}])},
+    {"captiveportal.fetch_template", ["default"],
+     &(byte_size(Base.decode64!(&1["payload"])) == &1["size"])},
+    {"netflow.aggregate.metadata", [], &(&1["last_sync"] == 1234)},
+    {"netflow.aggregate.top", [], &match?([%{"interface" => "igb0", "bytes" => 97}], &1)},
+    {"netflow.aggregate.export", ["FlowInterfaceTotals"],
+     &match?(%{"rows" => [%{"device" => "igb0"}]}, &1)},
+    {"netflow.aggregate.fetch", [],
+     &match?(%{"samples" => [%{"incoming" => %{"packets" => 2}}]}, &1)},
     {"ntpd.status", [], &match?(%{"ntpq_servers" => [%{"stratum" => 2}]}, &1)},
     {"firmware.local", [], &Enum.any?(&1, fn row -> row["name"] == "pkg" end)},
     {"firmware.health", [], &(&1["expected"] == "26.7.1_2")},

@@ -10,14 +10,16 @@ defmodule GaoSense.Configd.NetworkAdapter do
   states can be rolled back after a lost acknowledgement or VM restart.
   """
 
-  alias GaoSense.Configd.NetworkAdapter.{Link, Probe}
+  alias GaoSense.Configd.NetworkAdapter.{IPv6, Link, Probe}
   import Bitwise, only: [bsl: 2]
 
+  @addresses6 ~w(address6-add address6-set address6-delete)
+  @routes6 ~w(route6-add route6-delete)
   @vlans ~w(vlan-add vlan-delete)
   @routes ~w(route-add route-delete)
   @links ~w(bridge-add bridge-delete lagg-add lagg-delete)
   @vips ~w(vip-add vip-delete)
-  @add ~w(vlan-add route-add bridge-add lagg-add vip-add)
+  @add ~w(route6-add address6-add vlan-add route-add bridge-add lagg-add vip-add)
   @ifconfig "/sbin/ifconfig"
   @route "/sbin/route"
   @invalid {:error, :invalid_parameters}
@@ -65,12 +67,19 @@ defmodule GaoSense.Configd.NetworkAdapter do
              byte_size(ip) <= 15,
       do: Regex.match?(~r/\AGS_[A-Z0-9_]{1,29}\z/, name) and host?(ip)
 
+  def valid_gateway?(%{"action" => action, "target" => name, "address" => ip} = op)
+      when map_size(op) == 3 and action in ~w(gateway6-add gateway6-delete) and is_binary(name),
+      do:
+        byte_size(name) in 4..32 and Regex.match?(~r/\AGS_[A-Z0-9_]{1,29}\z/, name) and
+          IPv6.host?(ip)
+
   def valid_gateway?(_), do: false
 
   @doc false
   def valid_member?(%{"action" => action} = op)
       when map_size(op) == 3 and
-             (action in @routes or action in @vlans or action in @links or action in @vips),
+             (action in @routes or action in @routes6 or action in @vlans or action in @links or
+                action in @vips),
       do: check(op) == :ok
 
   def valid_member?(op), do: valid_gateway?(op)
@@ -84,7 +93,7 @@ defmodule GaoSense.Configd.NetworkAdapter do
       case status do
         :before -> {:ok, Map.put(op, "baseline", fingerprint(op, context))}
         :after -> {:error, :unchanged}
-        :partial -> @drift
+        _ -> @drift
       end
     end
   end
@@ -103,6 +112,14 @@ defmodule GaoSense.Configd.NetworkAdapter do
   end
 
   def validate(_), do: @invalid
+
+  defp check(%{"action" => action, "target" => target, "address" => address})
+       when action in @addresses6,
+       do: if(nic?(target) and IPv6.static?(address), do: :ok, else: @invalid)
+
+  defp check(%{"action" => action, "target" => target, "address" => address})
+       when action in @routes6,
+       do: if(IPv6.route?(target, address), do: :ok, else: @invalid)
 
   defp check(%{"action" => action, "target" => target, "address" => ports})
        when action in @links and is_binary(target) and byte_size(target) <= 9 and
@@ -152,6 +169,14 @@ defmodule GaoSense.Configd.NetworkAdapter do
 
   defp check(_), do: @invalid
 
+  defp valid_context?(%{"action" => "address6-add", "previous" => ""}), do: true
+
+  defp valid_context?(%{"action" => "address6-delete", "address" => old, "previous" => old}),
+    do: true
+
+  defp valid_context?(%{"action" => "address6-set", "previous" => old, "address" => addr}),
+    do: old != addr and IPv6.static?(old) and IPv6.same?(old, addr)
+
   defp valid_context?(%{"action" => "address-set", "previous" => old, "address" => new}) do
     usable?(old) and old != new and subnet(old) == subnet(new)
   end
@@ -170,8 +195,9 @@ defmodule GaoSense.Configd.NetworkAdapter do
        when action in @vlans,
        do: device == "vlan0." <> tag
 
-  defp valid_context?(%{"action" => action, "device" => device}) when action in @routes,
-    do: nic?(device)
+  defp valid_context?(%{"action" => action, "device" => device})
+       when action in @routes or action in @routes6,
+       do: nic?(device)
 
   defp valid_context?(_), do: false
 
@@ -180,7 +206,7 @@ defmodule GaoSense.Configd.NetworkAdapter do
   @doc false
   def state(op, runner) do
     case phase(op, runner) do
-      :partial -> @drift
+      status when status in [:both, :partial] -> @drift
       status -> status
     end
   end
@@ -202,10 +228,38 @@ defmodule GaoSense.Configd.NetworkAdapter do
   def change(op, goal, runner) when goal in [:before, :after] do
     case phase(op, runner) do
       :before when goal == :before -> :ok
-      status when goal == :after and status in [:after, :partial] -> @drift
+      status when goal == :after and status in [:after, :partial, :both] -> @drift
       {:error, _} = error -> error
       status -> write(op, status, goal, runner)
     end
+  end
+
+  defp write(%{"action" => "address6-set", "target" => dev} = op, status, goal, runner) do
+    {add, remove} =
+      if goal == :after,
+        do: {op["address"], op["previous"]},
+        else: {op["previous"], op["address"]}
+
+    with :ok <-
+           if(status in [:both, :partial], do: :ok, else: install6(op, dev, add, :both, runner)),
+         now = phase(op, runner),
+         true <- now == :both or (goal == :before and now == :partial) do
+      configure(op, goal, [dev, "inet6", ip(remove), "-alias"], runner)
+    else
+      _ -> {:error, :unconfirmed}
+    end
+  end
+
+  defp write(%{"action" => action, "target" => dev, "address" => addr} = op, _, goal, runner)
+       when action in @addresses6 do
+    if adding?(action, goal),
+      do: install6(op, dev, addr, goal, runner),
+      else: configure(op, goal, [dev, "inet6", ip(addr), "-alias"], runner)
+  end
+
+  defp write(%{"action" => action} = op, _, goal, runner) when action in @routes6 do
+    verb = if adding?(action, goal), do: "add", else: "delete"
+    verify(op, goal, @route, ["-n", verb, "-inet6", op["target"], op["address"]], runner)
   end
 
   defp write(%{"action" => "address-set"} = op, status, goal, runner) do
@@ -263,6 +317,36 @@ defmodule GaoSense.Configd.NetworkAdapter do
     verify(op, goal, @route, ["-n", verb, "-net", op["target"], op["address"]], runner)
   end
 
+  # Never bypass FreeBSD duplicate address detection. Wait for the address
+  # to become usable before retiring a prior address or issuing the ticket.
+  defp install6(op, dev, cidr, expected, runner) do
+    args = ["-n", dev, "inet6", ip(cidr), "prefixlen", "64", "alias"]
+
+    adding =
+      op["action"] == "address6-add" or (op["action"] == "address6-set" and op["address"] == cidr)
+
+    with true <- not adding or IPv6.dad?(dev, command(runner)),
+         {:ok, _} <- command(runner).(@ifconfig, args) do
+      await6(op, expected, runner, System.monotonic_time(:millisecond) + 6000)
+    else
+      _ -> {:error, :unconfirmed}
+    end
+  end
+
+  defp await6(op, expected, runner, deadline) do
+    cond do
+      phase(op, runner) == expected ->
+        :ok
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        {:error, :unconfirmed}
+
+      true ->
+        Process.sleep(150)
+        await6(op, expected, runner, deadline)
+    end
+  end
+
   defp install_alias(_, _, _, :partial, _), do: :ok
 
   defp install_alias(op, dev, add, _, runner),
@@ -293,6 +377,13 @@ defmodule GaoSense.Configd.NetworkAdapter do
   defp snapshot(op, runner) do
     with {:ok, interfaces} <- Probe.interfaces(command(runner)) do
       observe(Map.delete(op, "baseline"), interfaces, runner)
+    end
+  end
+
+  defp observe(%{"action" => action} = op, nics, runner)
+       when action in @addresses6 or action in @routes6 do
+    with {:ok, observed, _, _} = result <- IPv6.observe(op, nics, command(runner)) do
+      if action in @addresses6 or nic?(observed["device"]), do: result, else: @drift
     end
   end
 

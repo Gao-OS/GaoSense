@@ -11,7 +11,7 @@ OPNsense UI and console remain independent recovery paths.
 | FreeBSD, boot configuration, network reconciliation, parent PF rules and automatic NAT | OPNsense |
 | Draft filter, alias, outbound NAT and port forward sets | Phoenix Changes workspace, one draft per LiveView |
 | Reserved `gaosense` PF anchor, snapshots and timed restore | Local root operator and gateway watchdog |
-| Confirmed static IPv4, VLAN, bridge, LAGG, VIP and route XML edits in the lab | [Gateway transactions](#network-transactions) |
+| Confirmed static IPv4/IPv6, VLAN, bridge, LAGG, VIP and route XML edits in the lab | [Gateway transactions](#network-transactions) |
 | Timed runtime changes to secondary IPv4 addresses and dedicated PF host tables | [Optional gateway watchdog](../opnsense/sysutils/gaosense#gateway-trials) |
 | General config.xml management, installed service scripts and stock configd | OPNsense |
 | Updates, backups, installed plugins and console recovery | OPNsense |
@@ -207,7 +207,7 @@ continues to operate independently.
 
 [Runtime repair](../configd/lib/gao_sense/configd/gateway_repair.ex) uses
 only a kind and a target from the caller. The watchdog resolves the original
-VLAN, static route or IPv4 alias from XML, then runs the normal ownership
+VLAN, bridge, failover LAGG, static IPv4 route or IPv4 alias from XML, then runs the normal ownership
 and dependency checks in memory. The network adapter must observe absence.
 A digest binds the watchdog revision, source bytes, operation and live
 baseline. Staging repeats the lookup and checks. Confirmation holds the

@@ -3,7 +3,7 @@ defmodule GaoSense.Configd.DnsmasqLive do
   Validate the complete OPNsense parent with one managed include.
   A deployment requires a fresh listener, even when rc.d reports success.
   """
-  alias GaoSense.Configd.PrivateFiles
+  alias GaoSense.Configd.{LiveCommand, NetworkAdapter.Probe, PrivateFiles}
   import GaoSense.Configd.PFPreviewCLI, only: [digest: 1]
   import Bitwise, only: [band: 2]
   @name "gaosense.conf"
@@ -13,7 +13,8 @@ defmodule GaoSense.Configd.DnsmasqLive do
     with true <- exclusive?(sub),
          {:ok, ^old} <- installed(sub),
          {:ok, base} <- parent(sub, bytes),
-         {:ok, _} <- sub.live.health.(),
+         {:ok, pid} <- sub.live.health.(),
+         :ok <- dhcp6(sub, old, bytes, pid, :prepare),
          :ok <- check_combined(sub, base, bytes),
          {:ok, ^old} <- installed(sub) do
       {:ok, digest(base)}
@@ -28,12 +29,14 @@ defmodule GaoSense.Configd.DnsmasqLive do
          {:ok, pid} <- sub.live.health.(),
          {:ok, base} <- parent(sub, bytes),
          true <- digest(base) == context,
+         :ok <- dhcp6(sub, old, bytes, pid, :prepare),
          :ok <- install(sub, old, bytes),
          :ok <- sub.check.("dnsmasq", sub.live.parent),
          {:ok, ^bytes} <- installed(sub),
          {:ok, ^base} <- parent(sub, bytes),
          :ok <- sub.live.restart.(),
          {:ok, next} when next != pid <- sub.live.health.(),
+         :ok <- dhcp6(sub, bytes, old, next, :active),
          {:ok, ^bytes} <- installed(sub),
          {:ok, ^base} <- parent(sub, bytes) do
       :ok
@@ -48,11 +51,73 @@ defmodule GaoSense.Configd.DnsmasqLive do
          :ok <- install(sub, found, old),
          :ok <- sub.check.("dnsmasq", sub.live.parent),
          :ok <- sub.live.restart.(),
-         {:ok, _} <- sub.live.health.(),
+         {:ok, pid} <- sub.live.health.(),
+         :ok <- dhcp6(sub, old, bytes, pid, :active),
          {:ok, ^old} <- installed(sub) do
       :ok
     else
       _ -> {:error, :unconfirmed}
+    end
+  end
+
+  # Never rely on the IPv4 listener alone. Port 547 must be idle on
+  # first enable and after removal, and owned by the same PID otherwise.
+  defp dhcp6(sub, current, other, pid, step) do
+    if dual?(current) or dual?(other) do
+      run = Map.get(sub.live, :run, &LiveCommand.run/1)
+      desired = if step == :prepare, do: other, else: current
+
+      with {:ok, ""} <- run.(:kea6_process),
+           {:ok, sockets} <- run.(:dhcp6_listeners),
+           true <- own_sockets?(sockets, pid, dual?(current)),
+           true <- assigned?(run, desired) do
+        :ok
+      else
+        _ -> {:error, :unavailable}
+      end
+    else
+      :ok
+    end
+  end
+
+  defp dual?(body), do: String.contains?(body, ",set:gaosense6,")
+
+  defp own_sockets?(data, pid, enabled) do
+    case String.split(data, "\n", trim: true) do
+      ["USER " <> _ | rows] ->
+        enabled == not Enum.empty?(rows) and
+          Enum.all?(rows, fn row ->
+            case String.split(row) do
+              [_, "dnsmasq", ^pid, _, "udp6", addr | _] -> String.ends_with?(addr, ":547")
+              _ -> false
+            end
+          end)
+
+      _ ->
+        false
+    end
+  end
+
+  defp assigned?(run, body) do
+    if dual?(body) do
+      with [_, dev, addr] <-
+             Regex.run(~r/^# gaosense-dhcp6 ([a-z0-9_.-]+) ([0-9a-f:]+)\/64$/m, body),
+           {:ok, all} <- Probe.interfaces(fn _, _ -> run.(:dhcp6_interfaces) end),
+           %{flags: flags, lines: lines} when band(flags, 1) == 1 <- all[dev] do
+        Enum.any?(lines, fn line ->
+          case String.split(line) do
+            ["inet6", ^addr, "prefixlen", "64" | flags] ->
+              not Enum.any?(flags, &(&1 in ~w(tentative duplicated detached deprecated)))
+
+            _ ->
+              false
+          end
+        end)
+      else
+        _ -> false
+      end
+    else
+      true
     end
   end
 
@@ -75,7 +140,9 @@ defmodule GaoSense.Configd.DnsmasqLive do
            Regex.scan(~r/^[ \t]*conf-(?:file|dir|script)=.*$/m, base) |> List.flatten(),
          true <- directive == "conf-dir=#{dir},*.conf",
          [_, nic] <- Regex.run(~r/^dhcp-range=tag:([a-z0-9_.-]+),/m, body),
-         true <- serves?(base, nic) do
+         true <- serves?(base, nic),
+         false <-
+           dual?(body) and Regex.match?(~r/^[ \t]*(?:enable-ra\b|no-dhcpv6-interface=)/m, base) do
       {:ok, base}
     else
       _ -> {:error, :unavailable}

@@ -42,6 +42,9 @@ defmodule GaoSense.Configd.Executor do
        when handler in [:catalog_read, :firmware_public, :system_public],
        do: fresh(GaoSense.Configd.CatalogRead.invoke(name, args))
 
+  defp dispatch(:passive, name, args, _, _),
+    do: fresh(GaoSense.Configd.Passive.invoke(name, args))
+
   defp dispatch(:observation, name, args, _, _) do
     with {:ok, sample} <- sample() do
       fresh(GaoSense.Configd.Observation.invoke(name, args, sample.visibility))

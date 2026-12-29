@@ -23,7 +23,7 @@ defmodule GaoSenseWeb.ServiceRecords do
     ~H"""
     <section class="panel">
       <div class="edit-active">
-        <h2>Active DHCPv4 leases</h2>
+        <h2>Active {if @profile == "dnsmasq", do: "DHCPv4 and DHCPv6", else: "DHCPv4"} leases</h2>
         <.picker profiles={@profiles} profile={@profile} target={@target} />
         <p>Request a snapshot from {@label}. Expiry times use UTC.</p>
         <.approval
@@ -33,13 +33,13 @@ defmodule GaoSenseWeb.ServiceRecords do
           actions={[{"leases", if(@leases, do: "Refresh leases", else: "Read leases")}]}
         />
         <p :if={!@live}>Access requires local Web approvals and the change password.</p>
-        <p :if={@leases && @leases.rows == []}>No active IPv4 leases.</p>
+        <p :if={@leases && @leases.rows == []}>No active leases.</p>
         <p :if={@leases && @leases.truncated} class="plan-error">
           Only the first 128 leases are shown.
         </p>
       </div>
       <.dm_table :if={@leases && @leases.rows != []} id="service-leases" data={@leases.rows} hover>
-        <:col :let={row} label="IPv4 address"><code>{row.address}</code></:col>
+        <:col :let={row} label="IP address"><code>{row.address}</code></:col>
         <:col :let={row} label="Hostname">{if row.hostname == "", do: "—", else: row.hostname}</:col>
         <:col :let={row} label="MAC address">{if row.mac == "", do: "—", else: row.mac}</:col>
         <:col :let={row} label="Expires">{row.expires}</:col>

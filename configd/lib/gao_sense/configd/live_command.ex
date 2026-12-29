@@ -34,6 +34,9 @@ defmodule GaoSense.Configd.LiveCommand do
   end
 
   def run(:dhcp), do: execute("/usr/bin/sockstat", ~w(-4 -l -P udp -p 67), "3")
+  def run(:dhcp6_listeners), do: execute("/usr/bin/sockstat", ~w(-6 -l -P udp -p 547), "3")
+  def run(:dhcp6_interfaces), do: execute("/sbin/ifconfig", ~w(-f inet:cidr -a), "3")
+  def run(:kea6_process), do: execute("/bin/pgrep", ~w(-x kea-dhcp6), "3")
   def run(:kea_process), do: execute("/bin/pgrep", ~w(-x kea-dhcp4), "3")
 
   def run({:kea, op}) when op in ~w(onestart onestop onestatus),

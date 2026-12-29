@@ -9,3 +9,8 @@ dhcp-option=tag:gaosense,option:dns-server,<%= pool.dns %>
 <%= if pool.domain do %>
 dhcp-option=tag:gaosense,option:domain-name,<%= pool.domain %>
 <% end %>
+<%= if v6 = pool.dhcp6 do %>
+# gaosense-dhcp6 <%= pool.device %> <%= v6.router %>/64
+dhcp-range=tag:<%= pool.device %>,set:gaosense6,<%= v6.first %>,<%= v6.last %>,64,<%= pool.lease %>
+dhcp-option=tag:gaosense6,option6:23,[<%= v6.dns %>]
+<% end %>

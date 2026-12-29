@@ -242,7 +242,7 @@ body {
 .gs .plan-row-actions {gap:14px}
 .gs .planner .plan-row-actions button:not(.btn) {font-size:13px}
 .gs .planner .plan-row-actions button[phx-click=remove] {color:#a13528}
-.gs .plan-list {max-height:460px;overflow:auto}
+.gs .plan-list {max-height:clamp(500px,65vh,760px);overflow:auto}
 .gs #plan-review,.gs .plan-next {margin-top:16px}
 .gs #policy-json,.gs #bundle-json,.gs #policy-preview pre {font:13px/1.55 ui-monospace,monospace;padding:12px 14px;background:#f3f7f9;color:#16324a;border-radius:7px;overflow:auto;max-height:240px;white-space:pre-wrap;margin-top:12px}
 .gs .plan-clipboard:not(:empty) {position:fixed;inset:auto 18px 18px auto;max-width:calc(100vw - 36px);background:#112637;color:#fff;border-radius:8px;padding:10px 16px;z-index:2}
@@ -394,6 +394,18 @@ body {
 .gs .link-members {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-left:14px}
 .gs .link-members span {position:relative;display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:5px;margin-top:10px;padding:6px 10px;background:#fff;border:1px dashed #dba34a;border-radius:6px}
 .gs .link-members span:before {position:absolute;content:"";height:10px;left:18px;top:-11px;border-left:2px solid #ce9c4a}
+.gs .pf-order {font-size:13px;margin:16px 0 2px}
+.gs .pf-order .plan-head span {color:var(--subtle)}
+.gs .pf-sequence,.gs .pf-conflicts,.gs .pf-issue {display:flex;align-items:center;flex-wrap:wrap;gap:5px 9px;margin-top:8px}
+.gs .planner .pf-sequence .pf-step {border-radius:6px;padding:3px 10px;font-size:13px}
+.gs .planner .pf-step.pass {color:#086358;background:#dff4ee}
+.gs .planner .pf-step.block {color:#9f3427;background:#ffede8}
+.gs .planner .pf-step.covered {border:1px dashed #925109}
+.gs .pf-step svg {display:inline-block;vertical-align:middle;margin-left:5px}
+.gs .pf-conflicts,.gs .pf-issue {background:#fff2dc;color:#73400b;font-size:13px;padding:8px 10px;border-radius:7px}
+.gs .pf-issue.conflict {border-left:3px solid #d47728}
+.gs .planner .pf-issue button:not(.btn),.gs .planner .pf-undo:not(.btn) {font-size:13px;text-decoration:underline;text-underline-offset:3px}
+.gs .plan-list .plan-row:focus {outline:2px solid var(--accent);outline-offset:-2px;border-radius:6px;padding:10px}
 .gs .pf-summary {margin:16px 0 0;border:1px solid var(--line);border-radius:9px;padding:12px 14px;background:#f5f8fa;font-size:13px}
 .gs .pf-summary figcaption {font-size:14px;font-weight:650}
 .gs .pf-interface,.gs .pf-counts {display:flex;flex-wrap:wrap;align-items:center;gap:6px 9px}

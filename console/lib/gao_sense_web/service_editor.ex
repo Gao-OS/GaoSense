@@ -16,10 +16,12 @@ defmodule GaoSenseWeb.ServiceEditor do
       autocomplete="off"
     >
       <%= if @profile == "unbound" do %>
-        <p>Add one A and one AAAA record per name, or forward a domain to an IPv4 resolver.</p>
+        <p>
+          Add one A and one AAAA record per name, or forward a domain to an IPv4 or IPv6 resolver.
+        </p>
       <% else %>
         <label>
-          DHCPv4 interface
+          DHCP interface
           <select name="fields[interface]" required>
             <option
               :if={!Enum.any?(@interfaces, &(&1.id == @fields["interface"]))}
@@ -111,6 +113,11 @@ defmodule GaoSenseWeb.ServiceEditor do
   defp labels("pools"),
     do: {"Address pools", "pool", "Choose unused ranges on this interface’s static IPv4 subnet."}
 
+  defp labels("dhcp6"),
+    do:
+      {"Stateful DHCPv6 · optional", "IPv6 pool",
+       "Use the same interface’s static /64 and lease duration. Configure router advertisements separately."}
+
   defp labels("reservations"),
     do:
       {"Static bindings", "binding",
@@ -126,13 +133,20 @@ defmodule GaoSenseWeb.ServiceEditor do
   defp inputs("forwards"),
     do: [
       {"domain", "Domain", 254, "corp.example.org"},
-      {"address", "Resolver IPv4", 15, "192.0.2.2"}
+      {"address", "Resolver IPv4 or IPv6", 39, "2001:db8::53"}
     ]
 
   defp inputs("pools"),
     do: [
       {"start", "First lease", 15, "192.0.2.210"},
       {"end", "Last lease", 15, "192.0.2.229"}
+    ]
+
+  defp inputs("dhcp6"),
+    do: [
+      {"start", "First IPv6 lease", 39, "2001:db8::100"},
+      {"end", "Last IPv6 lease", 39, "2001:db8::1ff"},
+      {"dns", "IPv6 DNS server", 39, "2001:db8::53"}
     ]
 
   defp inputs("reservations"),

@@ -31,6 +31,9 @@ defmodule GaoSense.Configd.Gateway do
   @service_ops ["service" | @profiles]
 
   @network %{
+    "address6-add" => "interface.reconfigure",
+    "address6-set" => "interface.reconfigure",
+    "address6-delete" => "interface.reconfigure",
     "address-set" => "interface.reconfigure",
     "vlan-add" => "interface.vlan.configure",
     "vlan-delete" => "interface.vlan.configure",
@@ -417,10 +420,24 @@ defmodule GaoSense.Configd.Gateway do
 
   defp prepare(s, "persist", action, target, value) do
     with :ok <- network_allowed(s, action),
-         {:ok, op} <- s.network.prepare([action, target, value]) do
-      NetworkConfig.prepare(s.source, op)
+         {:ok, op} <- s.network.prepare([action, target, value]),
+         {:ok, trial} <- NetworkConfig.prepare(s.source, op),
+         :ok <- compatible_address(s, op) do
+      {:ok, trial}
     end
   end
+
+  defp compatible_address(s, %{"action" => "address6-" <> _} = op) do
+    with {:ok, xml} <- NetworkConfig.snapshot(s.source),
+         {:ok, candidate} <- GaoSense.Configd.NetworkXML.edit(xml, op),
+         true <- ProfileDeploy.compatible_dhcp?(s.profiles, candidate) do
+      :ok
+    else
+      _ -> {:error, :network_config_conflict}
+    end
+  end
+
+  defp compatible_address(_, _), do: :ok
 
   defp network_allowed(s, action), do: allowed(s, @network[action])
 
@@ -534,6 +551,7 @@ defmodule GaoSense.Configd.Gateway do
     prepare_commit = fn ->
       with :after <- s.network.state(op),
            :ok <- network_allowed(s, op["action"]),
+           :ok <- compatible_address(s, op),
            do: GatewayJournal.write(s.path, s.record, intent, valid)
     end
 

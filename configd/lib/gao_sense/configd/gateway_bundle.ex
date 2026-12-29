@@ -19,6 +19,10 @@ defmodule GaoSense.Configd.GatewayBundle do
   import PFPreviewCLI, only: [digest: 1]
 
   @actions %{
+    "route6-add" => "interface.routes.configure",
+    "route6-delete" => "interface.route.del",
+    "gateway6-add" => "interface.routes.configure",
+    "gateway6-delete" => "interface.routes.configure",
     "route-add" => "interface.routes.configure",
     "route-delete" => "interface.route.del",
     "gateway-add" => "interface.routes.configure",
@@ -190,7 +194,7 @@ defmodule GaoSense.Configd.GatewayBundle do
     not reserves?(ops) or ProfileDeploy.compatible_dhcp?(s.profiles, candidate)
   end
 
-  defp reserves?(ops), do: Enum.any?(ops, &(&1["action"] in ~w(vip-add gateway-add)))
+  defp reserves?(ops), do: Enum.any?(ops, &(&1["action"] in ~w(vip-add gateway-add gateway6-add)))
 
   defp compatible_now?(s, op, xml) do
     ops = op["network"]

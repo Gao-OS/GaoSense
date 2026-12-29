@@ -1,6 +1,6 @@
 # os-gaosense
 
-Version 0.14.0 ships two independently supervised Elixir releases for an
+Version 0.15.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. All services are disabled on first install.
 
 | rc.d service | Runs as | Role |
@@ -117,7 +117,7 @@ persistent on your appliance before relying on them across reboots.
 
 ### Native import
 
-After upgrading to 0.14.0, refresh the snapshot. Thirteen existing actions
+After upgrading to 0.15.0, refresh the snapshot. Twenty existing actions
 now have native handlers. A catalog saved with their old classifications
 will fail validation until refreshed.
 
@@ -321,9 +321,9 @@ approval in **Changes**. `gaosense-gateway drift_refresh` requests an
 asynchronous check. A response of `checking` means read the report again
 after a few seconds. Each result has a Unix timestamp and gateway revision.
 
-- The network comparison covers enabled static IPv4 assignments, VLAN
+- The network comparison covers enabled static IPv4 and IPv6 /64 assignments, VLAN
   tags, parents, protocols and priorities, bridge members, failover LAGG
-  ports and primary, IPv4 aliases, and named IPv4 static routes.
+  ports and primary, IPv4 aliases, and named IPv4 and IPv6 static routes.
 - PF compares the reserved anchor with its confirmed rules and checks the
   delegation hooks. Services compare the installed managed files against
   their deployment journals, including the Unbound chroot copy. An
@@ -337,7 +337,7 @@ after a few seconds. Each result has a Unix timestamp and gateway revision.
 #### Review and repair a missing resource
 
 Use **Changes** with Web approvals or the root CLI. Only missing VLANs,
-static IPv4 routes and single IPv4 host aliases with matching GaoSense
+two-port bridges, failover LAGGs, static IPv4 routes and single IPv4 host aliases with matching GaoSense
 model fields and UUIDs are eligible. Review the expected state and the
 current revision before requesting a trial. Specify the VLAN device, route
 prefix or alias interface exactly as shown in the report.
@@ -350,6 +350,11 @@ gaosense-gateway confirm "$ticket"
 gaosense-gateway drift_refresh
 ```
 
+For a bridge or failover LAGG use `bridge bridge13` or `lagg lagg13`.
+Both restore the declared membership on an unassigned, down clone.
+They never reassign or enable member ports. A bridge requires its original
+unnumbered OPT assignments. LAGG preserves primary order and requires
+unassigned ports. Check activation separately after boot.
 For a route use `route 203.0.113.0/24`. For an IP alias use `vip vtnet0`.
 The trial rechecks the installed action, XML, live device and routing
 context. If the preview is stale or the target ambiguous, review again.
@@ -358,6 +363,34 @@ or let the 60-second deadline expire to revert. Confirmation
 records a new watchdog revision. It leaves `config.xml` and backups
 untouched. Unrecognized or changed devices, primary addresses, link
 groups, firewall rules and service file differences require separate review.
+
+### Static IPv6
+
+Use a dedicated, enabled Ethernet assignment on a lab appliance with
+IPv6 enabled and duplicate address detection active (1–3 probes). Use
+canonical, lowercase unicast addresses in `2000::/3` or `fc00::/7`.
+Only static /64s with one nonzero host identifier are supported.
+Leave DHCPv6 clients, SLAAC, delegated prefixes and RA configuration under
+stock management. Address trials reject overlapping prefixes and conflicts
+with configured pools, active profiles or reserved addresses.
+
+| Individual trial | Precondition |
+| --- | --- |
+| `persist REV address6-add NIC HOST/64` | No IPv6 address or subnet settings in XML and no existing global or ULA address on the device |
+| `persist REV address6-set NIC HOST/64` | One static address on the same prefix. The replacement must pass duplicate address detection before removal of the original |
+| `persist REV address6-delete NIC HOST/64` | Exact match, free of dependencies |
+
+Use the normal confirm or cancel operation. A trial never disables DAD.
+Use a separate management path. An independently changed kernel device
+may require manual recovery instead of automatic removal.
+
+For a [bundle](#gateway-bundles), queue `gateway6-add` with a `GS_`
+name and directly connected IPv6 next hop. Then queue `route6-add` with
+a canonical destination network (/16 through /124) and the same next hop.
+Remove owned rows in reverse dependency order with `route6-delete` then
+`gateway6-delete`. Link-local gateways, default routes, multipath and
+overlapping prefixes are excluded. Review fallback gateway selection on
+the next stock reload. IPv6 drift checks are read-only.
 
 ### Gateway bundles
 
@@ -414,7 +447,7 @@ starts no further operations and rolls back after the in-flight command returns.
   fallback during a later routing reload.
 - Remove dependent routes before `gateway-delete`. The writer checks managed
   ownership and references. The exact 26.7 two-parameter `interface.route.del`
-  definition is accepted for managed IPv4 routes. The adapter never executes
+  definition is accepted for managed IPv4 and IPv6 routes. The adapter never executes
   the imported command. VLAN removal requires an idle, unassigned,
   down interface. OPNsense may bring it up during boot.
 - `bridge-add` and `bridge-delete` take a target such as `bridge13` and
@@ -483,13 +516,13 @@ replaces the entire selected private profile.
 | Profile | Fields | Native syntax check |
 | --- | --- | --- |
 | `unbound` | `hosts` with up to 16 objects containing `domain`, `address` and `ttl` (60–86400 seconds). `forwards` with up to 8 objects containing `domain` and `address`. Supply both arrays with at least one entry overall. | `unbound-checkconf` |
-| `dnsmasq` | `interface`, `dns`, optional `domain`, `lease` (600–604800 seconds), `pools` with 1–8 `start` and `end` pairs, and `reservations` with up to 16 `mac`, `address` and `hostname` entries | `dnsmasq --test` |
-| `kea` | Same fields as Dnsmasq for a standalone DHCPv4 file | `kea-dhcp4 -t` |
+| `dnsmasq` | Optional [DHCPv6 pool](../../../docs/service-ipv6.md), `interface`, `dns`, optional `domain`, `lease` (600–604800 seconds), `pools` with 1–8 `start` and `end` pairs, and `reservations` with up to 16 `mac`, `address` and `hostname` entries | `dnsmasq --test` |
+| `kea` | Same IPv4 fields as Dnsmasq, without `dhcp6`, for a standalone DHCPv4 file | `kea-dhcp4 -t` |
 
 Use one enabled static LAN or OPT assignment per DHCP profile and supply
 an empty array for unused reservations. Keep reservations outside all
 dynamic ranges. Check the other DHCP servers and outstanding leases on the
-segment independently. Unbound forwarding uses plain DNS to IPv4 port 53.
+segment independently. Unbound forwarding uses plain DNS to IPv4 or IPv6 port 53.
 A host name can have one A and one AAAA record. For IPv6, supply an
 unscoped address in `2000::/3` or `fc00::/7`. An optional fully qualified
 `domain` sets DHCPv4 option 15 on the selected subnet or range tag. Omit
@@ -726,7 +759,7 @@ with mode 0600 or 0640. Symlinked paths are rejected. Keep a separate
 working backup and close other configuration writers, including GUI
 sessions. An open PHP file handle can refer to the old inode after rename.
 
-- Use kernel interface names. Static IPv4 and route prefixes are limited
+- Use kernel interface names. Static IPv4 addresses and IPv4 route prefixes are limited
   to /8 through /30. Address swaps add the replacement before removing
   the original, which requires same-prefix aliases on the host.
 - Use tags 1–4094 on an enabled physical parent. The temporary name

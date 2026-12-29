@@ -176,7 +176,7 @@ defmodule GaoSense.Configd.UnboundLive do
 
   defp zones(data) do
     for [_, name, ip] <-
-          Regex.scan(~r/^    name: "([^"]+)"\n    forward-addr: ([0-9.]+)$/m, data),
+          Regex.scan(~r/^    name: "([^"]+)"\n    forward-addr: ([0-9a-f.:]+)$/m, data),
         do: {name, ip}
   end
 

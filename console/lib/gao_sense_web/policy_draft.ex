@@ -72,17 +72,4 @@ defmodule GaoSenseWeb.PolicyDraft do
     ports = for %{"type" => "port", "name" => name} <- plan["aliases"], do: name
     %{addresses: ["any"] ++ endpoints ++ addresses, ports: ["any" | ports]}
   end
-
-  # Managed inbound rules use quick. Only flag exact or wildcard coverage,
-  # without trying to predict address overlap in dynamic interface networks.
-  def shadowed_by(rules, i) do
-    row = Enum.fetch!(rules, i)
-
-    rules
-    |> Enum.take(i)
-    |> Enum.find_index(fn prior ->
-      prior["family"] == row["family"] and prior["interface"] == row["interface"] and
-        Enum.all?(~w(protocol source destination port), &(prior[&1] in ["any", row[&1]]))
-    end)
-  end
 end

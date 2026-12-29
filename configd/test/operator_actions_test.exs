@@ -81,7 +81,8 @@ defmodule GaoSense.Configd.OperatorActionsTest do
         unless ActionRegistry.lookup(name).handler in [
                  :firmware_public,
                  :system_public,
-                 :observation
+                 :observation,
+                 :passive
                ] do
           assert {:error, :denied} = Filter.invoke(name, [], defs, no_probe)
         end
@@ -95,7 +96,7 @@ defmodule GaoSense.Configd.OperatorActionsTest do
     variant =
       Map.update!(row.options, "parameters", &String.replace(&1, "--filter=", "--filter "))
 
-    assert :local = Actions.mode(row.name, %{row | options: variant})
+    assert :native = Actions.mode(row.name, %{row | options: variant})
 
     assert :catalog =
              Actions.mode(row.name, %{row | options: Map.put(variant, "allowed_groups", "wheel")})

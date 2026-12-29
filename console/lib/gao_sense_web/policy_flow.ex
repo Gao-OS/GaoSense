@@ -51,6 +51,64 @@ defmodule GaoSenseWeb.PolicyFlow do
     """
   end
 
+  def order(assigns) do
+    ~H"""
+    <section :if={@plan["rules"] != []} class="pf-order" aria-label="Filter order">
+      <div class="plan-head">
+        <strong>Filter order</strong>
+        <span>First match wins</span>
+      </div>
+      <div class="pf-sequence" role="group" aria-label="Jump to a filter rule">
+        <button
+          :for={{r, i} <- Enum.with_index(@plan["rules"])}
+          type="button"
+          class={["pf-step", r["action"], @coverage[i] && "covered"]}
+          phx-click={Phoenix.LiveView.JS.focus(to: "#pf-rules-#{i}")}
+          aria-label={"Go to rule #{i + 1}, #{r["action"]} on #{r["interface"]}#{if @coverage[i], do: ", covered by rule #{@coverage[i].prior + 1}", else: ""}"}
+          title={"#{r["source"]} → #{r["destination"]} · #{r["port"]}"}
+        >
+          {i + 1} · {String.capitalize(r["action"])}
+          <svg :if={@coverage[i]} width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="8" cy="8" r="7" fill="#8a4d11" />
+            <path d="M8 4.5v4m0 2.5v.2" stroke="white" stroke-width="1.7" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+      <.conflicts coverage={@coverage} />
+    </section>
+    """
+  end
+
+  def conflicts(assigns) do
+    assigns =
+      assign(assigns, :conflicting, Enum.count(assigns.coverage, fn {_, v} -> v.conflict end))
+
+    ~H"""
+    <div :if={map_size(@coverage) > 0} class="pf-conflicts" role="status">
+      <strong>Covered rules</strong>
+      <span :if={@conflicting > 0}>{@conflicting} with a different action</span>
+      <span :if={map_size(@coverage) > @conflicting}>{map_size(@coverage) - @conflicting} with the same action</span>
+    </div>
+    """
+  end
+
+  def coverage(assigns) do
+    ~H"""
+    <div class={["pf-issue", @issue.conflict && "conflict"]}>
+      <strong>{if @issue.conflict, do: "Action conflict", else: "Redundant rule"}</strong>
+      <span>Rule {@issue.prior + 1} already matches this traffic.</span>
+      <button
+        :if={@issue.conflict and @movable}
+        type="button"
+        phx-click="promote-rule"
+        phx-target={@target}
+        phx-value-index={@index}
+        phx-value-nonce={@nonce}
+      >Move rule {@index + 1} before {@issue.prior + 1}</button>
+    </div>
+    """
+  end
+
   def entry(assigns) do
     r = assigns.row
 

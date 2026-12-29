@@ -30,6 +30,7 @@ cleanup() {
         # jail. Keep the original tabs and spaces visible for parser checks.
         echo "Gateway lab: bundle failure, disposable VNET diagnostics" >&2
         jexec "$gw" ifconfig -f inet:cidr -a | cat -vet || true
+        jexec "$gw" /usr/bin/netstat -rWn -f inet6 --libxo json || true
         jexec "$gw" /sbin/pfctl -sr || true
         guard status || true
     fi
@@ -470,17 +471,78 @@ guard confirm "$ticket"
 check_links
 test "$saved" = "$(sha256 -q "$xml")"
 echo "Verified missing VIP repair and primary TCP connectivity without XML publication"
-bundle 14 "$unlink"
+for kind in bridge lagg; do
+    dev="${kind}13"
+    if [ "$kind" = bridge ]; then rev=14; else rev=15; fi
+    jexec "$gw" ifconfig "$dev" destroy
+    repair_trial "$rev" "$kind" "$dev"
+    check_links
+    guard cancel "$ticket"
+    if jexec "$gw" ifconfig "$dev" >/dev/null 2>&1; then exit 1; fi
+    test "$saved" = "$(sha256 -q "$xml")"
+    repair_trial "$rev" "$kind" "$dev"
+    guard confirm "$ticket"
+    check_links
+    test "$saved" = "$(sha256 -q "$xml")"
+    echo "Verified missing $kind repair cancellation and confirmation without XML publication"
+done
+bundle 16 "$unlink"
 check_detached
 guard cancel "$ticket"
 check_links
-bundle 14 "$unlink"
+bundle 16 "$unlink"
 check_detached
 guard confirm "$ticket"
-guard status | grep -qF '"revision":15'
+guard status | grep -qF '"revision":17'
 cmp /conf/gs-links.xml "$xml"
 rm /conf/gs-links.xml
 test "$(find /conf/.gaosense -name 'config-*.xml' | wc -l | tr -d ' ')" = 9
 echo "Verified bridge members, failover LAGG, alias TCP, rollback, MAC recovery and exact XML restoration"
+# Use a clean static interface fixture. Never convert track6, DHCPv6 or
+# SLAAC to a static address as a side effect of this test.
+cat > "$xml" <<'XML'
+<opnsense><interfaces><lan><if>gsl0</if><enable>1</enable><ipaddr>192.168.50.9</ipaddr><subnet>24</subnet></lan></interfaces>
+<OPNsense><Gateways version="1.0.0"></Gateways></OPNsense><staticroutes version="1.0.1"></staticroutes></opnsense>
+XML
+original6=$(sha256 -q "$xml")
+jexec "$gw" ifconfig gsl0 inet6 -accept_rtadv -no_dad -ifdisabled
+jexec "$lan" ifconfig peer0 inet6 -accept_rtadv -no_dad -ifdisabled
+jexec "$lan" ifconfig peer0 inet6 2001:db8:1::2 prefixlen 64 alias
+jexec "$lan" ifconfig peer0 inet6 2001:db8:2::10 prefixlen 128 alias
+jexec "$lan" nc -6 -d -k -l 8444 >/dev/null &
+persist 17 address6-add gsl0 2001:db8:1::1/64
+guard confirm "$ticket"
+grep -qF '<ipaddrv6>2001:db8:1::1</ipaddrv6><subnetv6>64</subnetv6>' "$xml"
+persist 18 address6-set gsl0 2001:db8:1::9/64
+jexec "$gw" ifconfig gsl0 | grep -qF 'inet6 2001:db8:1::9 prefixlen 64'
+guard cancel "$ticket"
+jexec "$gw" ifconfig gsl0 | grep -qF 'inet6 2001:db8:1::1 prefixlen 64'
+persist 18 address6-set gsl0 2001:db8:1::9/64
+guard confirm "$ticket"
+jexec "$gw" nc -6 -w 3 -n -z 2001:db8:1::2 8444
+echo "Verified static IPv6 addition, address swap, DAD and rollback"
+create6='{"network":[{"action":"gateway6-add","target":"GS_V6","address":"2001:db8:1::2"},{"action":"route6-add","target":"2001:db8:2::/64","address":"2001:db8:1::2"}],"policy":null,"services":[]}'
+remove6='{"network":[{"action":"route6-delete","target":"2001:db8:2::/64","address":"2001:db8:1::2"},{"action":"gateway6-delete","target":"GS_V6","address":"2001:db8:1::2"}],"policy":null,"services":[]}'
+routed6() {
+    jexec "$gw" nc -6 -n -z -w 3 2001:db8:2::10 8444
+}
+if routed6; then exit 1; fi
+bundle 19 "$create6"
+routed6
+guard cancel "$ticket"
+if routed6; then exit 1; fi
+bundle 19 "$create6"
+guard confirm "$ticket"
+routed6
+grep -qF '<ipprotocol>inet6</ipprotocol>' "$xml"
+bundle 20 "$remove6"
+guard confirm "$ticket"
+if routed6; then exit 1; fi
+persist 21 address6-delete gsl0 2001:db8:1::9/64
+guard confirm "$ticket"
+test "$(sha256 -q "$xml")" = "$original6"
+guard status | grep -qF '"revision":22'
+management 9
+echo "Verified IPv6 next hop and static route over TCP, compensation and exact XML restoration"
 checking_bundles=no
 jexec "$gw" "$rc" onestop

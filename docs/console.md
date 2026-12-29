@@ -103,7 +103,9 @@ reads the local counters or watchdog.
 Open **Manage → DNS & DHCP**. For Unbound, enter an IPv4 address for an A
 record or a global unicast or unique local IPv6 address for an AAAA record.
 To serve both families, add two rows with the same fully qualified name and
-one address of each family. Domain overrides still use an IPv4 resolver.
+one address of each family. Domain overrides accept IPv4 and IPv6 resolvers. For stateful DHCPv6,
+[add an IPv6 pool](service-ipv6.md) to a dual-stack Dnsmasq profile.
+Kea still serves DHCPv4 only.
 
 For Dnsmasq or Kea, set **DHCP domain name** to advertise a domain such as
 `lan.example.test` to clients. Leave it empty to omit the option. Review
@@ -126,6 +128,15 @@ profiles** at **None** for a network-only change.
 | Bridge | Choose two distinct, unnumbered OPT ports and a name from `bridge0` to `bridge999`. |
 | Failover LAGG | Choose two unassigned, unnumbered physical ports and a name from `lagg0` to `lagg999`. Order the primary before the standby. |
 | IPv4 alias | Enter a `/32` host in the selected interface's static IPv4 subnet. Use one alias per interface in a deployment. |
+| IPv6 gateway | Choose a unique `GS_` name and a next hop on a directly connected `/64`. Queue a new gateway before its routes and delete its last route before removing the gateway. |
+| Static IPv6 route | Queue a canonical network from `/16` through `/124` and its gateway address. Overlapping destinations are rejected. |
+
+Static IPv6 addresses use individual trials. Enter a global unicast or
+unique local host in lowercase compressed notation with `/64`. To add
+one, select a physical port without an existing global or unique local
+address. To change one, stay within its current prefix. To remove it,
+supply the exact current address. The trial leaves link-local addresses
+alone. Approve and verify the change before queuing routes on that subnet.
 
 A shortlist in the browser cannot establish that a port is safe to use.
 The watchdog checks the live devices, assignments and XML again. Use isolated
@@ -134,13 +145,31 @@ come up after a later configuration reload.
 
 ![Draft links and member roles in a sample deployment](images/deployment.png)
 
+### Reviewing firewall order
+
 Under **Firewall**, review the draft counts per interface, then follow each
 filter, outbound translation or forward from source to destination. Expand
-the aliases on a rule to check its referenced values. Counts describe the
-draft, not packet statistics. The managed anchor and stock policy both
-affect actual traffic.
+the aliases on a rule to check its referenced values. Select a number in
+**Filter order** to jump to its rule. An exclamation mark means an earlier
+quick rule covers every match. The console distinguishes redundant entries
+from entries with conflicting actions. For example, blocking a client
+network before allowing a host in it prevents that exception from taking effect.
 
-[Firewall draft](images/policy.png) · [Mobile deployment](images/deployment-mobile.png)
+Select **Move rule** to put an exception before its covering rule. Check
+all intervening entries, since the change can affect their priority too.
+**Undo last draft change** restores the previous draft once. Both actions
+invalidate prior review and approval. Neither changes the running firewall.
+
+Checks compare one earlier filter at a time. They use interface, address
+family, protocol, IP and CIDR containment, ports and static alias values.
+Dynamic interface references match only the same reference or a wildcard.
+Partial overlaps and coverage spread across several earlier rules can go
+unreported. Stock rules, translations and existing states also affect
+actual traffic.
+
+![A host exception below a network block in a sample draft](images/policy-order.png)
+
+[Mobile filter order](images/policy-order-mobile.png) · [Firewall draft](images/policy.png) · [Mobile deployment](images/deployment-mobile.png)
 
 ### Checking configuration drift
 
@@ -163,9 +192,12 @@ Drift inspection does not apply changes.
 ### Restoring a missing resource
 
 In the delegated local console with web approvals enabled, **Review repair**
-appears for a single identifiable missing VLAN, IPv4 alias or route in a
-complete drift report. An existing resource with different settings, a
-partial report or an inconclusive observation cannot start a repair.
+appears for a single identifiable missing VLAN, bridge, failover LAGG,
+IPv4 alias or IPv4 route in a complete drift report. A restored bridge or
+aggregate starts down. Check both member ports and the LAGG primary before
+confirming. IPv6 addresses and routes have read-only drift reports.
+An existing resource with different settings, a partial report or an
+inconclusive observation cannot start a repair.
 
 1. Select **Review repair** and verify the resource, saved settings and time.
 2. Enter the separate change password and choose **Check repair plan**.

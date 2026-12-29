@@ -13,7 +13,7 @@ defmodule GaoSense.Configd.InspectionRegistry do
     {"interface.capture.macinfo", :native, @scripts <> "interfaces/macinfo.py", "%s", nil}
   ]
 
-  @local [
+  @inspections [
     {"filter.list.osfp", "filter/list_osfp.py", "%s", nil},
     {"filter.list.legacy_rules", "filter/list_legacy_rules.php", "", nil},
     {"filter.list.legacy_outbound_nat", "filter/list_legacy_outbound_nat.php", "", nil},
@@ -37,15 +37,22 @@ defmodule GaoSense.Configd.InspectionRegistry do
       for {name, mode, cmd, args, extra} <- @lookups,
           do: {name, mode, :lookup, options(cmd, args, extra)}
 
-    local =
-      for {name, script, args, extra} <- @local,
-          do: {name, :local, :filter, options(@scripts <> script, args, extra)}
+    inspections =
+      for {name, script, args, extra} <- @inspections do
+        fields = options(@scripts <> script, args, extra)
+
+        if name in ~w(dnsmasq.list.leases filter.list.automatic_source_nat filter.list.automatic_destination_nat) do
+          {name, :native, :passive, fields}
+        else
+          {name, :local, :filter, fields}
+        end
+      end
 
     status =
       {"unbound.status", :native, :observation,
        options("/usr/local/sbin/pluginctl -s unbound status", "", nil)}
 
-    [status | reads ++ local]
+    [status | reads ++ inspections]
   end
 
   defp options(command, params, extra) do

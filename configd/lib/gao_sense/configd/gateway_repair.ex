@@ -18,7 +18,8 @@ defmodule GaoSense.Configd.GatewayRepair do
   @invalid {:error, :invalid_parameters}
   @conflict {:error, :network_config_conflict}
 
-  def prepare(s, kind, target) when kind in ~w(vlan vip route) and byte_size(target) in 1..64 do
+  def prepare(s, kind, target)
+      when kind in ~w(vlan vip route bridge lagg) and byte_size(target) in 1..64 do
     with {:ok, xml} <- NetworkConfig.snapshot(s.source),
          {:ok, tree} <- Config.parse(xml),
          [action, dev, value] = args <- NetworkXML.repair_input(tree, kind, target),
@@ -62,7 +63,7 @@ defmodule GaoSense.Configd.GatewayRepair do
           "address" => sha
         } = row
       )
-      when map_size(row) == 4 and action in ~w(vlan-add route-add vip-add) do
+      when map_size(row) == 4 and action in ~w(vlan-add route-add vip-add bridge-add lagg-add) do
     if Enum.all?([before, sha], &(is_binary(&1) and Regex.match?(~r/\A[a-f0-9]{64}\z/, &1))),
       do: NetworkAdapter.validate(op),
       else: @invalid
@@ -77,6 +78,13 @@ defmodule GaoSense.Configd.GatewayRepair do
     do: "#{op["target"]} tag #{op["address"]} 802.1q pcp 0"
 
   defp expected(%{"action" => "route-add"} = op), do: "#{op["address"]} via #{op["device"]}"
+  defp expected(%{"action" => "bridge-add"} = op), do: op["address"] <> " unassigned, down"
+
+  defp expected(%{"action" => "lagg-add"} = op) do
+    [primary, _] = String.split(op["address"], ",")
+    op["address"] <> " primary " <> primary <> " unassigned, down"
+  end
+
   defp expected(%{"action" => "vip-add"} = op), do: op["address"]
 
   defp compatible?(s, %{"action" => "vip-add"}, xml),

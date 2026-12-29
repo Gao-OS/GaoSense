@@ -157,7 +157,7 @@ defmodule GaoSenseWeb.ServicePlan do
       })
       when service in ~w(kea dnsmasq) and is_list(rows) and length(rows) <= 128 and
              is_boolean(truncated) do
-    {:ok, %{rows: Enum.map(rows, &lease/1), truncated: truncated}}
+    {:ok, %{rows: Enum.map(rows, &lease(&1, service)), truncated: truncated}}
   rescue
     _ -> {:error, :unknown}
   end
@@ -207,10 +207,12 @@ defmodule GaoSenseWeb.ServicePlan do
     end
   end
 
-  defp lease(%{"address" => ip, "mac" => mac, "hostname" => host, "expires" => at})
-       when is_binary(ip) and byte_size(ip) <= 15 and is_binary(host) and is_binary(mac) and
+  defp lease(%{"address" => ip, "mac" => mac, "hostname" => host, "expires" => at}, service)
+       when is_binary(ip) and byte_size(ip) <= 39 and is_binary(host) and is_binary(mac) and
               is_integer(at) and at >= 0 do
-    true = ServiceDraft.ipv4?(ip)
+    true =
+      ServiceDraft.ipv4?(ip) or (service == "dnsmasq" and mac == "" and ServiceDraft.ipv6?(ip))
+
     true = mac == "" or Regex.match?(~r/\A[0-9a-f]{2}(?::[0-9a-f]{2}){5}\z/i, mac)
     true = Regex.match?(~r/\A[a-zA-Z0-9._-]{0,254}\z/, host)
     %{address: ip, mac: mac, hostname: host, expires: if(at == 0, do: "Unlimited", else: utc(at))}

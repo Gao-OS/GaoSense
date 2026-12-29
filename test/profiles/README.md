@@ -48,11 +48,14 @@ resolution with `ldd`. Always use trusted binaries.
 
 The guest checks all three rendered files with the corresponding native
 validators. It then queries Unbound over IPv4 for two A records and one
-AAAA record. A local dnsmasq stub answers a forwarded query. The fixture
+AAAA record. A local dnsmasq stub answers one forwarded query over IPv4 and another over IPv6. The fixture
 uses the iterator module with synthetic zones. It does not exercise DNSSEC
 or public DNS resolution.
 Dnsmasq loads the fragment through a `conf-dir` alongside an untagged DNS
-default. It exits before Kea starts. Each DHCPv4 server completes four
+default and an untagged IPv6 option 23. BusyBox `udhcpc6` acquires one
+stateful lease and checks the scoped DNS option and lifetime. The guest
+requests that lease directly, without router advertisements. Dnsmasq exits
+before Kea starts. Each DHCPv4 server completes four
 client exchanges with a 3600 second lease, gateway and DNS `192.168.1.9`
 and domain `lab.example.test` (DHCP option 15).
 
@@ -61,6 +64,8 @@ and domain `lab.example.test` (DHCP option 15).
 | `edge.example.test` and `printer.example.test` | `192.168.1.10` and `192.168.1.42` |
 | AAAA for `edge.example.test` | `2001:db8::77` |
 | `web.corp.example.org` via `192.168.1.2` | `192.168.1.47` |
+| `web.office.example.com` via `2001:db8:1::2` | `192.168.1.48` |
+| DHCPv6 IA_NA | `2001:db8:1::100`, DNS `2001:db8:1::53`, 3600 seconds |
 | MACs ending in `42` and `43` | `192.168.1.42` (printer) and `192.168.1.43` (fax) |
 | MACs ending in `44` and `45` | `192.168.1.210` and `192.168.1.235` in either order |
 

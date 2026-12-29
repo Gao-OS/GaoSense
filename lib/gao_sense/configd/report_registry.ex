@@ -37,13 +37,13 @@ defmodule GaoSense.Configd.ReportRegistry do
          "parameters" => "--interfaces %s",
          "type" => "script_output"
        }},
-      {"captiveportal.fetch_template", :local, :report,
+      {"captiveportal.fetch_template", :native, :passive,
        %{
          "command" => "/usr/local/opnsense/scripts/captiveportal/fetch_template.py",
          "parameters" => "%s",
          "type" => "script_output"
        }},
-      {"captiveportal.list_clients", :local, :report,
+      {"captiveportal.list_clients", :native, :passive,
        %{
          "command" => "/usr/local/opnsense/scripts/captiveportal/listClients.py",
          "parameters" => "-z %s",
@@ -62,19 +62,19 @@ defmodule GaoSense.Configd.ReportRegistry do
          "parameters" => "",
          "type" => "script"
        }},
-      {"ids.list.rules", :local, :report,
+      {"ids.list.rules", :native, :passive,
        %{
          "command" => "/usr/local/opnsense/scripts/suricata/listRuleMetadata.py",
          "parameters" => "--mode rules",
          "type" => "script_output"
        }},
-      {"ids.list.rulemetadata", :local, :report,
+      {"ids.list.rulemetadata", :native, :passive,
        %{
          "command" => "/usr/local/opnsense/scripts/suricata/listRuleMetadata.py",
          "parameters" => "--mode properties",
          "type" => "script_output"
        }},
-      {"ids.query.rules", :local, :report,
+      {"ids.query.rules", :native, :passive,
        %{
          "command" => "/usr/local/opnsense/scripts/suricata/queryInstalledRules.py",
          "parameters" => "--limit %s --offset %s --filter %s --sort_by %s",
@@ -105,27 +105,27 @@ defmodule GaoSense.Configd.ReportRegistry do
          "parameters" => "%s",
          "type" => "script_output"
        }},
-      {"netflow.aggregate.metadata", :local, :report,
+      {"netflow.aggregate.metadata", :native, :passive,
        %{
          "command" => "/usr/local/opnsense/scripts/netflow/flowd_aggregate_metadata.py",
          "parameters" => "%s",
          "type" => "script_output"
        }},
-      {"netflow.aggregate.fetch", :local, :report,
+      {"netflow.aggregate.fetch", :native, :passive,
        %{
          "command" => "/usr/local/opnsense/scripts/netflow/get_timeseries.py",
          "parameters" =>
            "--provider %s --start_time %s --end_time %s --resolution %s --key_fields %s --sample %s",
          "type" => "script_output"
        }},
-      {"netflow.aggregate.top", :local, :report,
+      {"netflow.aggregate.top", :native, :passive,
        %{
          "command" => "/usr/local/opnsense/scripts/netflow/get_top_usage.py",
          "parameters" =>
            "--provider %s --start_time %s --end_time %s --key_fields %s --value_field %s --filter %s --max_hits %s",
          "type" => "script_output"
        }},
-      {"netflow.aggregate.export", :local, :report,
+      {"netflow.aggregate.export", :native, :passive,
        %{
          "command" => "/usr/local/opnsense/scripts/netflow/export_details.py",
          "parameters" => "--provider %s --start_time %s --end_time %s --resolution %s",

@@ -14,12 +14,16 @@ defmodule GaoSenseWeb.NetworkPanel do
     NetworkTopology,
     PolicyDraft,
     PolicyFlow,
+    PolicyOrder,
     ServiceRecords,
     Source
   }
 
   @operations [
     {"address-set", "Change IPv4 address"},
+    {"address6-add", "Add static IPv6 address"},
+    {"address6-set", "Change static IPv6 address"},
+    {"address6-delete", "Remove static IPv6 address"},
     {"vlan-add", "Create VLAN"},
     {"vlan-delete", "Remove VLAN"},
     {"vip-add", "Add IPv4 alias (VIP)"},
@@ -30,8 +34,12 @@ defmodule GaoSenseWeb.NetworkPanel do
     {"lagg-delete", "Remove failover LAGG"},
     {"gateway-add", "Add IPv4 gateway"},
     {"gateway-delete", "Remove IPv4 gateway"},
-    {"route-add", "Add static route"},
-    {"route-delete", "Remove static route"}
+    {"gateway6-add", "Add IPv6 gateway"},
+    {"gateway6-delete", "Remove IPv6 gateway"},
+    {"route-add", "Add static IPv4 route"},
+    {"route-delete", "Remove static IPv4 route"},
+    {"route6-add", "Add static IPv6 route"},
+    {"route6-delete", "Remove static IPv6 route"}
   ]
   @operation_ids Enum.map(@operations, &elem(&1, 0))
   @groups [
@@ -59,6 +67,8 @@ defmodule GaoSenseWeb.NetworkPanel do
        kind: "rules",
        trial: "firewall",
        plan: Plan.empty(),
+       undo: nil,
+       coverage: %{},
        bundle: %NetworkBundle{},
        candidate: nil,
        obsolete: false,
@@ -139,19 +149,31 @@ defmodule GaoSenseWeb.NetworkPanel do
         "network" ->
           kind = a.op |> String.split("-") |> hd()
           members = Map.get(a.context.members, kind, [])
+          v6 = kind in ~w(address6 gateway6 route6)
+
+          nic =
+            if demo and a.op == "address6-add", do: Enum.at(a.nics, 1), else: List.first(a.nics)
 
           %{
             "revision" => rev,
-            "device" => (List.first(a.nics) || %{})[:device] || "",
-            "address" => if(demo, do: "192.0.2.9/24", else: ""),
+            "device" => (nic || %{})[:device] || "",
+            "address" =>
+              cond do
+                not demo -> ""
+                a.op == "address6-delete" -> "2001:db8::1/64"
+                a.op == "address6-add" -> "2001:db8:1::1/64"
+                v6 -> "2001:db8::9/64"
+                true -> "192.0.2.9/24"
+              end,
             "tag" => if(demo, do: "37", else: ""),
             "alias" => if(demo, do: "192.0.2.5/32", else: ""),
             "link" => kind <> if(demo, do: "0", else: ""),
             "first" => elem(Enum.at(members, 0, {"", ""}), 0),
             "second" => elem(Enum.at(members, 1, {"", ""}), 0),
-            "name" => if(demo, do: "GS_LAN", else: "GS_"),
-            "prefix" => if(demo, do: "203.0.113.0/24", else: ""),
-            "gateway" => if(demo, do: "192.0.2.2", else: "")
+            "name" => if(demo, do: if(v6, do: "GS_LAN6", else: "GS_LAN"), else: "GS_"),
+            "prefix" =>
+              if(demo, do: if(v6, do: "2001:db8:2::/64", else: "203.0.113.0/24"), else: ""),
+            "gateway" => if(demo, do: if(v6, do: "2001:db8::2", else: "192.0.2.2"), else: "")
           }
 
         "drift" ->
@@ -338,7 +360,32 @@ defmodule GaoSenseWeb.NetworkPanel do
         %{"nonce" => nonce},
         %{assigns: %{section: "policy", candidate: %{plan: plan}, gate: %{nonce: nonce}}} = socket
       ) do
-    {:noreply, socket |> assign(:plan, plan) |> reset()}
+    {:noreply, replace_plan(socket, plan)}
+  end
+
+  def handle_event(
+        "promote-rule",
+        %{"index" => index, "nonce" => nonce},
+        %{assigns: %{section: "policy", candidate: nil, gate: %{nonce: nonce}} = a} = socket
+      )
+      when is_binary(index) and byte_size(index) in 1..2 do
+    with {i, ""} <- Integer.parse(index),
+         %{prior: before, conflict: true} <- a.coverage[i] do
+      plan = Map.update!(a.plan, "rules", &Enum.slide(&1, i, before))
+      {:noreply, replace_plan(socket, plan)}
+    else
+      _ -> {:noreply, socket}
+    end
+  end
+
+  def handle_event(
+        "undo-policy",
+        %{"nonce" => nonce},
+        %{assigns: %{section: "policy", undo: prior, candidate: nil, gate: %{nonce: nonce}}} =
+          socket
+      )
+      when is_map(prior) do
+    {:noreply, socket |> replace_plan(prior) |> assign(:undo, nil)}
   end
 
   def handle_event(event, %{"fields" => input} = params, socket)
@@ -470,6 +517,14 @@ defmodule GaoSenseWeb.NetworkPanel do
     end
   end
 
+  # Cache containment once per accepted plan, independently of poll ticks
+  # and form input. Every edit, including undo, invalidates old approvals.
+  defp replace_plan(socket, plan) do
+    socket
+    |> assign(plan: plan, undo: socket.assigns.plan, coverage: PolicyOrder.check(plan))
+    |> reset()
+  end
+
   defp row_event("remove", socket, "aliases", i, rows) do
     alias_name = Enum.fetch!(rows, i)["name"]
 
@@ -478,9 +533,7 @@ defmodule GaoSenseWeb.NetworkPanel do
       |> reset()
       |> assign(:notice, "Update references to #{alias_name} before removing this alias.")
     else
-      socket
-      |> assign(:plan, Map.put(socket.assigns.plan, "aliases", List.delete_at(rows, i)))
-      |> reset()
+      replace_plan(socket, Map.put(socket.assigns.plan, "aliases", List.delete_at(rows, i)))
     end
   end
 
@@ -503,7 +556,7 @@ defmodule GaoSenseWeb.NetworkPanel do
       end
 
     plan = Map.put(socket.assigns.plan, kind, rows)
-    socket |> assign(:plan, plan) |> reset()
+    replace_plan(socket, plan)
   end
 
   defp queue(%{assigns: a} = socket) do
@@ -515,9 +568,11 @@ defmodule GaoSenseWeb.NetworkPanel do
     end
   end
 
-  defp submit(%{assigns: %{section: "network", op: op}} = socket)
-       when op in ~w(gateway-add gateway-delete bridge-add bridge-delete lagg-add lagg-delete vip-add vip-delete),
-       do: queue(socket)
+  defp submit(%{assigns: %{section: "network", op: op} = a} = socket) do
+    if NetworkBundle.queue_only?(op),
+      do: queue(socket),
+      else: command(socket, Plan.network(a.context, op, a.fields))
+  end
 
   defp submit(
          %{
@@ -547,23 +602,16 @@ defmodule GaoSenseWeb.NetworkPanel do
 
   defp submit(%{assigns: %{section: "policy"} = a} = socket) do
     case Plan.draft(a.plan, a.kind, a.fields, a.editing, a.context.assignments) do
-      {:ok, plan} -> socket |> assign(:plan, plan) |> reset()
+      {:ok, plan} -> replace_plan(socket, plan)
       {:error, reason} -> assign(socket, notice: message(reason))
     end
   end
 
-  defp submit(%{assigns: a} = socket) do
-    result =
-      case a.section do
-        "network" -> Plan.network(a.context, a.op, a.fields)
-        "trial" -> Plan.trial(a.trial, a.fields)
-      end
+  defp submit(%{assigns: %{section: "trial"} = a} = socket),
+    do: command(socket, Plan.trial(a.trial, a.fields))
 
-    case result do
-      {:ok, command} -> assign(socket, command: command)
-      {:error, text} -> assign(socket, notice: text)
-    end
-  end
+  defp command(socket, {:ok, command}), do: assign(socket, command: command)
+  defp command(socket, {:error, text}), do: assign(socket, notice: text)
 
   defp message(:invalid_plan), do: "Paste a complete policy.json with unique keys and version 1."
   defp message(:too_large), do: "Limit each group to 64 entries and the JSON file to 64 KiB."
@@ -751,7 +799,9 @@ defmodule GaoSenseWeb.NetworkPanel do
             >
               <%= case @section do %>
                 <% "network" -> %>
-                  <div :if={@op in ~w(address-set vlan-add vlan-delete vip-add vip-delete)}>
+                  <div :if={
+                    @op in ~w(address-set address6-add address6-set address6-delete vlan-add vlan-delete vip-add vip-delete)
+                  }>
                     <.choice
                       name="fields[device]"
                       title={
@@ -771,6 +821,21 @@ defmodule GaoSenseWeb.NetworkPanel do
                     example="192.0.2.9/24"
                     values={@fields}
                   />
+                  <div :if={@op in ~w(address6-add address6-set address6-delete)}>
+                    <.field
+                      name="address"
+                      title={
+                        if @op == "address6-delete",
+                          do: "Current IPv6 address /64",
+                          else: "New IPv6 address /64"
+                      }
+                      example="2001:db8::9/64"
+                      values={@fields}
+                    />
+                    <p>
+                      Use compressed lowercase IPv6. Changes must stay in the same /64. Link-local addresses are preserved.
+                    </p>
+                  </div>
                   <.field
                     :if={@op in ["vlan-add", "vlan-delete"]}
                     name="tag"
@@ -795,34 +860,14 @@ defmodule GaoSenseWeb.NetworkPanel do
                     fields={@fields}
                     members={@context.members}
                   />
-                  <div :if={@op in ["gateway-add", "gateway-delete"]}>
-                    <div class="plan-pair">
-                      <.field name="name" title="Gateway name" example="GS_LAN" values={@fields} />
-                      <.field
-                        name="gateway"
-                        title="Gateway IPv4"
-                        example="192.0.2.2"
-                        values={@fields}
-                      />
-                    </div>
-                    <p>
-                      Use an on-link gateway with a GS_ name. Queue it before adding a route or after removing its final route.
-                    </p>
-                  </div>
-                  <div :if={@op in ["route-add", "route-delete"]} class="plan-pair">
-                    <.field
-                      name="prefix"
-                      title="Destination prefix"
-                      example="203.0.113.0/24"
-                      values={@fields}
-                    />
-                    <.field
-                      name="gateway"
-                      title="Gateway IPv4"
-                      example="192.0.2.2"
-                      values={@fields}
-                    />
-                  </div>
+                  <.routing_fields
+                    :if={
+                      @op in ~w(gateway-add gateway-delete gateway6-add gateway6-delete route-add route-delete route6-add route6-delete)
+                    }
+                    fields={@fields}
+                    route={String.starts_with?(@op, "route")}
+                    v6={@op in ~w(route6-add route6-delete gateway6-add gateway6-delete)}
+                  />
                 <% "policy" -> %>
                   <p>{hint(@kind)}</p>
                   <.policy_fields
@@ -1022,6 +1067,7 @@ defmodule GaoSenseWeb.NetworkPanel do
               <h3>Replace draft with {total(@candidate.plan)}</h3>
               <p :if={@candidate[:digest]}>Confirmed PF SHA-256 <code>{@candidate.digest}</code></p>
               <p>Confirm the entire replacement below. Live policy stays unchanged.</p>
+              <PolicyFlow.conflicts coverage={PolicyOrder.check(@candidate.plan)} />
               <pre>{@candidate.normalized}</pre>
               <div class="plan-buttons">
                 <button
@@ -1034,10 +1080,24 @@ defmodule GaoSenseWeb.NetworkPanel do
               </div>
             </div>
             <PolicyFlow.summary plan={@plan} interfaces={@context.assignments} />
+            <PolicyFlow.order plan={@plan} coverage={@coverage} />
+            <button
+              :if={@undo && is_nil(@candidate)}
+              class="pf-undo"
+              type="button"
+              phx-click="undo-policy"
+              phx-target={@myself}
+              phx-value-nonce={@gate.nonce}
+            >Undo last draft change</button>
             <div class="plan-list">
               <div :for={{k, title} <- @groups} :if={@plan[k] != []}>
                 <h3>{title}</h3>
-                <div :for={{r, i} <- Enum.with_index(@plan[k])} class="plan-row">
+                <div
+                  :for={{r, i} <- Enum.with_index(@plan[k])}
+                  class="plan-row"
+                  id={"pf-#{k}-#{i}"}
+                  tabindex="-1"
+                >
                   <div :if={k == "aliases"} class="rule-title">
                     <span class="rule-index">{i + 1}</span>
                     <strong>{r["name"]}</strong> <span>{r["type"]}</span>
@@ -1051,7 +1111,14 @@ defmodule GaoSenseWeb.NetworkPanel do
                     index={i}
                     aliases={@plan["aliases"]}
                   />
-                  <.coverage :if={k == "rules"} prior={PolicyDraft.shadowed_by(@plan["rules"], i)} />
+                  <PolicyFlow.coverage
+                    :if={k == "rules" and is_map(@coverage[i])}
+                    issue={@coverage[i]}
+                    index={i}
+                    target={@myself}
+                    nonce={@gate.nonce}
+                    movable={is_nil(@candidate)}
+                  />
                   <div class="plan-row-actions">
                     <button
                       :for={
@@ -1125,8 +1192,9 @@ defmodule GaoSenseWeb.NetworkPanel do
     """
   end
 
-  defp draft_address(%{command: cmd, op: "address-set", fields: fields}) when is_binary(cmd),
-    do: %{device: fields["device"], value: fields["address"]}
+  defp draft_address(%{command: cmd, op: op, fields: fields})
+       when is_binary(cmd) and op in ~w(address-set address6-add address6-set address6-delete),
+       do: %{device: fields["device"], value: fields["address"], remove: op == "address6-delete"}
 
   defp draft_address(_), do: nil
 
@@ -1139,14 +1207,6 @@ defmodule GaoSenseWeb.NetworkPanel do
   end
 
   defp draft_links(a), do: a.bundle.queue
-
-  defp coverage(assigns) do
-    ~H"""
-    <p :if={is_integer(@prior)} class="plan-error">
-      Rule {@prior + 1} already matches this traffic. Check the order.
-    </p>
-    """
-  end
 
   defp queue_rows(assigns) do
     ~H"""
@@ -1182,8 +1242,12 @@ defmodule GaoSenseWeb.NetworkPanel do
       </div>
       <NetworkTopology.diagram interfaces={@interfaces} rows={@queue} address={nil} />
       <PolicyFlow.summary :if={@policy} plan={@policy} interfaces={@interfaces} />
+      <PolicyFlow.conflicts :if={@policy} coverage={PolicyOrder.check(@policy)} />
       <p :if={
-        Enum.any?(@queue, &(&1["action"] in ~w(route-add route-delete gateway-add gateway-delete)))
+        Enum.any?(
+          @queue,
+          &(&1["action"] in ~w(route-add route-delete gateway-add gateway-delete route6-add route6-delete gateway6-add gateway6-delete))
+        )
       }>
         Queue new gateways before their routes. Remove dependent routes before deleting a gateway.
       </p>
@@ -1228,6 +1292,41 @@ defmodule GaoSenseWeb.NetworkPanel do
         />
       </div>
     </section>
+    """
+  end
+
+  defp routing_fields(assigns) do
+    ~H"""
+    <div>
+      <div class="plan-pair">
+        <.field
+          :if={!@route}
+          name="name"
+          title="Gateway name"
+          example={if @v6, do: "GS_LAN6", else: "GS_LAN"}
+          values={@fields}
+        />
+        <.field
+          :if={@route}
+          name="prefix"
+          title="Destination prefix"
+          example={if @v6, do: "2001:db8:2::/64", else: "203.0.113.0/24"}
+          values={@fields}
+        />
+        <.field
+          name="gateway"
+          title={if @v6, do: "Gateway IPv6", else: "Gateway IPv4"}
+          example={if @v6, do: "2001:db8::2", else: "192.0.2.2"}
+          values={@fields}
+        />
+      </div>
+      <p :if={!@route}>
+        Use an on-link gateway with a GS_ name. Queue it before adding a route or after removing its final route.
+      </p>
+      <p :if={@route and @v6}>
+        Use a canonical /16–/124 prefix and a gateway on a directly connected /64. Review both in Deployment.
+      </p>
+    </div>
     """
   end
 

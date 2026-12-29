@@ -21,7 +21,7 @@ defmodule GaoSenseWeb.NetworkTopology do
         routing:
           Enum.filter(
             assigns.rows,
-            &(&1["action"] in ~w(gateway-add gateway-delete route-add route-delete))
+            &(&1["action"] in ~w(gateway-add gateway-delete route-add route-delete gateway6-add gateway6-delete route6-add route6-delete))
           )
       )
 
@@ -53,7 +53,8 @@ defmodule GaoSenseWeb.NetworkTopology do
             <span>{nic.addresses}</span>
           </div>
           <div :if={@address && @address.device == nic.device} class="draft-node">
-            New address <code>{@address.value}</code>
+            {if @address.remove, do: "Remove address", else: "New address"}
+            <code>{@address.value}</code>
           </div>
           <div :for={row <- Map.get(@attached, nic.device, [])} class="draft-node">
             <%= if String.starts_with?(row["action"], "vip-") do %>
@@ -93,6 +94,6 @@ defmodule GaoSenseWeb.NetworkTopology do
   end
 
   defp change(row), do: if(String.ends_with?(row["action"], "-add"), do: "Add", else: "Remove")
-  defp gateway?(row), do: String.starts_with?(row["action"], "gateway-")
+  defp gateway?(row), do: String.starts_with?(row["action"], "gateway")
   defp bridge?(row), do: String.starts_with?(row["action"], "bridge-")
 end

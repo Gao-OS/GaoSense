@@ -24,7 +24,7 @@ test -f "$plugin/Makefile"
 test ! -e "$root/configd/_build"
 test ! -e "$root/console/_build"
 freebsd-version -ku
-pkg install -y erlang elixir ca_root_nss curl
+pkg install -y erlang elixir ca_root_nss curl sqlite3
 elixir --version
 mix local.hex --force
 mix local.rebar --force
@@ -233,7 +233,7 @@ test "$(wc -l < /var/run/gaosense-test-events | tr -d ' ')" = 2
   mkdir -p /var/cache/opnsense-update /var/log/suricata
   echo 'Installing private' >/var/cache/opnsense-update/.update.log
   printf '%s\n' '***GOT REQUEST TO private' '***DONE***' >/tmp/pkg_upgrade.progress
-  echo 'private' >/var/log/suricata/eve.json
+  sh test/freebsd/passive.sh --ephemeral-ci
   cat > /usr/local/bin/rrdtool <<'RRDTOOL'
 #!/bin/sh
 [ "$*" = 'fetch /var/db/rrd/gs13-traffic.rrd AVERAGE --start end-1h --end now' ] || exit 1
@@ -281,6 +281,10 @@ CONTROL
   if /usr/local/sbin/gaosense-filter unbound.stats reset; then exit 1; fi
   /usr/local/sbin/gaosense-filter firmware.changelog.current | grep -qF '"26.7.1"'
   /usr/local/sbin/gaosense-filter auth.list.groups > /dev/null
+  /usr/local/sbin/gaosense-filter dns.reload | grep -qF '"preview":true'
+  /usr/local/sbin/gaosense-filter netflow.aggregate.repair | grep -qF '"databases":2'
+  /usr/local/sbin/gaosense-filter interface.ping.start 22bdc2c9-195b-460a-8213-bee40b418802 | grep -qF '"configured":true'
+  if /usr/local/sbin/gaosense-filter dns.reload apply; then exit 1; fi
   /usr/local/sbin/gaosense-filter health.flush gs13-traffic.rrd | grep -qF '"files":1'
   test -s /var/db/rrd/gs13-traffic.rrd
   /usr/local/sbin/gaosense-filter openssh.stop | grep -qF '"preview":true'
@@ -291,6 +295,11 @@ CONTROL
   /usr/local/sbin/gaosense-filter filter.list.legacy_rules | grep -qF '[]'
 )
 configd_eval _gaosense "$(cat "$root/test/freebsd/actions.exs")"
+# No privilege fallback when the underlying file becomes private.
+chmod 0600 /var/db/kea/kea-leases4.csv
+configd_eval _gaosense '
+  {:error, :unavailable} = GaoSense.Configd.Client.invoke("kea.list.leases4")
+'
 rm /usr/local/sbin/dnsmasq /usr/local/sbin/unbound-control
 rm /usr/local/bin/rrdtool /usr/local/sbin/ntpq /tmp/pkg_upgrade.progress
 rm /var/cache/opnsense-update/.update.log /var/log/suricata/eve.json

@@ -197,6 +197,96 @@ defmodule GaoSense.Configd.ServiceProfileTest do
           "reservations" => [@printer, @fax]
         })
 
+  @lan6 "<ipaddrv6>2001:db8:1::9</ipaddrv6><subnetv6>64</subnetv6>"
+  @xml6 @xml
+        |> String.replace("</lan>", @lan6 <> "</lan>")
+        |> String.replace(~r/<dhcp_ranges><start_addr>::.*?<\/dhcp_ranges>/, "")
+  @v6 %{"start" => "2001:0DB8:1::0100", "end" => "2001:db8:1::1ff", "dns" => "2001:db8:1::53"}
+  @dual Map.merge(@dhcp, %{"dhcp6" => [@v6], "domain" => "lab.example.test"})
+
+  test "Dnsmasq serves one stateful range on the selected static /64 with its own DNS option" do
+    assert {:ok, %{content: old}} = render("dnsmasq", Map.delete(@dual, "dhcp6"), @xml6)
+    assert {:ok, %{content: content}} = render("dnsmasq", JSON.encode!(@dual), @xml6)
+
+    assert content ==
+             old <>
+               """
+               # gaosense-dhcp6 vtnet0 2001:db8:1::9/64
+               dhcp-range=tag:vtnet0,set:gaosense6,2001:db8:1::100,2001:db8:1::1ff,64,3600
+               dhcp-option=tag:gaosense6,option6:23,[2001:db8:1::53]
+               """
+
+    assert {:error, :invalid_parameters} = render("kea", @dual, @xml6)
+    assert {:error, :invalid_parameters} = render("dnsmasq", @dual)
+    assert {:error, :invalid_parameters} = render("dnsmasq", Map.put(@dhcp, "extra", @v6), @xml6)
+
+    for rows <- [[], [@v6, @v6], [Map.delete(@v6, "dns")], [Map.put(@v6, "ra", "1")], @v6] do
+      assert {:error, :invalid_parameters} = render("dnsmasq", %{@dual | "dhcp6" => rows}, @xml6)
+    end
+
+    for {key, value} <- [
+          {"start", "2001:db8:1::"},
+          {"start", "2001:db8:1::200"},
+          {"start", "2001:db8:1::9"},
+          {"end", "2001:db8:2::200"},
+          {"end", "2001:db8:1::1:0100"},
+          {"dns", "2001:db8:1::1ff"},
+          {"dns", "192.168.1.2"},
+          {"dns", "::ffff:192.0.2.1"},
+          {"dns", "fe80::1%vtnet0"},
+          {"dns", "fd00::1]\nenable-ra"}
+        ] do
+      rows = [Map.put(@v6, key, value)]
+      assert {:error, :invalid_parameters} = render("dnsmasq", %{@dual | "dhcp6" => rows}, @xml6)
+    end
+
+    for field <- [
+          "",
+          String.replace(@lan6, "64", "60"),
+          String.replace(@lan6, "2001:db8:1::9", "track6")
+        ] do
+      assert {:error, :invalid_parameters} =
+               render("dnsmasq", @dual, String.replace(@xml6, @lan6, field))
+    end
+  end
+
+  test "existing DHCPv6 assignments, constructors, providers and scoped options take precedence" do
+    for entry <- [
+          "<virtualip><vip><subnet>2001:db8:1::100</subnet></vip></virtualip>",
+          "<OPNsense><Gateways><gateway_item><ipprotocol>inet6</ipprotocol><gateway>2001:db8:1::1ff</gateway></gateway_item></Gateways></OPNsense>",
+          "<OPNsense><Kea><dhcp6><general><enabled>1</enabled></general></dhcp6></Kea></OPNsense>",
+          "<dhcpdv6><lan><enable/></lan></dhcpdv6>",
+          "<dnsmasq><hosts><ip>::100</ip></hosts></dnsmasq>",
+          "<dnsmasq><dhcp_ranges><start_addr>::10</start_addr><constructor>lan</constructor></dhcp_ranges></dnsmasq>",
+          "<dnsmasq><dhcp_options><type>set</type><tag>match</tag><option6>23</option6></dhcp_options></dnsmasq>",
+          "<dnsmasq><dhcp><enable_ra>1</enable_ra></dhcp></dnsmasq>"
+        ] do
+      assert {:error, :invalid_parameters} =
+               render(
+                 "dnsmasq",
+                 @dual,
+                 String.replace(@xml6, "</opnsense>", entry <> "</opnsense>")
+               )
+    end
+  end
+
+  test "Unbound forwards over IPv6 but never back to the assigned address or an alias" do
+    params = fn address -> %{@dns | "forwards" => [%{@forward | "address" => address}]} end
+    assert {:ok, %{content: content}} = render("unbound", params.("2001:0DB8:1::2"), @xml6)
+    assert content =~ "forward-addr: 2001:db8:1::2"
+
+    xml =
+      String.replace(
+        @xml6,
+        "</opnsense>",
+        "<virtualip><vip><subnet>fd00::2</subnet></vip></virtualip></opnsense>"
+      )
+
+    for ip <- ["FD00:0::2", "2001:DB8:1::09", "::1", "ff02::1"] do
+      assert {:error, :invalid_parameters} = render("unbound", params.(ip), xml)
+    end
+  end
+
   test "single-item lists preserve historical content and review hashes for each service" do
     assert {:ok, old} = render("unbound", @host)
     assert {:ok, ^old} = render("unbound", %{@dns | "forwards" => []})

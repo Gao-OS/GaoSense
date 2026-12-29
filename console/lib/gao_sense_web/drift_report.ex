@@ -6,8 +6,8 @@ defmodule GaoSenseWeb.DriftReport do
   use Phoenix.Component
   import GaoSenseWeb.OperatorApproval, only: [approval: 1]
 
-  @kinds ~w(interface vlan route bridge lagg vip firewall service config)
-  @repairs ~w(vlan vip route)
+  @kinds ~w(interface interface6 vlan route route6 bridge lagg vip firewall service config)
+  @repairs ~w(vlan vip route bridge lagg)
   @states ~w(ok drift unknown)
   @status @states ++ ~w(pending checking)
   @filters [{"all", "All"}, {"drift", "Changed"}, {"unknown", "Unknown"}, {"ok", "Matched"}]
@@ -153,6 +153,9 @@ defmodule GaoSenseWeb.DriftReport do
           </h3>
           <p>Saved at revision {@report["revision"]} · <code>{@gate.repair["expected"]}</code></p>
           <p>Observed · Absent · {time(@report["checked_at"], true)}</p>
+          <p :if={@gate.repair["kind"] in ~w(bridge lagg)}>
+            The trial recreates the link in the down state. Check member ports and their order before confirming.
+          </p>
           <%= if @gate.digest do %>
             <p>The watchdog verified the plan. A trial changes runtime state for up to 60 seconds.
               Keep a separate recovery console open and check connectivity before confirming.</p>
@@ -257,6 +260,8 @@ defmodule GaoSenseWeb.DriftReport do
     """
   end
 
+  defp kind("interface6"), do: "IPv6 interface"
+  defp kind("route6"), do: "IPv6 route"
   defp kind(kind) when kind in ~w(vlan lagg vip), do: String.upcase(kind)
   defp kind(kind), do: String.capitalize(kind)
   defp time(_, false), do: "Sample"

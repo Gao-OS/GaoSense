@@ -236,6 +236,15 @@ defmodule GaoSense.Configd.Inspection do
 
   def read(:upgrade_plan), do: regular("/tmp/pkg_upgrade.json", true)
   def read(:resolvers), do: regular("/etc/resolv.conf", false)
+  def read({:memfile, family}), do: GaoSense.Configd.KeaMemfile.read(family)
+
+  def read(:pending_interfaces) do
+    case File.lstat("/tmp/.interfaces.todo") do
+      {:error, :enoent} -> "{}"
+      _ -> regular("/tmp/.interfaces.todo", true)
+    end
+  end
+
   def read(:kea4), do: GaoSense.Configd.ResolverRead.request(:inet)
   def read(:kea6), do: GaoSense.Configd.ResolverRead.request(:inet6)
   def read({:dns, host, type}), do: GaoSense.Configd.ResolverRead.resolve(host, type)

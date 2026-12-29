@@ -185,30 +185,36 @@ defmodule GaoSense.Configd.NetworkAdapter.Probe do
 
   def routes(runner) do
     with {:ok, bytes} <- runner.("/usr/bin/netstat", ~w(-rWn -f inet --libxo json)) do
-      parse_routes(bytes)
+      parse_routes(bytes, "Internet")
+    end
+  end
+
+  def routes6(runner) do
+    with {:ok, bytes} <- runner.("/usr/bin/netstat", ~w(-rWn -f inet6 --libxo json)) do
+      parse_routes(bytes, "Internet6")
     end
   end
 
   # Keep expiry and multipath metadata that the display projection omits.
   # A missing or malformed family cannot be interpreted as an empty FIB.
-  defp parse_routes(bytes) do
+  defp parse_routes(bytes, family) do
     %{
       "statistics" => %{
         "route-information" => %{
           "route-table" => %{
-            "rt-family" => [%{"address-family" => "Internet", "rt-entry" => rows}]
+            "rt-family" => [%{"address-family" => ^family, "rt-entry" => rows}]
           }
         }
       }
     } = JSON.decode!(bytes)
 
     true = is_list(rows) and rows != []
-    {:ok, Enum.map(rows, &route/1)}
+    {:ok, Enum.map(rows, &route(&1, family))}
   rescue
     _ -> @drift
   end
 
-  defp route(row) do
+  defp route(row, family) do
     %{
       "destination" => destination,
       "gateway" => gateway,
@@ -223,7 +229,7 @@ defmodule GaoSense.Configd.NetworkAdapter.Probe do
     special = Enum.any?(~w(expire-time nhg-kidx nhg-uidx nhop-uidx), &Map.has_key?(row, &1))
 
     %{
-      destination: destination(destination),
+      destination: destination(destination, family),
       gateway: gateway,
       flags: flags,
       netif: device,
@@ -233,9 +239,17 @@ defmodule GaoSense.Configd.NetworkAdapter.Probe do
     }
   end
 
-  defp destination("default"), do: "default"
+  defp destination("default", _), do: "default"
 
-  defp destination(value) do
+  defp destination(value, "Internet6") do
+    cidr = if String.contains?(value, "/"), do: value, else: value <> "/128"
+    unscoped = Regex.replace(~r/%[a-zA-Z0-9_.-]+(?=\/)/, cidr, "")
+    {base, _, base, _} = NetworkAdapter.IPv6.network(unscoped)
+    true = unscoped == cidr or String.starts_with?(unscoped, ["fe80:", "ff01:", "ff02:"])
+    unscoped
+  end
+
+  defp destination(value, "Internet") do
     cidr = if String.contains?(value, "/"), do: value, else: value <> "/32"
     {base, _, base, _} = NetworkAdapter.network(cidr)
     cidr

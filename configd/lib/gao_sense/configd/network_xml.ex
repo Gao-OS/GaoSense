@@ -6,6 +6,7 @@ defmodule GaoSense.Configd.NetworkXML do
   """
   alias GaoSense.Configd.{Config, NetworkAdapter}
   alias __MODULE__.Splice
+  alias NetworkAdapter.IPv6
 
   @spec edit(binary(), map()) :: {:ok, binary()} | {:error, atom()}
   def edit(xml, op), do: edit_batch(xml, [op])
@@ -40,6 +41,26 @@ defmodule GaoSense.Configd.NetworkXML do
       for item <- Config.select(tree, ~w(vlans vlan)), field(item, "vlanif") == target, do: item
 
     ["vlan-add", field(row, "if"), field(row, "tag")]
+  end
+
+  def repair_input(tree, "bridge", target) do
+    [row] =
+      Enum.filter(Config.select(tree, ~w(bridges bridged)), &(field(&1, "bridgeif") == target))
+
+    [a, b] = String.split(field(row, "members"), ",")
+
+    ports =
+      for id <- [a, b] do
+        [nic] = Config.select(tree, ["interfaces", id])
+        field(nic, "if")
+      end
+
+    ["bridge-add", target, Enum.join(ports, ",")]
+  end
+
+  def repair_input(tree, "lagg", target) do
+    [row] = Enum.filter(Config.select(tree, ~w(laggs lagg)), &(field(&1, "laggif") == target))
+    ["lagg-add", target, field(row, "members")]
   end
 
   def repair_input(tree, "vip", target) do
@@ -80,12 +101,57 @@ defmodule GaoSense.Configd.NetworkXML do
   # No splice or output file is produced. The inverse only exists in memory.
   @doc false
   def repairable?(tree, %{"action" => action} = op)
-      when action in ~w(vlan-add vip-add route-add) do
+      when action in ~w(vlan-add vip-add route-add bridge-add lagg-add) do
     inverse = %{op | "action" => String.replace_suffix(action, "-add", "-delete")}
     {_, _, :delete, _} = plan(tree, inverse)
     true
   rescue
     _ -> false
+  end
+
+  defp splice(%{"action" => "address6-" <> verb, "address" => address} = op, {xml, tree}) do
+    nic = assigned(tree, op["target"])
+    path = ["interfaces", nic.tag]
+    [ip, "64"] = String.split(address, "/")
+    check6!(tree, nic, address, verb)
+
+    case verb do
+      "add" ->
+        nil = field(nic, "ipaddrv6")
+        nil = field(nic, "subnetv6")
+        unused!(tree, [ip])
+
+        Enum.reduce([{"ipaddrv6", ip}, {"subnetv6", "64"}], {xml, tree}, fn {key, value},
+                                                                            {data, doc} ->
+          {_, _, change, next} =
+            append(doc, path, %Config{tag: key, attrs: %{}, content: [value]})
+
+          {Splice.edit(data, path, 0, change), next}
+        end)
+
+      "set" ->
+        [old, "64"] = String.split(op["previous"], "/")
+        ^old = field(nic, "ipaddrv6")
+        "64" = field(nic, "subnetv6")
+        unused!(tree, [ip])
+        leaf = path ++ ["ipaddrv6"]
+        next = update(tree, leaf, &%{&1 | content: [ip]})
+        unused!(next, [old])
+        {Splice.edit(xml, leaf, 0, {:replace, old, ip}), next}
+
+      "delete" ->
+        ^ip = field(nic, "ipaddrv6")
+        "64" = field(nic, "subnetv6")
+
+        {data, next} =
+          Enum.reduce(["ipaddrv6", "subnetv6"], {xml, tree}, fn key, {data, doc} ->
+            [leaf] = Config.select(nic, [key])
+            {Splice.edit(data, path ++ [key], 0, :delete), update(doc, path, &remove(&1, leaf))}
+          end)
+
+        unused!(next, [ip])
+        {data, next}
+    end
   end
 
   defp splice(op, {xml, tree}) do
@@ -235,10 +301,78 @@ defmodule GaoSense.Configd.NetworkXML do
   end
 
   defp plan(tree, %{"action" => action, "target" => name, "address" => ip} = op)
-       when action in ["gateway-add", "gateway-delete"] do
+       when action in ~w(gateway-add gateway-delete gateway6-add gateway6-delete) do
     # Stock 26.7 falls back to legacy gateways when the MVC list is empty.
     # Do not hide or reactivate a legacy list by changing the MVC section.
     [] = Config.select(tree, ~w(gateways gateway_item))
+    v6 = action in ~w(gateway6-add gateway6-delete)
+    nic = if v6, do: next_hop6!(tree, ip), else: next_hop4!(tree, ip)
+    device = field(nic, "if")
+
+    fields = [
+      {"disabled", "0"},
+      {"name", name},
+      {"descr", "GaoSense"},
+      {"interface", nic.tag},
+      {"ipprotocol", if(v6, do: "inet6", else: "inet")},
+      {"gateway", ip},
+      {"defaultgw", "0"},
+      {"fargw", "0"},
+      {"monitor_disable", "1"},
+      {"priority", "255"},
+      {"weight", "1"}
+    ]
+
+    conflict = fn item ->
+      same_gateway?(field(item, "gateway"), ip) or
+        String.upcase(field(item, "name"), :ascii) == name
+    end
+
+    change_row(
+      tree,
+      Map.put(op, "device", device),
+      {~w(OPNsense Gateways), "1.0.0", "gateway_item"},
+      fields,
+      conflict,
+      [name]
+    )
+  end
+
+  defp plan(tree, %{"action" => action} = op)
+       when action in ~w(route-add route-delete route6-add route6-delete) do
+    %{"target" => network, "address" => ip, "device" => device} = op
+    nic = assigned(tree, device)
+    v6 = action in ~w(route6-add route6-delete)
+    gateway = gateway_name(tree, nic, ip, v6)
+
+    if v6 do
+      no_overlap6!(tree, IPv6.network(network), nil)
+    else
+      false = directly_connected?(tree, range(network))
+    end
+
+    fields = [
+      {"network", network},
+      {"gateway", gateway},
+      {"descr", "GaoSense"},
+      {"enabled", "1"}
+    ]
+
+    conflict = fn route ->
+      existing = field(route, "network")
+
+      if v6 do
+        String.contains?(existing, ":") and
+          IPv6.overlap?(IPv6.network(existing), IPv6.network(network))
+      else
+        not String.contains?(existing, ":") and range(existing) == range(network)
+      end
+    end
+
+    change_row(tree, op, {"staticroutes", "1.0.1", "route"}, fields, conflict, [])
+  end
+
+  defp next_hop4!(tree, ip) do
     [interfaces] = Config.select(tree, ["interfaces"])
     next_hop = ipv4(ip)
 
@@ -262,55 +396,127 @@ defmodule GaoSense.Configd.NetworkXML do
     false = in_pool?(tree, ip)
     false = Enum.any?(Config.select(tree, ~w(virtualip vip)), &(field(&1, "subnet") == ip))
 
-    fields = [
-      {"disabled", "0"},
-      {"name", name},
-      {"descr", "GaoSense"},
-      {"interface", nic.tag},
-      {"ipprotocol", "inet"},
-      {"gateway", ip},
-      {"defaultgw", "0"},
-      {"fargw", "0"},
-      {"monitor_disable", "1"},
-      {"priority", "255"},
-      {"weight", "1"}
-    ]
-
-    conflict = fn item ->
-      field(item, "gateway") == ip or String.upcase(field(item, "name"), :ascii) == name
-    end
-
-    change_row(
-      tree,
-      Map.put(op, "device", device),
-      {~w(OPNsense Gateways), "1.0.0", "gateway_item"},
-      fields,
-      conflict,
-      [name]
-    )
+    nic
   end
 
-  defp plan(tree, %{"action" => action} = op)
-       when action in ["route-add", "route-delete"] do
-    %{"target" => network, "address" => ip, "device" => device} = op
-    nic = assigned(tree, device)
-    gateway = gateway_name(tree, nic, ip)
-    target = range(network)
-    false = directly_connected?(tree, target)
+  defp ensure_ipv6!(tree) do
+    for flag <- Config.select(tree, ~w(OPNsense Interfaces settings disableipv6)) do
+      true = Config.text(flag) in ["", "0"]
+    end
+  end
 
-    fields = [
-      {"network", network},
-      {"gateway", gateway},
-      {"descr", "GaoSense"},
-      {"enabled", "1"}
-    ]
+  defp interfaces6(tree) do
+    [section] = Config.select(tree, ["interfaces"])
 
-    conflict = fn route ->
-      existing = field(route, "network")
-      not String.contains?(existing, ":") and range(existing) == target
+    for nic <- children(section),
+        local = field(nic, "ipaddrv6"),
+        is_binary(local) and String.contains?(local, ":") do
+      {_, _, _, _} = range = IPv6.network(local <> "/" <> field(nic, "subnetv6"))
+      {nic, range}
+    end
+  end
+
+  defp no_overlap6!(tree, net, except) do
+    for {nic, range} <- interfaces6(tree), nic != except do
+      false = IPv6.overlap?(net, range)
     end
 
-    change_row(tree, op, {"staticroutes", "1.0.1", "route"}, fields, conflict, [])
+    for vip <- Config.select(tree, ~w(virtualip vip)),
+        addr = field(vip, "subnet"),
+        String.contains?(addr, ":") do
+      false = IPv6.overlap?(net, IPv6.network(addr <> "/" <> field(vip, "subnet_bits")))
+    end
+  end
+
+  defp check6!(tree, nic, address, verb) do
+    ensure_ipv6!(tree)
+    {_, _, target, _} = net = IPv6.network(address)
+    unreserved6!(tree, target)
+
+    for row <- Config.select(tree, ~w(OPNsense radvd entries)), field(row, "enabled") != "0" do
+      false = nic.tag in [field(row, "interface"), field(row, "Base6Interface")]
+    end
+
+    no_overlap6!(tree, net, nic)
+    true = field(nic, "gatewayv6") in [nil, "", "none"]
+
+    for key <- ~w(track6-interface track6-prefix-id) do
+      true = field(nic, key) in [nil, ""]
+    end
+
+    [] = Config.select(tree, ["dhcpdv6", nic.tag])
+
+    for row <- Config.select(tree, ~w(staticroutes route)),
+        dest = field(row, "network"),
+        String.contains?(dest, ":") do
+      false = IPv6.overlap?(net, IPv6.network(dest))
+    end
+
+    for row <-
+          Config.select(tree, ~w(OPNsense Gateways gateway_item)) ++
+            Config.select(tree, ~w(gateways gateway_item)),
+        field(row, "ipprotocol") == "inet6",
+        field(row, "interface") == nic.tag do
+      true = verb == "set"
+      true = IPv6.host?(field(row, "gateway"))
+    end
+
+    for row <- Config.select(tree, ~w(dnsmasq dhcp_ranges)),
+        String.contains?(field(row, "start_addr"), ":") do
+      false = field(row, "constructor") == nic.tag or field(row, "interface") == nic.tag
+      pool6!(row, net)
+    end
+
+    [] = Config.select(tree, ~w(OPNsense Kea dhcp6 subnets subnet6))
+  end
+
+  defp unreserved6!(tree, target) do
+    for path <- [~w(dnsmasq hosts ip), ~w(OPNsense Kea dhcp6 reservations reservation ip_address)],
+        node <- Config.select(tree, path),
+        token <- String.split(Config.text(node), ",", trim: true),
+        String.contains?(token, ":") do
+      ip = token |> String.trim() |> String.trim_leading("[") |> String.trim_trailing("]")
+      value = address_number6!(ip)
+      false = value == target or value == rem(target, Integer.pow(2, 64))
+    end
+  end
+
+  defp pool6!(pool, {lo, hi, _, _}) do
+    first = address_number6!(field(pool, "start_addr"))
+    last = address_number6!(field(pool, "end_addr") || field(pool, "start_addr"))
+    true = is_integer(first) and is_integer(last) and first <= last
+    true = hi < first or lo > last
+  end
+
+  # A constructor on an unrelated port can use a relative offset such
+  # as ::1000. OTP prints these in mixed IPv4 notation on round trip.
+  defp address_number6!(value) when byte_size(value) <= 39 do
+    true = Regex.match?(~r/\A[0-9a-fA-F:]+\z/, value)
+    {:ok, tuple} = :inet.parse_ipv6strict_address(String.to_charlist(value))
+    Enum.reduce(Tuple.to_list(tuple), 0, fn x, n -> n * 65536 + x end)
+  end
+
+  defp next_hop6!(tree, ip) do
+    ensure_ipv6!(tree)
+    next = IPv6.number(ip)
+    unreserved6!(tree, next)
+
+    [{nic, {_, _, own, 64} = net}] =
+      Enum.filter(interfaces6(tree), fn {_, {lo, hi, _, _}} -> next in lo..hi end)
+
+    true = own != next
+    ^nic = assigned(tree, field(nic, "if"))
+    no_overlap6!(tree, net, nic)
+
+    for pool <- Config.select(tree, ~w(dnsmasq dhcp_ranges)),
+        String.contains?(field(pool, "start_addr"), ":") do
+      false = field(pool, "constructor") == nic.tag
+      pool6!(pool, IPv6.network(ip <> "/128"))
+    end
+
+    [] = Config.select(tree, ["dhcpdv6", nic.tag])
+    [] = Config.select(tree, ~w(OPNsense Kea dhcp6 subnets subnet6))
+    nic
   end
 
   defp vlan_tag(vlan) do
@@ -329,25 +535,37 @@ defmodule GaoSense.Configd.NetworkXML do
     nic
   end
 
-  defp gateway_name(tree, nic, ip) do
+  defp same_gateway?(other, ip) do
+    other == ip or
+      (is_binary(other) and String.contains?(other, ":") and
+         String.contains?(ip, ":") and address_number6!(other) == IPv6.number(ip))
+  end
+
+  defp gateway_name(tree, nic, ip, v6) do
     [root] = Config.select(tree, ["OPNsense"])
     [gateways] = Config.select(root, ["Gateways"])
     "1.0.0" = Config.attribute(gateways, "version")
     items = Config.select(gateways, ["gateway_item"])
-    [item] = Enum.filter(items, &(field(&1, "gateway") == ip))
+    [item] = Enum.filter(items, &same_gateway?(field(&1, "gateway"), ip))
+    ^ip = field(item, "gateway")
     name = field(item, "name")
     true = Regex.match?(~r/\A[a-zA-Z0-9_-]{1,32}\z/, name)
     [^item] = Enum.filter(items, &(field(&1, "name") == name))
     true = field(item, "interface") == nic.tag
-    "inet" = field(item, "ipprotocol")
+    true = field(item, "ipprotocol") == if(v6, do: "inet6", else: "inet")
 
     true = Enum.all?(~w(disabled fargw force_down), &(field(item, &1) in [nil, "", "0"]))
 
-    local = field(nic, "ipaddr")
-    {low, high} = range(local <> "/" <> field(nic, "subnet"))
-    false = directly_connected?(tree, {low, high}, nic)
-    gateway = ipv4(ip)
-    true = ip != local and low < gateway and gateway < high
+    if v6 do
+      ^nic = next_hop6!(tree, ip)
+    else
+      local = field(nic, "ipaddr")
+      {low, high} = range(local <> "/" <> field(nic, "subnet"))
+      false = directly_connected?(tree, {low, high}, nic)
+      gateway = ipv4(ip)
+      true = ip != local and low < gateway and gateway < high
+    end
+
     name
   end
 
@@ -491,7 +709,7 @@ defmodule GaoSense.Configd.NetworkXML do
 
     content =
       for {key, value} <- fields do
-        true = Regex.match?(~r/\A[A-Za-z0-9_.\/-]+(?:,[A-Za-z0-9_.-]+)?\z/, value)
+        true = Regex.match?(~r/\A[A-Za-z0-9_.:\/-]+(?:,[A-Za-z0-9_.-]+)?\z/, value)
         %Config{tag: key, attrs: %{}, content: [value]}
       end
 

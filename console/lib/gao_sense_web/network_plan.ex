@@ -7,6 +7,9 @@ defmodule GaoSenseWeb.NetworkPlan do
 
   @actions %{
     "address-set" => "interface.reconfigure",
+    "address6-add" => "interface.reconfigure",
+    "address6-set" => "interface.reconfigure",
+    "address6-delete" => "interface.reconfigure",
     "vlan-add" => "interface.vlan.configure",
     "vlan-delete" => "interface.vlan.configure",
     "route-add" => "interface.routes.configure",
@@ -166,22 +169,25 @@ defmodule GaoSenseWeb.NetworkPlan do
     end
   end
 
-  def gateway(ctx, fields) do
+  def gateway(ctx, fields, ipv6 \\ false) do
     name = fields["name"]
     ip = fields["gateway"]
 
     with true <- "interface.routes.configure" in ctx.actions,
          true <- is_binary(name) and Regex.match?(~r/\AGS_[A-Z0-9_]{1,29}\z/, name),
-         {:ok, _} <- ipv4(ip),
+         {:ok, _} <- if(ipv6, do: GaoSenseWeb.NetworkIPv6.next_hop(ctx, ip), else: ipv4(ip)),
          false <-
            Enum.any?(ctx.assignments, &(ip in String.split(&1.addresses, ", ", trim: true))) do
       {:ok, name, ip}
     else
       _ ->
         {:error,
-         "Use an on-link IPv4 gateway and a GS_ name with 1–29 uppercase letters, digits or underscores. Import the local route action first."}
+         "Use an on-link #{if ipv6, do: "IPv6", else: "IPv4"} gateway and a GS_ name with 1–29 uppercase letters, digits or underscores. Import the local route action first."}
     end
   end
+
+  defp operands(interfaces, "address6-" <> _ = op, fields),
+    do: GaoSenseWeb.NetworkIPv6.address(interfaces, op, fields)
 
   defp operands(interfaces, op, fields) when op in ["route-add", "route-delete"] do
     with {:ok, ip, width, size} <- cidr(fields["prefix"]),

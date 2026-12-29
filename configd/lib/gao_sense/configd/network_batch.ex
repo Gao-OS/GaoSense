@@ -10,12 +10,13 @@ defmodule GaoSense.Configd.NetworkBatch do
   """
 
   alias GaoSense.Configd.{NetworkAdapter, NetworkXML}
+  alias NetworkAdapter.IPv6
   import Kernel, except: [apply: 2, apply: 3]
 
   @max 8
   @vlans ~w(vlan-add vlan-delete)
-  @routes ~w(route-add route-delete)
-  @gateways ~w(gateway-add gateway-delete)
+  @routes ~w(route-add route-delete route6-add route6-delete)
+  @gateways ~w(gateway-add gateway-delete gateway6-add gateway6-delete)
   @links ~w(bridge-add bridge-delete lagg-add lagg-delete)
   @vips ~w(vip-add vip-delete)
   @invalid {:error, :invalid_parameters}
@@ -70,7 +71,15 @@ defmodule GaoSense.Configd.NetworkBatch do
   defp distinct?(ops) do
     tags = for op <- ops, op["action"] in @vlans, do: op["address"]
     gateways = for op <- ops, op["action"] in @gateways, do: op
-    prefixes = for op <- ops, op["action"] in @routes, do: NetworkAdapter.network(op["target"])
+
+    prefixes =
+      for op <- ops,
+          op["action"] in ~w(route-add route-delete),
+          do: NetworkAdapter.network(op["target"])
+
+    prefixes6 =
+      for op <- ops, op["action"] in ~w(route6-add route6-delete), do: IPv6.network(op["target"])
+
     links = for op <- ops, op["action"] in @links, do: op
     ports = Enum.flat_map(links, &String.split(&1["address"], ","))
     vips = for op <- ops, op["action"] in @vips, do: op
@@ -83,10 +92,14 @@ defmodule GaoSense.Configd.NetworkBatch do
       unique?(aliases) and Enum.all?(aliases, &(&1 not in hops)) and
       unique?(tags) and unique?(Enum.map(gateways, & &1["target"])) and
       unique?(Enum.map(gateways, & &1["address"])) and
-      prefixes
-      |> Enum.sort()
-      |> Enum.chunk_every(2, 1, :discard)
-      |> Enum.all?(fn [{_, last, _, _}, {first, _, _, _}] -> last < first end)
+      disjoint?(prefixes) and disjoint?(prefixes6)
+  end
+
+  defp disjoint?(prefixes) do
+    prefixes
+    |> Enum.sort()
+    |> Enum.chunk_every(2, 1, :discard)
+    |> Enum.all?(fn [{_, last, _, _}, {first, _, _, _}] -> last < first end)
   end
 
   defp unique?(values), do: Enum.uniq(values) == values

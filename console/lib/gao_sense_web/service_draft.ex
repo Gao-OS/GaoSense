@@ -7,11 +7,13 @@ defmodule GaoSenseWeb.ServiceDraft do
     "hosts" => {16, %{"domain" => "", "address" => "", "ttl" => "300"}},
     "forwards" => {8, %{"domain" => "", "address" => ""}},
     "pools" => {8, %{"start" => "", "end" => ""}},
+    "dhcp6" => {1, %{"start" => "", "end" => "", "dns" => ""}},
     "reservations" => {16, %{"mac" => "", "address" => "", "hostname" => ""}}
   }
 
   def groups("unbound"), do: ~w(hosts forwards)
-  def groups(service) when service in ~w(dnsmasq kea), do: ~w(pools reservations)
+  def groups("dnsmasq"), do: ~w(pools reservations dhcp6)
+  def groups("kea"), do: ~w(pools reservations)
 
   def limit(group), do: elem(Map.fetch!(@rows, group), 0)
   defp blank(group), do: elem(Map.fetch!(@rows, group), 1)
@@ -21,7 +23,10 @@ defmodule GaoSenseWeb.ServiceDraft do
     %{"hosts" => [if(demo, do: record, else: blank("hosts"))], "forwards" => []}
   end
 
-  def defaults(service, demo, interfaces) when service in ~w(dnsmasq kea) do
+  def defaults("dnsmasq", demo, interfaces),
+    do: Map.put(defaults("kea", demo, interfaces), "dhcp6", [])
+
+  def defaults("kea", demo, interfaces) do
     pool = %{"start" => "192.0.2.210", "end" => "192.0.2.229"}
 
     %{
@@ -97,8 +102,12 @@ defmodule GaoSenseWeb.ServiceDraft do
 
   def load(service, %{"domain" => ""}) when service in ~w(dnsmasq kea), do: nil
 
+  def load("dnsmasq", %{"dhcp6" => []}), do: nil
+
   def load(service, params) when is_map(params) do
     params = if service == "unbound", do: params, else: Map.put_new(params, "domain", "")
+
+    params = if service == "dnsmasq", do: Map.put_new(params, "dhcp6", []), else: params
 
     case encode(service, params, :stored) do
       {:ok, _} -> params
@@ -118,6 +127,7 @@ defmodule GaoSenseWeb.ServiceDraft do
     true = service != "unbound" or unique_records?(fields)
     # Omit an empty optional suffix to preserve the previous wire format and hash.
     params = if fields["domain"] == "", do: Map.delete(fields, "domain"), else: fields
+    params = if fields["dhcp6"] == [], do: Map.delete(params, "dhcp6"), else: params
     json = JSON.encode!(params)
 
     if byte_size(json) <= 4096,
@@ -171,21 +181,19 @@ defmodule GaoSenseWeb.ServiceDraft do
       Enum.all?(String.split(domain, "."), &label?/1)
   end
 
-  defp valid?("address", ip, "hosts") do
-    if String.contains?(ip, ":") do
-      with true <- Regex.match?(~r/\A[0-9A-Fa-f:]{2,39}\z/, ip),
-           {:ok, {prefix, _, _, _, _, _, _, _}} <-
-             :inet.parse_ipv6strict_address(String.to_charlist(ip)) do
-        prefix in 0x2000..0x3FFF or prefix in 0xFC00..0xFDFF
-      else
-        _ -> false
-      end
+  defp valid?("address", ip, group) when group in ~w(hosts forwards), do: ipv6?(ip) or ipv4?(ip)
+  defp valid?(_, ip, "dhcp6"), do: ipv6?(ip)
+  defp valid?(_, ip, _), do: ipv4?(ip)
+
+  def ipv6?(ip) do
+    with true <- Regex.match?(~r/\A[0-9A-Fa-f:]{2,39}\z/, ip),
+         {:ok, {prefix, _, _, _, _, _, _, _}} <-
+           :inet.parse_ipv6strict_address(String.to_charlist(ip)) do
+      prefix in 0x2000..0x3FFF or prefix in 0xFC00..0xFDFF
     else
-      ipv4?(ip)
+      _ -> false
     end
   end
-
-  defp valid?(_, ip, _), do: ipv4?(ip)
 
   defp label?(name), do: Regex.match?(~r/\A[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\z/, name)
 

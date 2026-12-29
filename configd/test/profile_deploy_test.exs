@@ -30,7 +30,7 @@ defmodule GaoSense.Configd.ProfileDeployTest do
     File.write!(parent, "interface=vtnet0\nconf-dir=#{include},*.conf\n")
     owner = self()
     counter = :atomics.new(1, [])
-    health = fn -> {:ok, :atomics.get(counter, 1)} end
+    health = fn -> {:ok, Integer.to_string(:atomics.get(counter, 1) + 100)} end
 
     restart = fn ->
       send(owner, {:restart, File.read(target)})
@@ -84,6 +84,110 @@ defmodule GaoSense.Configd.ProfileDeployTest do
   defp preview(ctx) do
     assert {:ok, %{sha256: sha}} = request(ctx, ["profile_preview"])
     sha
+  end
+
+  defp dual(ctx) do
+    xml =
+      String.replace(
+        @xml,
+        "</lan>",
+        "<ipaddrv6>2001:db8::1</ipaddrv6><subnetv6>64</subnetv6></lan>"
+      )
+
+    run = fn
+      :kea6_process ->
+        {:ok, ""}
+
+      :dhcp6_listeners ->
+        header = "USER COMMAND PID FD PROTO LOCAL ADDRESS FOREIGN ADDRESS"
+        {:ok, pid} = ctx.store.live.health.()
+
+        listener =
+          if File.exists?(ctx.target) and File.read!(ctx.target) =~ ",set:gaosense6,",
+            do: "\nuser dnsmasq #{pid} 7 udp6 *:547 *:*",
+            else: ""
+
+        {:ok, header <> listener}
+
+      :dhcp6_interfaces ->
+        {:ok,
+         "vtnet0: flags=8843<UP,BROADCAST> metric 0 mtu 1500\n\tinet6 2001:db8::1 prefixlen 64"}
+    end
+
+    data =
+      JSON.encode!(%{
+        interface: "lan",
+        lease: "3600",
+        dns: "192.168.1.9",
+        pools: [%{start: "192.168.1.210", end: "192.168.1.219"}],
+        reservations: [],
+        dhcp6: [%{start: "2001:db8::11", end: "2001:db8::12", dns: "2001:db8::1"}]
+      })
+
+    ctx =
+      ctx |> put_in([:store, :read], fn -> {:ok, xml} end) |> put_in([:store, :live, :run], run)
+
+    assert {:ok, %{sha256: sha}} = request(ctx, ["profile_plan", data])
+    assert {:ok, _} = request(ctx, ["profile_publish", sha, data])
+    ctx
+  end
+
+  test "DHCPv6 requires the assigned /64 and sole ownership of UDP/547 across restart", ctx do
+    ctx = dual(ctx)
+    run = ctx.store.live.run
+
+    for {block, value} <- [
+          {:kea6_process, "32"},
+          {:dhcp6_listeners,
+           "USER COMMAND PID FD PROTO LOCAL ADDRESS FOREIGN ADDRESS\nroot other 2 1 udp6 *:547 *:*"},
+          {:dhcp6_interfaces,
+           "vtnet0: flags=8843<UP,BROADCAST> metric 0 mtu 1500\n\tinet6 2001:db8::1 prefixlen 64 tentative"}
+        ] do
+      conflict =
+        put_in(ctx.store.live.run, fn op -> if op == block, do: {:ok, value}, else: run.(op) end)
+
+      assert {:error, :unavailable} = request(conflict, ["profile_preview"])
+    end
+
+    refute_received {:restart, _}
+    assert {:ok, _} = request(ctx, ["profile_deploy", preview(ctx)])
+    assert {:ok, xml} = ctx.store.read.()
+    assert ProfileDeploy.compatible_dhcp?(ctx.store, xml)
+
+    refute ProfileDeploy.compatible_dhcp?(
+             ctx.store,
+             String.replace(xml, "2001:db8::1", "2001:db8::8")
+           )
+
+    gateway =
+      "<OPNsense><Gateways><gateway_item><ipprotocol>inet6</ipprotocol><gateway>2001:db8::11</gateway></gateway_item></Gateways></OPNsense>"
+
+    refute ProfileDeploy.compatible_dhcp?(
+             ctx.store,
+             String.replace(xml, "</opnsense>", gateway <> "</opnsense>")
+           )
+
+    publish(ctx, 220)
+    assert {:ok, _} = request(ctx, ["profile_deploy", preview(ctx)])
+    refute File.read!(ctx.target) =~ "gaosense6"
+    assert ProfileDeploy.compatible_dhcp?(ctx.store, @xml)
+  end
+
+  test "a healthy IPv4 restart without DHCPv6 triggers removal and rollback", ctx do
+    ctx = dual(ctx)
+    run = ctx.store.live.run
+
+    broken =
+      put_in(ctx.store.live.run, fn
+        :dhcp6_listeners -> {:ok, "USER COMMAND PID FD PROTO LOCAL ADDRESS FOREIGN ADDRESS"}
+        op -> run.(op)
+      end)
+
+    assert {:error, :rolled_back} = request(broken, ["profile_deploy", preview(ctx)])
+    assert_received {:restart, {:ok, _}}
+    assert_received {:restart, {:error, :enoent}}
+    refute File.exists?(ctx.target)
+    refute ProfileDeploy.pending?(ctx.store)
   end
 
   test "VIP admission checks the deployed pool even after a different draft is saved", ctx do
