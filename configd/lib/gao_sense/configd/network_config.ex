@@ -74,7 +74,7 @@ defmodule GaoSense.Configd.NetworkConfig do
            {:ok, next} <- project(xml, trial["network"]),
            true <- valid.() and digest(next) == trial["after"],
            {:ok, destination} <- staging(source, stat),
-           :ok <- backup(source, xml),
+           :ok <- save_preimage(source, xml),
            :ok <- sync_dir(Path.dirname(source.path)) do
         temporary(
           destination,
@@ -82,7 +82,7 @@ defmodule GaoSense.Configd.NetworkConfig do
           {source[:stage] && stat.uid, stat.gid},
           band(stat.mode, 0o777),
           fn tmp ->
-            with {:ok, ^xml, ^stat} <- read(source),
+            with :ok <- check_source(source, xml, stat),
                  true <- valid.() and held.(),
                  :ok <- prepare_commit.() do
               cond do
@@ -102,14 +102,42 @@ defmodule GaoSense.Configd.NetworkConfig do
                   :uncertain
               end
             else
-              _ -> {:error, :config_changed}
+              {:error, reason}
+              when reason in [:unsafe_config, :identity_changed, :metadata_changed] ->
+                {:error, reason}
+
+              _ ->
+                {:error, :config_changed}
             end
           end
         )
       else
+        {:error, reason} when reason in [:storage, :unsafe_backup, :backup] -> {:error, reason}
         _ -> {:error, :config_changed}
       end
     end)
+  end
+
+  # Preserve the failure stage without returning private paths or bytes.
+  # Even a byte-identical replacement may have detached the locked inode.
+  defp check_source(source, xml, stat) do
+    case read(source) do
+      {:ok, ^xml, ^stat} ->
+        :ok
+
+      {:ok, ^xml, current}
+      when current.inode != stat.inode or current.major_device != stat.major_device ->
+        {:error, :identity_changed}
+
+      {:ok, ^xml, _} ->
+        {:error, :metadata_changed}
+
+      {:ok, _, _} ->
+        {:error, :config_changed}
+
+      {:error, _} = error ->
+        error
+    end
   end
 
   def outcome(source, trial) do
@@ -219,6 +247,14 @@ defmodule GaoSense.Configd.NetworkConfig do
     end
   rescue
     ArgumentError -> false
+  end
+
+  defp save_preimage(source, xml) do
+    case backup(source, xml) do
+      :ok -> :ok
+      {:error, :unsafe_backup} = error -> error
+      _ -> {:error, :backup}
+    end
   end
 
   defp backup(%{path: path} = source, xml) do

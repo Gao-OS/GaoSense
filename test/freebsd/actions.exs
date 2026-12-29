@@ -81,7 +81,10 @@ checks =
     {"captiveportal.list_clients", ["2"],
      &(&1 == [%{"zone" => 2, "address" => "192.0.2.7", "started" => 42}])},
     {"captiveportal.fetch_template", ["default"],
-     &(byte_size(Base.decode64!(&1["payload"])) == &1["size"])},
+     fn %{"payload" => payload, "size" => size} ->
+       byte_size(payload) == size and
+         :zip.extract(Base.decode64!(payload), [:memory]) == {:ok, [{~c"index.html", "hello\n"}]}
+     end},
     {"netflow.aggregate.metadata", [], &(&1["last_sync"] == 1234)},
     {"netflow.aggregate.top", [], &match?([%{"interface" => "igb0", "bytes" => 97}], &1)},
     {"netflow.aggregate.export", ["FlowInterfaceTotals"],

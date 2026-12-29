@@ -237,6 +237,25 @@ defmodule GaoSense.Configd.NetworkTransactionTest do
     assert File.read!(ctx.xml) == @xml <> "\n"
   end
 
+  test "a rejected backup is distinguishable from an XML write conflict", ctx do
+    {:ok, op} = Device.prepare(Enum.drop(@args, 2))
+    {:ok, trial} = NetworkConfig.prepare(ctx.source, op)
+    File.mkdir!(ctx.backup)
+    File.chmod!(ctx.backup, 0o700)
+    dest = Path.join(ctx.backup, "config-00000000000000000001.xml")
+    File.write!(dest, @xml)
+    # Exhaust the fixed-width sequence. Never overwrite an existing copy.
+    File.write!(Path.join(ctx.backup, "config-" <> String.duplicate("9", 20) <> ".xml"), "keep")
+
+    assert {:error, :backup} =
+             NetworkConfig.publish(ctx.source, trial, fn -> flunk("unexpected intent") end, fn ->
+               true
+             end)
+
+    assert File.read!(ctx.xml) == @xml
+    assert File.read!(dest) == @xml
+  end
+
   test "retain only the latest 16 preimages and leave unrelated files alone", ctx do
     File.mkdir!(ctx.backup)
     File.chmod!(ctx.backup, 0o700)
