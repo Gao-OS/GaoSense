@@ -102,11 +102,19 @@ reads the local counters or watchdog.
 
 Open **Monitor → OPNsense snapshot** in the delegated local console. Search
 the imported actions by name or topic. The **Published** label identifies
-the operator report group (`pf`, `policy` or `unbound`). **Read** displays the
-sample timestamp and up to 8 KiB of the result. If the report is unavailable,
-check the current import and have a local operator publish that group again.
-Reports expire after five minutes. **Local firmware cache** identifies reads
-of cached firmware information. Neither action starts a refresh.
+the [report group and maximum age](action-migration.md#optional-report-snapshots).
+**Read** displays the sample source, timestamp and up to 8 KiB of the result.
+Reports expire after 30 seconds, except for the five-minute `policy` group.
+If a report is unavailable, check the import and ask the operator to publish
+a new sample or enable the gateway sampler. **Local firmware cache** uses
+the previous package plan. Reading a stored result leaves it unchanged.
+
+For `pf`, `policy` and `unbound` actions, **Live** opens a separate approval
+when [Web approvals](../opnsense/sysutils/gaosense#web-approvals) are enabled.
+The operator must allow the group locally. Verify the action name and enter
+the change password for this read. A successful result shows **Live gateway**.
+A failed live read reports an error without substituting a stored result.
+See [live report reads](../configd#live-report-reads) for limits.
 
 ## Local DNS and DHCP profiles
 

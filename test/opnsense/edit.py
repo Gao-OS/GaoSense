@@ -105,7 +105,7 @@ def run(uid, mode):
         raise RuntimeError("unexpected access to edit socket")
 
     # The private test input is piped from the guest root shell, never argv.
-    check(mode in ("trial", "activate", "rollback"))
+    check(mode in ("trial", "activate", "rollback", "live", "revoked"))
     password = sys.stdin.readline().rstrip("\n")
     login = sys.stdin.readline().rstrip("\n")
     policy = sys.stdin.read()
@@ -120,6 +120,26 @@ def run(uid, mode):
             print(f"\nGS-STEP Operator check returned {data}", flush=True)
         check(result == "ok")
         return data
+
+    if mode in ("live", "revoked"):
+        for action in ("filter.diag.info", "interface.gateways.list", "unbound.stats"):
+            args = ["report_live", action]
+            check(request(login, args) == ("error", "denied"))
+            if mode == "revoked":
+                check(request(password, args) == ("error", "denied"))
+                continue
+            print(f"\nGS-STEP Checking live {action}", flush=True)
+            report = ok(*args)
+            check(report["origin"] == "live" and report["name"] == action)
+            check(isinstance(report["sampled_at"], int) and report["sampled_at"] > 0)
+            value = report["value"]
+            if action == "filter.diag.info":
+                check(value["enabled"] is True and value["states"] >= 0)
+            elif action == "interface.gateways.list":
+                check(isinstance(value, list))
+            else:
+                check(int(value["total.num.queries"]) >= 0)
+        return
 
     if mode in ("activate", "rollback"):
         dhcp = ok("profile_history", "dnsmasq")

@@ -155,6 +155,14 @@ interface and aggregate. Local bindings select the next hop and Kea supplies
 the prefix and lifetime. FreeBSD bounds each forwarding entry's lifetime
 even during a watchdog outage. A separate supervised sampler can publish
 [short-lived reports](action-migration.md) without holding the gateway writer.
+The edit socket checks operator credentials separately for each live read
+of a PF, XML policy or Unbound result. It checks the local permission and
+installed definition before and after the probe.
+
+The drift sampler observes IPv6 daemon owners as well as file contents.
+An administrator can separately grant [one restart](service-ipv6.md#one-shot-recovery-after-process-exit)
+of a specific deployed file for this boot. Only the serialized gateway
+writer can consume a grant. A pending trial or recovery blocks the attempt.
 
 The [managed policy checkpoint](policy-history.md) stores up to eight full
 programs in GPF2 format. Reads support GPF1. A historical policy goes through

@@ -44,7 +44,10 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    the first rule. Add an isolated route and a named gateway, check the kernel
    next hop, then remove them with the 26.7 route contract. Reload the stock parent and check for the same policy
    and a single set of call sites. Enable Unbound and Dnsmasq. Read the confirmed PF plan through the
-   authenticated console socket, then stage a VLAN, a changed PF rule and
+   authenticated console socket. Query PF status, gateway definitions and
+   Unbound counters directly as the web user with operator approval. Check
+   that removing the group marker revokes access and that no report file
+   was published. Then stage a VLAN, a changed PF rule and
    Unbound together. Cancel, check the previous rule and XML, and verify
    the trial VLAN is gone. Publish Unbound and Dnsmasq under one digest and check a real A lookup. Change the record
    and lease lifetime, then inject a failed Dnsmasq restart. The guest

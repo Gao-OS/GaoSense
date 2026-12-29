@@ -181,6 +181,21 @@ deploy_dhcp() {
     unbound_helper context
     step "Checking stock Unbound forwards"
     unbound_helper forwards
+    step "Checking authenticated live reads without published snapshots"
+    reports=/usr/local/etc/gaosense-reports.conf
+    test ! -e "$reports"
+    # The gateway started without the sampler. Add and remove the allowlist
+    # while it runs. No refresh task or cached report can satisfy these reads.
+    printf '%s\n' pf policy unbound > "$reports"
+    chown root:wheel "$reports"
+    chmod 0600 "$reports"
+    cat "$operator" "$secret" | client _gaosense live
+    rm "$reports"
+    cat "$operator" "$secret" | client _gaosense revoked
+    for group in pf policy unbound; do
+        test ! -e "/var/run/gaosense-reports-$group.json"
+    done
+    step "Verified PF policy and Unbound live queries and revocation"
     step "Enabling the lab DNS and DHCPv4 deployment markers"
     resolver=/usr/local/etc/gaosense-services/unbound
     printf '%s\n' unbound-v1 > "$resolver/enable-live"
@@ -315,7 +330,7 @@ print(review["sha256"])' "$name")
     done
 }
 
-verify_ipv6_services() {
+verify_ipv6_services() (
     for name in kea6 radvd; do
         /usr/local/etc/rc.d/gaosense_"$name" status
         test "$(stat -f '%u/%Lp/%l' "/usr/local/etc/gaosense-services/$name/active.conf")" = 0/600/1
@@ -324,7 +339,7 @@ verify_ipv6_services() {
     test -S /var/run/kea/kea6-ctrl-socket
     sockstat -6 -l -P udp -p 547 | awk -v pid="$(cat /var/run/gaosense-kea6-child.pid)" '
         $5=="udp6" {n++; if ($3!=pid) bad=1} END {exit !(n>0 && !bad)}'
-}
+)
 recovered_ipv6() {
     [ ! -e "$grant" ] &&
         [ -s "$child" ] &&
