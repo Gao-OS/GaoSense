@@ -256,6 +256,7 @@ defmodule GaoSense.Configd.NetworkTransactionTest do
     assert File.read!(dest) == @xml
   end
 
+  @tag timeout: 180_000
   test "retain only the latest 16 preimages and leave unrelated files alone", ctx do
     File.mkdir!(ctx.backup)
     File.chmod!(ctx.backup, 0o700)
@@ -268,17 +269,75 @@ defmodule GaoSense.Configd.NetworkTransactionTest do
     version = fn n -> String.replace(@xml, address.(1), address.(n)) end
     {:ok, template} = Device.prepare(Enum.drop(@args, 2))
 
-    for n <- 1..18 do
+    # Cross more than ten complete history windows with no retries.
+    rounds = 192
+
+    for n <- 1..rounds do
       op = %{template | "previous" => address.(n) <> "/24", "address" => address.(n + 1) <> "/24"}
-      {:ok, trial} = NetworkConfig.prepare(ctx.source, op)
-      assert :published == NetworkConfig.publish(ctx.source, trial, fn -> :ok end, fn -> true end)
+      prior = File.lstat!(ctx.xml)
+
+      outcome =
+        with {:ok, trial} <- NetworkConfig.prepare(ctx.source, op) do
+          NetworkConfig.publish(ctx.source, trial, fn -> :ok end, fn -> true end)
+        end
+
+      if outcome != :published do
+        current = File.lstat!(ctx.xml)
+
+        fields =
+          for {key, value} <- Map.from_struct(prior), Map.fetch!(current, key) != value, do: key
+
+        flunk(
+          "commit #{n} returned #{inspect(outcome)}, changed fields #{inspect(fields)}, copies #{length(File.ls!(ctx.backup)) - 1}"
+        )
+      end
+
       assert File.read!(ctx.xml) == version.(n + 1)
     end
 
     assert File.read!(marker) == "preserve"
     files = Path.wildcard(Path.join(ctx.backup, "config-*.xml"))
     assert length(files) == 16
-    assert Enum.map(files, &File.read!/1) == Enum.map(3..18, version)
+    assert Enum.map(files, &File.read!/1) == Enum.map((rounds - 15)..rounds, version)
+  end
+
+  test "a failed intent cannot publish or leak a staged file", ctx do
+    {:ok, op} = Device.prepare(Enum.drop(@args, 2))
+    {:ok, trial} = NetworkConfig.prepare(ctx.source, op)
+
+    for fault <- [:enospc, :eio, :erofs] do
+      assert {:error, _} =
+               NetworkConfig.publish(ctx.source, trial, fn -> {:error, fault} end, fn -> true end)
+
+      assert File.read!(ctx.xml) == @xml
+      assert Path.wildcard(ctx.xml <> ".*") == []
+    end
+
+    assert :published = NetworkConfig.publish(ctx.source, trial, fn -> :ok end, fn -> true end)
+    assert File.read!(ctx.xml) == @expected
+  end
+
+  test "identical replacement, permission change and competing edits after intent are never overwritten",
+       ctx do
+    {:ok, op} = Device.prepare(Enum.drop(@args, 2))
+    {:ok, trial} = NetworkConfig.prepare(ctx.source, op)
+
+    for event <- [:rename, :chmod, :write] do
+      File.write!(ctx.xml, @xml)
+      File.chmod!(ctx.xml, 0o640)
+
+      mutate = fn ->
+        case event do
+          :rename -> GaoSense.Configd.PrivateFiles.replace(ctx.xml, @xml)
+          :chmod -> File.chmod(ctx.xml, 0o600)
+          :write -> File.write(ctx.xml, @xml <> "\n")
+        end
+      end
+
+      assert :unpublished = NetworkConfig.publish(ctx.source, trial, mutate, fn -> true end)
+      assert File.read!(ctx.xml) == if(event == :write, do: @xml <> "\n", else: @xml)
+      assert Path.wildcard(ctx.xml <> ".*") == []
+    end
   end
 
   test "runtime approval loses its lock if identical XML replaces the locked inode", ctx do
