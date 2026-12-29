@@ -538,6 +538,13 @@ routed6() {
     jexec "$gw" nc -6 -n -z -w 3 2001:db8:2::10 8444
 }
 if routed6; then exit 1; fi
+echo "Checking delegated prefix lease expiry on isolated IPv6 link"
+jexec "$gw" /usr/bin/env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin HOME=/nonexistent \
+    LANG=C.UTF-8 ERL_FLAGS='+S 2:2 +fnu' RELEASE_DISTRIBUTION=none \
+    RELEASE_COOKIE="$(openssl rand -hex 32)" RELEASE_TMP="$root" \
+    /bin/timeout -k 2 75 /usr/local/libexec/gaosense-configd/bin/gao_sense_configd \
+    eval "$(cat test/freebsd/pd_checks.exs)"
+if routed6; then exit 1; fi
 bundle 20 "$create6"
 routed6
 guard cancel "$ticket"

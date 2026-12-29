@@ -119,7 +119,12 @@ defmodule GaoSense.Configd.NetworkAdapter.IPv6 do
     _ -> @drift
   end
 
-  def observe(%{"target" => net, "address" => ip, "action" => action} = op, nics, run) do
+  def observe(op, nics, run) do
+    with {:ok, routes} <- Probe.routes6(run), do: observe_route(op, nics, routes)
+  end
+
+  @doc false
+  def observe_route(%{"target" => net, "address" => ip, "action" => action} = op, nics, routes) do
     gw = number(ip)
     all = for {dev, nic} <- nics, {_, range, flags} <- addresses(nic), do: {dev, range, flags}
 
@@ -128,7 +133,6 @@ defmodule GaoSense.Configd.NetworkAdapter.IPv6 do
            Enum.filter(all, fn {_, {first, last, _, _}, _} -> gw in first..last end),
          {:ok, nic} <- Probe.ethernet(nics, dev),
          true <- enabled?(nic),
-         {:ok, routes} <- Probe.routes6(run),
          {target, others} = Enum.split_with(routes, &(&1.destination == net)),
          true <- valid_route?(target, ip, nic),
          false <- Enum.any?(others, &conflict?(&1.destination, network(net))),

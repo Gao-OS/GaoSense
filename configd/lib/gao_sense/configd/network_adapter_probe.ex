@@ -195,9 +195,15 @@ defmodule GaoSense.Configd.NetworkAdapter.Probe do
     end
   end
 
+  def dynamic_routes6(runner) do
+    with {:ok, bytes} <- runner.("/usr/bin/netstat", ~w(-rWn -f inet6 --libxo json)) do
+      parse_routes(bytes, "Internet6", true)
+    end
+  end
+
   # Keep expiry and multipath metadata that the display projection omits.
   # A missing or malformed family cannot be interpreted as an empty FIB.
-  defp parse_routes(bytes, family) do
+  defp parse_routes(bytes, family, dynamic \\ false) do
     %{
       "statistics" => %{
         "route-information" => %{
@@ -209,7 +215,18 @@ defmodule GaoSense.Configd.NetworkAdapter.Probe do
     } = JSON.decode!(bytes)
 
     true = is_list(rows) and rows != []
-    {:ok, Enum.map(rows, &route(&1, family))}
+
+    {:ok,
+     Enum.map(rows, fn row ->
+       parsed = route(row, family)
+
+       if dynamic do
+         group = Enum.any?(~w(nhg-kidx nhg-uidx nhop-uidx), &Map.has_key?(row, &1))
+         Map.merge(parsed, %{multipath: group, remaining: row["expire-time"]})
+       else
+         parsed
+       end
+     end)}
   rescue
     _ -> @drift
   end
