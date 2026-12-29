@@ -21,7 +21,7 @@ defmodule GaoSenseWeb.ServiceEditor do
         </p>
       <% else %>
         <label>
-          DHCP interface
+          {if @profile == "radvd", do: "Advertising interface", else: "DHCP interface"}
           <select name="fields[interface]" required>
             <option
               :if={!Enum.any?(@interfaces, &(&1.id == @fields["interface"]))}
@@ -43,8 +43,45 @@ defmodule GaoSenseWeb.ServiceEditor do
         <p :if={@interfaces == []} class="plan-error">
           No active LAN or OPT interface. Check assignments and run <code>gaosense-import</code>.
         </p>
-        <div class="plan-pair">
+        <p :if={@profile in ~w(kea6 radvd)}>
+          Choose an interface with a static IPv6 /64. Saving a profile does not start the service.
+        </p>
+        <div :if={@profile == "radvd"} class="plan-pair">
           <label>
+            Address configuration
+            <select name="fields[mode]" required>
+              <option
+                :for={
+                  {key, text} <- [
+                    {"managed", "Managed · DHCPv6"},
+                    {"assisted", "Assisted · DHCPv6 + SLAAC"},
+                    {"slaac", "SLAAC only"}
+                  ]
+                }
+                value={key}
+                selected={@fields["mode"] == key}
+              >
+                {text}
+              </option>
+            </select>
+          </label>
+          <label>
+            IPv6 DNS server (RDNSS)
+            <input
+              type="text"
+              name="fields[dns6]"
+              value={@fields["dns6"]}
+              maxlength="39"
+              placeholder="2001:db8:1::53"
+              required
+            />
+          </label>
+        </div>
+        <p :if={@profile == "radvd"}>
+          Managed and assisted modes require a separate DHCPv6 server on the link.
+        </p>
+        <div :if={@profile != "radvd"} class="plan-pair">
+          <label :if={@profile != "kea6"}>
             DNS server
             <input
               type="text"
@@ -67,7 +104,7 @@ defmodule GaoSenseWeb.ServiceEditor do
             />
           </label>
         </div>
-        <label>
+        <label :if={@profile in ~w(kea dnsmasq)}>
           DHCP domain name · optional
           <input
             type="text"
@@ -82,6 +119,7 @@ defmodule GaoSenseWeb.ServiceEditor do
       <.group
         :for={name <- ServiceDraft.groups(@profile)}
         name={name}
+        required={@profile == "kea6" and name == "dhcp6"}
         rows={@fields[name]}
         target={@target}
       />
@@ -118,6 +156,11 @@ defmodule GaoSenseWeb.ServiceEditor do
       {"Stateful DHCPv6 · optional", "IPv6 pool",
        "Use the same interface’s static /64 and lease duration. Configure router advertisements separately."}
 
+  defp labels("delegation"),
+    do:
+      {"Prefix delegation · optional", "routed pool",
+       "Use a separate routed aggregate (/48 to /63). Each downstream router receives a longer prefix, up to /64. Arrange routing separately."}
+
   defp labels("reservations"),
     do:
       {"Static bindings", "binding",
@@ -149,6 +192,13 @@ defmodule GaoSenseWeb.ServiceEditor do
       {"dns", "IPv6 DNS server", 39, "2001:db8::53"}
     ]
 
+  defp inputs("delegation"),
+    do: [
+      {"prefix", "Network address", 39, "2001:db8:2::"},
+      {"length", "Pool prefix length", 2, "56"},
+      {"size", "Delegated prefix length", 2, "64"}
+    ]
+
   defp inputs("reservations"),
     do: [
       {"mac", "MAC address", 17, "02:00:00:00:00:42"},
@@ -157,7 +207,13 @@ defmodule GaoSenseWeb.ServiceEditor do
     ]
 
   defp group(assigns) do
-    {title, item, hint} = labels(assigns.name)
+    {title, item, hint} =
+      if assigns.required,
+        do:
+          {"Stateful DHCPv6", "IPv6 pool",
+           "Choose a range on this interface’s /64. Configure router advertisements separately."},
+        else: labels(assigns.name)
+
     assigns = assign(assigns, title: title, item: item, hint: hint, inputs: inputs(assigns.name))
 
     ~H"""
@@ -195,7 +251,7 @@ defmodule GaoSenseWeb.ServiceEditor do
           </label>
         </div>
         <button
-          :if={@name != "pools" or length(@rows) > 1}
+          :if={not @required and (@name != "pools" or length(@rows) > 1)}
           type="button"
           phx-click="remove"
           phx-target={@target}

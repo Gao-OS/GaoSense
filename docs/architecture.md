@@ -207,8 +207,10 @@ continues to operate independently.
 
 [Runtime repair](../configd/lib/gao_sense/configd/gateway_repair.ex) uses
 only a kind and a target from the caller. The watchdog resolves the original
-VLAN, bridge, failover LAGG, static IPv4 route or IPv4 alias from XML, then runs the normal ownership
-and dependency checks in memory. The network adapter must observe absence.
+VLAN, bridge, failover LAGG, static route or IPv4 alias from XML, then runs the normal ownership
+and dependency checks in memory. Static IPv6 addresses have no row UUID.
+Their authority is a unique enabled XML assignment with a literal /64,
+subject to the static edit restrictions and duplicate address detection. The network adapter must observe absence.
 A digest binds the watchdog revision, source bytes, operation and live
 baseline. Staging repeats the lookup and checks. Confirmation holds the
 XML lock while validating the trial and committing the boot-local journal.
@@ -232,6 +234,15 @@ native file lock, regenerates the edit, syncs a private backup and a
 private temporary file on the same filesystem, verifies the kernel and
 definition again, then journals publication intent. Rename is the commit point. After
 syncing the directory it finalizes the boot-local revision.
+
+If intent fails or a deadline expires after backup, an identical retry
+can reuse the newest private preimage. This requires a single-link file
+owned by the expected UID, mode 0600 and byte-for-byte equality. A
+different image advances the serial. The directory retains the newest
+16 copies. Reusing a backup never skips a lock, source or deadline check.
+[Transaction tests](../configd/test/network_transaction_test.exs)
+exercise 192 consecutive publications, 18 failed journal callbacks,
+permission changes and replacement of the locked inode.
 
 | Pending state when the watchdog restarts | Recovery |
 | --- | --- |
@@ -331,8 +342,10 @@ The [VNET management test](../test/freebsd/gateway_checks.sh) uses
 a separate peer and a real TCP listener to check management reachability
 before and after loss of the confirmation channel. It also verifies VLAN
 and routed traffic changes, bridge membership, LAGG MAC restoration and
-TCP access on a persistent alias. A [second VNET test](../test/freebsd/pf_preview.sh)
-checks user filters, outbound NAT and port forwarding using isolated peers. The [local trial](policy-lab.md) is an experiment
+TCP access on a persistent alias. It removes a static IPv6 address and an
+IPv6 route separately and checks the recovery and cancellation paths over TCP. A [second VNET test](../test/freebsd/pf_preview.sh)
+checks user filters, outbound NAT and port forwarding using isolated peers.
+Changing one port alias must update both the redirect and its filter permit. The [local trial](policy-lab.md) is an experiment
 and has no authority over the appliance.
 
 See the [OPNsense API guide](https://docs.opnsense.org/development/how-tos/api.html),

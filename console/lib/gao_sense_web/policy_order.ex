@@ -1,14 +1,16 @@
 defmodule GaoSenseWeb.PolicyOrder do
   @moduledoc """
-  Analyze single-rule containment in a validated managed quick-filter draft.
+  Analyze single-rule containment separately for filters, NAT and redirects.
   Report only complete coverage. Dynamic interface references are opaque.
   """
 
-  def check(plan) do
+  def translations(plan), do: Map.new(~w(nat forwards), &{&1, check(plan, &1)})
+
+  def check(plan, kind \\ "rules") do
     aliases = Map.new(plan["aliases"], &{&1["name"], &1["values"]})
 
     indexed =
-      plan["rules"]
+      plan[kind]
       |> Enum.map(&normalize(&1, aliases))
       |> Enum.with_index()
 
@@ -22,16 +24,23 @@ defmodule GaoSenseWeb.PolicyOrder do
   end
 
   defp normalize(rule, aliases) do
-    family = rule["family"]
+    # Outbound NAT matches all protocols. Forward matches are bound to the
+    # listening interface address. Only the result uses the target port.
+    family = rule["family"] || "inet"
+    port = rule["port"] || "any"
+
+    outcome =
+      rule["action"] ||
+        {values(aliases, rule["target"]), values(aliases, rule["target_port"])}
 
     %{
-      action: rule["action"],
+      action: outcome,
       interface: rule["interface"],
       family: family,
-      protocol: rule["protocol"],
+      protocol: rule["protocol"] || "any",
       source: address(rule["source"], family, aliases),
-      destination: address(rule["destination"], family, aliases),
-      ports: if(rule["port"] == "any", do: :any, else: MapSet.new(values(aliases, rule["port"])))
+      destination: address(rule["destination"] || rule["interface"] <> "ip", family, aliases),
+      ports: if(port == "any", do: :any, else: MapSet.new(values(aliases, port)))
     }
   end
 

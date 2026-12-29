@@ -27,13 +27,26 @@ defmodule GaoSenseWeb.NetworkIPv6 do
   defp eligible?("address6-delete", [ip], ip), do: true
   defp eligible?(_, _, _), do: false
 
+  def static?(cidr) do
+    case prefix(cidr) do
+      {:ok, ip, 64} -> rem(ip, @subnet_size) != 0
+      _ -> false
+    end
+  end
+
+  def destination?(cidr) do
+    case prefix(cidr) do
+      {:ok, ip, bits} when bits in 16..124 -> rem(ip, Integer.pow(2, 128 - bits)) == 0
+      _ -> false
+    end
+  end
+
   def route(ctx, op, fields) do
     definition =
       if op == "route6-delete", do: "interface.route.del", else: "interface.routes.configure"
 
     with true <- definition in ctx.actions,
-         {:ok, ip, bits} when bits in 16..124 <- prefix(fields["prefix"]),
-         true <- rem(ip, Integer.pow(2, 128 - bits)) == 0,
+         true <- destination?(fields["prefix"]),
          {:ok, hop} <- next_hop(ctx, fields["gateway"]),
          destination = range(fields["prefix"]),
          false <- hop in destination,

@@ -4,10 +4,11 @@ defmodule GaoSenseWeb.DriftReport do
   approval each. No drift data or credentials are shared by the poller.
   """
   use Phoenix.Component
+  alias GaoSenseWeb.NetworkIPv6
   import GaoSenseWeb.OperatorApproval, only: [approval: 1]
 
   @kinds ~w(interface interface6 vlan route route6 bridge lagg vip firewall service config)
-  @repairs ~w(vlan vip route bridge lagg)
+  @repairs ~w(vlan vip route bridge lagg interface6 route6)
   @states ~w(ok drift unknown)
   @status @states ++ ~w(pending checking)
   @filters [{"all", "All"}, {"drift", "Changed"}, {"unknown", "Unknown"}, {"ok", "Matched"}]
@@ -68,7 +69,7 @@ defmodule GaoSenseWeb.DriftReport do
       when kind in @repairs do
     case Enum.filter(rows, &(&1["kind"] == kind and &1["target"] == target)) do
       [%{"state" => "drift", "actual" => "Absent", "expected" => value} = row] when value != "" ->
-        row
+        if restorable?(kind, target, value), do: row
 
       _ ->
         nil
@@ -76,6 +77,23 @@ defmodule GaoSenseWeb.DriftReport do
   end
 
   def repair(_, _, _), do: nil
+
+  defp restorable?("interface6", device, cidr) do
+    GaoSenseWeb.NetworkPlan.physical?(device) and NetworkIPv6.static?(cidr)
+  end
+
+  defp restorable?("route6", target, expected) do
+    with true <- NetworkIPv6.destination?(target),
+         [hop, device] <- String.split(expected, " via "),
+         true <- Regex.match?(~r/\A[a-z][a-z0-9.]{1,14}\z/, device),
+         true <- NetworkIPv6.static?(hop <> "/64") do
+      Range.disjoint?(NetworkIPv6.range(target), NetworkIPv6.range(hop <> "/128"))
+    else
+      _ -> false
+    end
+  end
+
+  defp restorable?(_, _, _), do: true
 
   def plan(
         ["repair_plan", revision, kind, target],
@@ -93,6 +111,7 @@ defmodule GaoSenseWeb.DriftReport do
     row = data |> Map.drop(~w(revision sha256)) |> Map.put("state", "drift")
 
     if Integer.to_string(rev) == revision and item?(row) and expected != "" and
+         restorable?(kind, target, expected) and
          Regex.match?(~r/\A[0-9a-f]{64}\z/, sha),
        do: {:ok, data},
        else: {:error, :unknown}
@@ -155,6 +174,12 @@ defmodule GaoSenseWeb.DriftReport do
           <p>Observed · Absent · {time(@report["checked_at"], true)}</p>
           <p :if={@gate.repair["kind"] in ~w(bridge lagg)}>
             The trial recreates the link in the down state. Check member ports and their order before confirming.
+          </p>
+          <p :if={@gate.repair["kind"] == "interface6"}>
+            Check the saved IPv6 address and /64 on this physical port. Verify address readiness before confirming.
+          </p>
+          <p :if={@gate.repair["kind"] == "route6"}>
+            Verify the IPv6 destination, next hop and outgoing interface before confirming.
           </p>
           <%= if @gate.digest do %>
             <p>The watchdog verified the plan. A trial changes runtime state for up to 60 seconds.

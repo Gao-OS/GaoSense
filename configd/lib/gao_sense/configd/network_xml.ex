@@ -76,7 +76,12 @@ defmodule GaoSense.Configd.NetworkXML do
     ["vip-add", target, field(row, "subnet") <> "/" <> field(row, "subnet_bits")]
   end
 
-  def repair_input(tree, "route", target) do
+  def repair_input(tree, "interface6", target) do
+    nic = assigned(tree, target)
+    ["address6-add", target, field(nic, "ipaddrv6") <> "/" <> field(nic, "subnetv6")]
+  end
+
+  def repair_input(tree, kind, target) when kind in ~w(route route6) do
     [route] =
       for item <- Config.select(tree, ~w(staticroutes route)),
           field(item, "network") == target,
@@ -94,14 +99,30 @@ defmodule GaoSense.Configd.NetworkXML do
           field(item, "name") == gateway,
           do: item
 
-    ["route-add", target, field(row, "gateway")]
+    true = field(row, "ipprotocol") == if(kind == "route6", do: "inet6", else: "inet")
+    [kind <> "-add", target, field(row, "gateway")]
   end
 
   # Reuse the deletion planner's identity, dependency and conflict checks.
   # No splice or output file is produced. The inverse only exists in memory.
   @doc false
+  def repairable?(tree, %{"action" => "address6-add", "target" => dev, "address" => addr}) do
+    # Primary addresses have no model UUID. Require the unique static pair
+    # on this enabled NIC and the same dependency checks as a deletion.
+    nic = assigned(tree, dev)
+    [ip, "64"] = String.split(addr, "/")
+    ^ip = field(nic, "ipaddrv6")
+    "64" = field(nic, "subnetv6")
+    check6!(tree, nic, addr, "delete")
+    [leaf] = Config.select(nic, ["ipaddrv6"])
+    unused!(update(tree, ["interfaces", nic.tag], &remove(&1, leaf)), [ip])
+    true
+  rescue
+    _ -> false
+  end
+
   def repairable?(tree, %{"action" => action} = op)
-      when action in ~w(vlan-add vip-add route-add bridge-add lagg-add) do
+      when action in ~w(vlan-add vip-add route-add route6-add bridge-add lagg-add) do
     inverse = %{op | "action" => String.replace_suffix(action, "-add", "-delete")}
     {_, _, :delete, _} = plan(tree, inverse)
     true

@@ -494,3 +494,30 @@ body {
   .gs .telemetry .rates {gap:22px}
 }
 .gs #trial-clock {color:#8b520e;background:#fff2dc;padding:4px 10px;border-radius:16px;font:600 13px system-ui,sans-serif;font-variant-numeric:tabular-nums}
+
+/* Inspect draft relationships in the topology and the managed policy. */
+.gs .nic-dependencies summary {cursor:pointer;list-style:none}
+.gs .nic-dependencies summary::-webkit-details-marker {display:none}
+.gs .nic-dependencies summary small {flex-basis:100%;font-size:12px;color:var(--accent);padding-left:16px}
+.gs .nic-dependencies summary small:after {content:"";width:6px;height:6px;transform:rotate(45deg);border-right:1.5px solid;border-bottom:1.5px solid;margin:-3px 3px 0 auto}
+.gs .nic-dependencies[open] summary small:after {transform:rotate(225deg);margin-top:2px}
+.gs .nic-dependencies[open] summary {border-color:#63b5a6}
+.gs .nic-dependencies .related-entries,.gs .pf-impact {background:#e5f3f0;border-radius:6px;padding:9px 13px;font-size:13px;line-height:1.65}
+.gs .nic-dependencies .related-entries {margin:4px 0 0 14px;max-height:150px;overflow:auto}
+.gs .hop {font-size:13px;margin-top:10px}
+.gs .hop>strong {color:var(--subtle);margin-right:6px;font-size:12px}
+.gs .hop .route-edge {margin-left:12px}
+.gs .hop .route-edge small {width:100%;color:#70512a}
+.gs .hop .route-edge small.ordered {color:#086358}
+.gs .hop .route-edge small:is(.incompatible,.reversed) {font-weight:650;color:#9f3427}
+.gs .planner .topology-jump:not(.btn) {border:1px solid #e0c189;color:#764514;background:white;border-radius:6px;min-width:30px;min-height:28px;font-size:13px}
+.gs .route-nodes button[phx-click=order-gateways] {margin-top:8px}
+.gs .planner .pf-usages button:not(.btn) {display:block;font-size:13px;text-align:left;overflow-wrap:anywhere}
+.gs .pf-impact {max-height:200px;overflow:auto}
+.gs .pf-impact strong {display:block;margin-bottom:4px}
+.gs .pf-resolved {display:block;padding:3px 0;font-size:13px;color:#594087}
+.gs .pf-resolved code {font-size:13px}
+.gs .planner .pf-step.nat:not(.btn) {color:#2d5380;background:#e1eaf7}
+.gs .planner .pf-step.forwards:not(.btn) {color:#644896;background:#ece5f9}
+.gs .pf-sequence .pf-count {max-width:100%;overflow-wrap:anywhere;text-align:left}
+.gs .planner input[readonly] {background:#f5f8fa;color:var(--subtle)}

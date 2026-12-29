@@ -355,6 +355,124 @@ defmodule GaoSenseWeb.NetworkPanelTest do
     assert hd(plan["forwards"])["target"] == "192.0.2.10"
   end
 
+  test "translation aliases are resolved, renamed and revalidated as one change", %{panel: p} do
+    draft =
+      p
+      |> section("policy")
+      |> add("aliases", %{"name" => "Web", "type" => "host", "values" => "192.0.2.10"})
+      |> add("aliases", %{"name" => "TLS", "values" => "443"})
+      |> add("aliases")
+      |> add("rules", %{"destination" => "Web", "port" => "TLS"})
+      |> add("nat", %{"target" => "Web"})
+      |> add("forwards", %{"target" => "Web", "port" => "TLS", "target_port" => "TLS"})
+
+    html = render(draft)
+    assert html =~ "443 → 192.0.2.10:443"
+    assert html =~ "WAN → 192.0.2.10"
+    assert html =~ "Forward 1 · WAN · port, target port"
+    assert html =~ "References · 3"
+
+    suggestions = GaoSenseWeb.PolicyDraft.suggestions(draft.assigns.plan, [], %{})
+    assert suggestions.hosts == ["Web"]
+    assert suggestions.single_ports == ["TLS"]
+    assert "WebPorts" in suggestions.ports
+    assert add(draft, "forwards", %{"port" => "WebPorts"}).assigns.notice
+
+    host = event(draft, "edit", %{"kind" => "aliases", "index" => "0"})
+    assert render(host) =~ "Editing Web affects these draft entries"
+
+    for invalid <- ["2001:db8::1", "192.0.2.10, 192.0.2.11", "192.0.2.10, 2001:db8::1"] do
+      assert submit(host, %{"values" => invalid}).assigns.plan == draft.assigns.plan
+    end
+
+    port =
+      host
+      |> submit(%{"name" => "Server"})
+      |> event("edit", %{"kind" => "aliases", "index" => "1"})
+
+    assert submit(port, %{"values" => "80,443"}).assigns.plan == port.assigns.plan
+    saved = port |> submit(%{"name" => "Secure"}) |> event("review")
+    plan = JSON.decode!(saved.assigns.review)
+    assert [%{"target" => "Server"}] = plan["nat"]
+
+    assert [%{"target" => "Server", "port" => "Secure", "target_port" => "Secure"}] =
+             plan["forwards"]
+
+    assert [%{"destination" => "Server", "port" => "Secure"}] = plan["rules"]
+    assert event(saved, "remove", %{"kind" => "aliases", "index" => "0"}).assigns.notice
+  end
+
+  test "NAT and redirect coverage uses normalized match keys and resolved targets", %{panel: p} do
+    draft =
+      p
+      |> section("policy")
+      |> add("aliases", %{"name" => "Web", "type" => "host", "values" => "192.0.2.10"})
+      |> add("aliases", %{"name" => "TLS", "values" => "443"})
+      |> add("rules")
+      |> add("nat", %{"source" => "192.0.2.0/24"})
+      |> add("nat", %{"source" => "192.0.2.3", "target" => "Web"})
+      |> add("nat", %{"source" => "192.0.2.3", "interface" => "lan", "target" => "lanip"})
+      |> add("forwards", %{"port" => "TLS", "target" => "Web"})
+      |> add("forwards", %{"port" => "443", "source" => "198.51.100.8", "target_port" => "TLS"})
+      |> add("forwards", %{"port" => "443", "target_port" => "8443"})
+      |> add("forwards", %{"port" => "443", "protocol" => "udp"})
+      |> add("forwards")
+      |> event("review")
+
+    assert draft.assigns.translations == %{
+             "nat" => %{1 => %{prior: 0, conflict: true}},
+             "forwards" => %{1 => %{prior: 0, conflict: false}, 2 => %{prior: 0, conflict: true}}
+           }
+
+    assert render(draft) =~ "Move NAT 2 before 1"
+    assert render(draft) =~ "Move forward 3 before 1"
+    assert render(draft) =~ "Redundant translation"
+
+    assert render(event(draft, "inspect-policy", %{"json" => draft.assigns.review})) =~
+             "Covered translations"
+
+    for {kind, i} <- [{"nat", "1"}, {"forwards", "2"}] do
+      params = %{
+        "kind" => kind,
+        "index" => i,
+        "nonce" => draft.assigns.gate.nonce,
+        "before" => "2"
+      }
+
+      assert event(draft, "promote-rule", %{params | "kind" => "aliases"}) == draft
+      assert event(draft, "promote-rule", %{params | "nonce" => "old"}) == draft
+      updated = event(draft, "promote-rule", params)
+      refute updated.assigns.review
+
+      assert hd(updated.assigns.plan[kind]) ==
+               Enum.at(draft.assigns.plan[kind], String.to_integer(i))
+
+      assert event(updated, "promote-rule", params) == updated
+
+      assert event(updated, "undo-policy", %{"nonce" => updated.assigns.gate.nonce}).assigns.plan ==
+               draft.assigns.plan
+    end
+  end
+
+  test "ICMP controls track the address family and reject mismatched protocol or port", %{
+    panel: p
+  } do
+    policy = section(p, "policy")
+    ipv4 = event(policy, "change", %{"fields" => %{"protocol" => "icmp"}})
+    assert ipv4.assigns.fields["port"] == "any"
+    assert render(ipv4) =~ "readonly"
+    ipv6 = event(ipv4, "change", %{"fields" => %{"family" => "inet6"}})
+    assert ipv6.assigns.fields["protocol"] == "ipv6-icmp"
+    assert render(ipv6) =~ "ICMPv6"
+    assert submit(ipv6, %{"port" => "443"}).assigns.plan["rules"] == []
+    assert submit(ipv6, %{"protocol" => "icmp"}).assigns.notice
+    assert submit(ipv4, %{"protocol" => "ipv6-icmp"}).assigns.notice
+    draft = ipv6 |> submit(%{}) |> add("rules", %{"protocol" => "icmp", "port" => "any"})
+    assert draft.assigns.coverage == %{}
+    assert length(draft.assigns.plan["rules"]) == 2
+    assert event(draft, "review").assigns.review
+  end
+
   test "copy uses a fresh row and flags an earlier quick match until reordered", %{panel: p} do
     first = %{"kind" => "rules", "index" => "0"}
     draft = p |> section("policy") |> add("rules", %{"port" => "any"}) |> event("review")
@@ -496,6 +614,55 @@ defmodule GaoSenseWeb.NetworkPanelTest do
     assert removed.assigns.bundle.queue == [vlan, gateway]
     assert removed.assigns.bundle.services == "unbound.kea"
     assert p.assigns.bundle.queue == []
+  end
+
+  test "topology traces references and repairs interleaved route dependencies using the current queue",
+       %{panel: p} do
+    draft =
+      p
+      |> section("policy")
+      |> add("rules")
+      |> add("nat")
+      |> section("network")
+      |> queue("route-add")
+      |> queue("gateway6-delete")
+      |> queue("vlan-add")
+      |> queue("route6-delete")
+      |> queue("route-add", %{"prefix" => "203.0.114.0/24"})
+      |> queue("gateway-add")
+      |> queue("route6-delete", %{"prefix" => "2001:db8:3::/64"})
+      |> section("deployment")
+      |> submit(%{"policy" => "true", "services" => "unbound"})
+
+    html = render(draft)
+    assert html =~ "Reorder gateways and routes"
+    assert html =~ "PF · NAT 1 · source"
+    assert html =~ "PF · Rule 1 · interface, source"
+    assert html =~ "Move route · after gateway 6"
+    assert html =~ "Move route · before gateway 2"
+    refute draft.assigns.review
+    args = %{"nonce" => draft.assigns.gate.nonce, "queue" => []}
+    assert event(draft, "order-gateways", %{"nonce" => "old"}) == draft
+    ordered = event(draft, "order-gateways", args)
+    refute render(ordered) =~ "Reorder gateways and routes"
+    assert event(ordered, "order-gateways", args) == ordered
+    reviewed = submit(ordered, %{})
+    bytes = JSON.decode!(reviewed.assigns.review)
+    assert bytes["policy"] == draft.assigns.plan
+    assert bytes["services"] == ["unbound"]
+
+    assert Enum.map(bytes["network"], & &1["action"]) ==
+             ~w(gateway-add route-add vlan-add route6-delete route-add route6-delete gateway6-delete)
+
+    assert Enum.sort(bytes["network"]) == Enum.sort(draft.assigns.bundle.queue)
+  end
+
+  test "opposing gateway and route changes require manual resolution", %{panel: p} do
+    draft = p |> queue("gateway-add") |> queue("route-delete") |> section("deployment")
+    assert render(draft) =~ "Conflicting gateway operation"
+    refute render(draft) =~ "Reorder gateways and routes"
+    assert event(draft, "order-gateways", %{"nonce" => draft.assigns.gate.nonce}) == draft
+    refute submit(draft, %{}).assigns.review
   end
 
   test "invalid or conflicting proposals cannot produce a deployment", %{panel: p} do

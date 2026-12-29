@@ -11,7 +11,7 @@ alias GaoSense.Configd.{ActionRegistry, Client}
 137 = Enum.count(actions, & &1.parameterized)
 
 counts = Enum.frequencies_by(actions, &ActionRegistry.support/1)
-%{native: 80, partial: 34, local: 191, catalog: 61} = counts
+%{native: 100, partial: 34, local: 186, catalog: 46} = counts
 IO.inspect(counts, label: "Pinned 366-action baseline")
 
 for a <- actions do
@@ -63,6 +63,19 @@ checks =
     {"interface.capture.list", [], &match?(%{"jobs" => [%{"id" => _}]}, &1)},
     {"interface.ping.view", ["22bdc2c9-195b-460a-8213-bee40b418802"],
      &match?(%{"samples" => [%{"received" => 3}]}, &1)},
+    {"filter.list.legacy_rules", [], &(&1 == [])},
+    {"filter.list.legacy_outbound_nat", [], &(&1 == [])},
+    {"interface.gateways.list", [], &(&1 == [])},
+    {"firmware.connection", [], &(&1["repository"] == "ok")},
+    {"firmware.check", [], &(&1["counts"]["new_packages"] == 0)},
+    {"firmware.probe", [], &(&1["checked"] == 0 and &1["conflicts"] == [])},
+    {"unbound.check", [], &(&1["valid"] == true)},
+    {"unbound.stats", [], &(&1["total.num.queries"] == "73")},
+    {"unbound.dumpcache", [], &(&1["by_type"] == %{"TXT" => 1})},
+    {"unbound.dumpinfra", [], &(&1["servers"] == 1 and &1["lame"] == 0)},
+    {"unbound.listlocaldata", [], &match?([%{"rrtype" => "TXT"}], &1)},
+    {"unbound.listlocalzones", [], &match?([%{"type" => "static"}], &1)},
+    {"unbound.listinsecure", [], &(&1 == ["example.invalid."])},
     {"filter.list.automatic_source_nat", [], &(&1 == [%{"interface" => "lan"}])},
     {"filter.list.automatic_destination_nat", [], &(&1 == [%{"to_port" => "443"}])},
     {"filter.read.log", ["2"], &match?(%{"rows" => [%{"rule" => 58}]}, &1)},
@@ -170,7 +183,12 @@ registered =
       ActionRegistry.lookup(a.name).handler != :interface_extra,
       do: a.name
 
-true = Enum.sort(registered) == Enum.sort(for {n, _, _} <- tl(checks), do: n)
+# Only a disconnected VNET may gather PF data. The later check uses the
+# real fixture and this same client after publishing within that VNET.
+pf = ~w(filter.diag.info filter.diag.state_size filter.diag.table_size filter.list.tables
+        filter.list.pfsync filter.list.rule_ids filter.rule.stats)
+for name <- pf, do: {:error, :unavailable} = Client.invoke(name)
+true = Enum.sort(registered) == Enum.sort(pf ++ for({n, _, _} <- tl(checks), do: n))
 
 results =
   for {name, args, check} <- checks do

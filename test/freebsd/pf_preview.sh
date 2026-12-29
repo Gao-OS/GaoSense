@@ -216,9 +216,34 @@ active
 trial restore 1
 control confirm "$ticket"
 original
+# Exercise three translation aliases on the same isolated links. A single
+# port edit has to change both the filter and rdr or the new stream fails.
+alias_plan=test/freebsd/policy-alias.json
+jexec "$gw" "$operator" plan < "$alias_plan"
+first=$(sha256 -q "$preview")
+trial firewall 2 "$first"
+control confirm "$ticket"
+active
+sed 's/"8443"/"8444"/' "$alias_plan" | jexec "$gw" "$operator" plan
+second=$(sha256 -q "$preview")
+test "$first" != "$second"
+if control firewall 3 "$first"; then exit 1; fi
+trial firewall 3 "$second"
+if forwarded; then diagnose; fi
+jexec "$lan" nc -4 -d -l 8444 >/dev/null &
+changed_listener=$!
+sleep 1
+active
+wait "$changed_listener"
+control cancel "$ticket"
+active
+trial restore 3
+control confirm "$ticket"
+original
+echo "Verified alias-based SNAT, rdr, linked filter reload, stale approval and restore"
 test "$parent" = "$(pf -P -sr; pf -P -sn)"
 test -z "$(pf -P -a gaosense -sr; pf -P -a gaosense -sn)"
-control status | grep -qF '"revision":2'
+control status | grep -qF '"revision":4'
 jexec "$gw" "$rc" onestop
 mv "$run" "$run.completed-pf-$$"
 cmp /conf/config.xml opnsense-fixtures/src/etc/config.xml.sample

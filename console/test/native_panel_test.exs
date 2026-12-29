@@ -139,7 +139,7 @@ defmodule GaoSenseWeb.NativePanelTest do
     socket: socket
   } do
     root = %{
-      name: "filter.diag.state_size",
+      name: "filter.diag.top",
       type: "script_output",
       parameterized: false,
       native: false,
@@ -161,6 +161,41 @@ defmodule GaoSenseWeb.NativePanelTest do
     assert event(one, "reset").assigns.topic == ""
     {:ok, updated} = NativePanel.update(%{compat: @snapshot}, one)
     assert updated.assigns.topic == ""
+  end
+
+  test "published reports show their group and freshness separately from local cache reads", %{
+    socket: socket
+  } do
+    for {name, label} <- [
+          {"filter.diag.state_size", "Published · pf · 5 min"},
+          {"interface.gateways.list", "Published · policy · 5 min"},
+          {"filter.list.legacy_rules", "Published · policy · 5 min"},
+          {"unbound.stats", "Published · unbound · 5 min"},
+          {"firmware.check", "Local firmware cache"}
+        ] do
+      %{options: opts} = GaoSense.Configd.ActionRegistry.lookup(name)
+
+      row = %{
+        @native
+        | name: name,
+          type: opts["type"],
+          parameterized: String.contains?(opts["parameters"], "%s")
+      }
+
+      {:ok, ready} =
+        NativePanel.update(%{compat: %{@snapshot | actions: [row]}, active: true}, socket)
+
+      assert render(ready) =~ label
+      assert render(ready) =~ "Read #{name}"
+      waiting = event(ready, "read", %{"name" => name, "args" => ["ignored"]})
+      ref = waiting.assigns.pending.ref
+
+      {:noreply, failed} =
+        NativePanel.handle_async({:read, ref}, {:ok, {:error, :unavailable}}, waiting)
+
+      assert render(failed) =~
+               if(name == "firmware.check", do: "cache unavailable", else: "publish a fresh")
+    end
   end
 
   test "older daemons, invalid imports and missing samples stay distinct" do

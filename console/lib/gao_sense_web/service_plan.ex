@@ -7,7 +7,8 @@ defmodule GaoSenseWeb.ServicePlan do
   alias GaoSense.Configd.ActionRegistry
   alias GaoSenseWeb.{NetworkPlan, ServiceDraft}
 
-  @profiles ~w(unbound dnsmasq kea)
+  @deployable ~w(unbound dnsmasq kea)
+  @profiles @deployable ++ ~w(kea6 radvd)
   @verbs ~w(start stop restart reload)
 
   def context(mode, snapshot) do
@@ -80,7 +81,7 @@ defmodule GaoSenseWeb.ServicePlan do
        current: current,
        fields: fields,
        revisions: rows,
-       deployable: deployable and not is_nil(fields)
+       deployable: service in @deployable and deployable and not is_nil(fields)
      }}
   rescue
     _ -> {:error, :unknown}
@@ -104,7 +105,7 @@ defmodule GaoSenseWeb.ServicePlan do
         "content" => text,
         "sha256" => sha
       })
-      when service in @profiles do
+      when service in @deployable do
     comparison(sha, previous, text, true)
   end
 
@@ -139,7 +140,7 @@ defmodule GaoSenseWeb.ServicePlan do
         "sha256" => sha,
         "status" => "running"
       })
-      when service in @profiles,
+      when service in @deployable,
       do: confirm(sha)
 
   def decode(["batch_deploy", "unbound", dhcp, sha], %{

@@ -1,6 +1,6 @@
 # os-gaosense
 
-Version 0.15.0 ships two independently supervised Elixir releases for an
+Version 0.16.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. All services are disabled on first install.
 
 | rc.d service | Runs as | Role |
@@ -117,8 +117,8 @@ persistent on your appliance before relying on them across reboots.
 
 ### Native import
 
-After upgrading to 0.15.0, refresh the snapshot. Twenty existing actions
-now have native handlers. A catalog saved with their old classifications
+After upgrading to 0.16.0, refresh the snapshot. Twenty existing actions
+now have native read handlers. Fifteen more definitions have local previews. A catalog saved with their old classifications
 will fail validation until refreshed.
 
 Once the separate daemon is selected, run `/usr/local/sbin/gaosense-import`
@@ -143,6 +143,22 @@ the import after configuration changes, plugin changes or upgrades. The
 snapshot is manual. An import error keeps the previous successful result.
 Remove the snapshot to withdraw it without changing the source. It survives
 package removal along with the monitor settings.
+
+#### Operator-published reports
+
+After the import, a local root operator can run `gaosense-filter publish policy`,
+`gaosense-filter publish pf` or `gaosense-filter publish unbound`. This is
+optional. Each command requires its own complete set of recognized action
+definitions and data sources. It publishes one group in
+`/var/run/gaosense-reports-GROUP.json`, mode 0640 for the service group.
+Package removal deletes these three files. To withdraw a report immediately,
+remove that group's file. The ordinary socket cannot initiate collection.
+
+The 17 report actions read an operator sample for up to five minutes.
+Check the sample time before using it. The sample needs the same import
+generation and XML digest. Directory metadata can detect many replacements
+but cannot identify every in-place edit to private XML. Reimport and
+republish after a change. Use the local read commands for a fresh query.
 
 Reimport after upgrading to enable new matches and EEx inputs.
 The Monitor tab shows [support levels](../../../docs/action-migration.md).
@@ -266,6 +282,12 @@ must still match on admission.
 The [portable format](../../../test/freebsd/policy.json) supports up to 64
 entries per list, 32 values per alias and 64 KiB per file. Rules are
 inbound quick passes or blocks. TCP and UDP can match destination ports.
+For ICMP use `icmp` with `inet`, or `ipv6-icmp` with `inet6`, and port `any`.
+A [translation](../../../test/freebsd/policy-alias.json) can name a
+single IPv4 host alias for its SNAT or forward target. Either forward
+port can be a single port alias. Mixed families, networks and groups
+cannot supply a translation value. Review and trial the complete draft
+again when an alias changes. Alias expansion is fixed at compile time.
 A forward translates the address and port only. Include a separate permit
 for the translated destination. The XML compiler also accepts supported
 outbound filters, dual-stack rules and rejects. It limits the generated
@@ -336,9 +358,10 @@ after a few seconds. Each result has a Unix timestamp and gateway revision.
 
 #### Review and repair a missing resource
 
-Use **Changes** with Web approvals or the root CLI. Only missing VLANs,
-two-port bridges, failover LAGGs, static IPv4 routes and single IPv4 host aliases with matching GaoSense
-model fields and UUIDs are eligible. Review the expected state and the
+Use **Changes** with Web approvals or the root CLI. Missing VLANs,
+two-port bridges, failover LAGGs, static IPv4 and IPv6 routes and single IPv4
+host aliases require matching GaoSense model fields and UUIDs. A missing
+static IPv6 /64 requires an unambiguous enabled assignment in XML. Review the expected state and the
 current revision before requesting a trial. Specify the VLAN device, route
 prefix or alias interface exactly as shown in the report.
 
@@ -355,13 +378,18 @@ Both restore the declared membership on an unassigned, down clone.
 They never reassign or enable member ports. A bridge requires its original
 unnumbered OPT assignments. LAGG preserves primary order and requires
 unassigned ports. Check activation separately after boot.
-For a route use `route 203.0.113.0/24`. For an IP alias use `vip vtnet0`.
+For a route use `route 203.0.113.0/24` or `route6 2001:db8:2::/64`.
+For an IP alias use `vip vtnet0`. Use `interface6 vtnet0` only on an
+existing port with no other global or ULA address. The same static
+address checks apply as for an edit, including DAD, no dependent IPv6
+gateway on this port and no conflicting DHCPv6 or RA configuration.
+The CLI derives the address and next hop from XML.
 The trial rechecks the installed action, XML, live device and routing
 context. If the preview is stale or the target ambiguous, review again.
 Confirm only after verifying connectivity. Use `gaosense-gateway cancel "$ticket"`
 or let the 60-second deadline expire to revert. Confirmation
 records a new watchdog revision. It leaves `config.xml` and backups
-untouched. Unrecognized or changed devices, primary addresses, link
+untouched. Unrecognized or changed devices, conflicting primary addresses, link
 groups, firewall rules and service file differences require separate review.
 
 ### Static IPv6
@@ -518,6 +546,12 @@ replaces the entire selected private profile.
 | `unbound` | `hosts` with up to 16 objects containing `domain`, `address` and `ttl` (60–86400 seconds). `forwards` with up to 8 objects containing `domain` and `address`. Supply both arrays with at least one entry overall. | `unbound-checkconf` |
 | `dnsmasq` | Optional [DHCPv6 pool](../../../docs/service-ipv6.md), `interface`, `dns`, optional `domain`, `lease` (600–604800 seconds), `pools` with 1–8 `start` and `end` pairs, and `reservations` with up to 16 `mac`, `address` and `hostname` entries | `dnsmasq --test` |
 | `kea` | Same IPv4 fields as Dnsmasq, without `dhcp6`, for a standalone DHCPv4 file | `kea-dhcp4 -t` |
+| `kea6` | Static /64 interface, DHCPv6 pool, lease and optional downstream prefix delegation as described in the [profile examples](../../../docs/service-ipv6.md) | `kea-dhcp6 -t` |
+| `radvd` | Static /64 interface, managed, assisted or SLAAC mode and RDNSS address | `radvd -c -C` |
+
+For `kea6` and `radvd`, use plan, publish, history, compare and restore.
+These are private files only. This version does not take over running
+DHCPv6 or RA services, request a prefix from the ISP or install delegated routes.
 
 Use one enabled static LAN or OPT assignment per DHCP profile and supply
 an empty array for unused reservations. Keep reservations outside all

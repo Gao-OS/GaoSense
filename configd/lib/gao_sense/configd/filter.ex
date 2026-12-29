@@ -18,7 +18,7 @@ defmodule GaoSense.Configd.Filter do
       end
 
     with {:ok, definitions} <- Import.inventory(@actions),
-         {:ok, value} <- invoke(name, args, definitions, &run/1) do
+         {:ok, value} <- operation(name, args, definitions) do
       IO.puts(JSON.encode!(value))
     else
       {:error, code} ->
@@ -26,6 +26,12 @@ defmodule GaoSense.Configd.Filter do
         System.halt(if code in [:denied, :invalid_parameters], do: 64, else: 1)
     end
   end
+
+  # Publication is deliberately outside both the action registry and invoke/4.
+  defp operation("publish", [group], definitions),
+    do: GaoSense.Configd.Published.publish(group, definitions, &run/1)
+
+  defp operation(name, args, definitions), do: invoke(name, args, definitions, &run/1)
 
   @doc false
   def invoke("interface.show.bpf" = name, [], definitions, _) do
@@ -39,6 +45,9 @@ defmodule GaoSense.Configd.Filter do
     with %{handler: handler, mode: mode}
          when handler in [
                 :filter,
+                :published,
+                :firmware_cache,
+                :review,
                 :report,
                 :observation,
                 :passive,
@@ -73,7 +82,10 @@ defmodule GaoSense.Configd.Filter do
           :change_impact ->
             GaoSense.Configd.ChangeImpact.dispatch(name, args, probe)
 
-          :passive ->
+          :review ->
+            GaoSense.Configd.MaintenanceReview.dispatch(name, args, probe)
+
+          h when h in [:passive, :firmware_cache] ->
             GaoSense.Configd.Passive.operator(name, args, probe)
 
           :retention_plan ->

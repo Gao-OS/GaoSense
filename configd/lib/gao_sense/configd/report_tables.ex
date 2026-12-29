@@ -27,6 +27,15 @@ defmodule GaoSense.Configd.ReportTables do
        SELECT property, value, number_of_rules AS count FROM metadata_histogram
        ORDER BY number_of_rules DESC, property, value LIMIT 200
        """, ~w(property value count)},
+    ids_plan:
+      {@rules,
+       """
+       SELECT coalesce(c.enabled,r.enabled) AS enabled,
+              coalesce(c.action,r.action) AS action, count(*) AS count,
+              count(c.sid) AS overrides
+       FROM rules r LEFT JOIN local_rule_changes c ON c.sid=r.sid
+       GROUP BY 1, 2 ORDER BY 1, 2 LIMIT 2001
+       """, ~w(enabled action count overrides)},
     ids_list:
       {@rules,
        """
@@ -84,7 +93,8 @@ defmodule GaoSense.Configd.ReportTables do
     do: round(value)
 
   defp field(key, value)
-       when key in ~w(zone started sid rev count time) and is_integer(value) and value >= 0,
+       when key in ~w(zone started sid rev count time overrides) and is_integer(value) and
+              value >= 0,
        do: value
 
   defp field("last_sync", value) when is_number(value) and value >= 0, do: value

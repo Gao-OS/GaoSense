@@ -105,7 +105,7 @@ defmodule GaoSenseWeb.NetworkPlan do
 
   def physical(assignments), do: Enum.filter(assignments, &physical?(&1.device))
 
-  defp physical?(name) do
+  def physical?(name) do
     byte_size(name) in 2..15 and Regex.match?(~r/\A[a-z][a-z0-9]*[0-9][ab]?\z/, name) and
       not String.starts_with?(
         name,

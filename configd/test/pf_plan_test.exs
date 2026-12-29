@@ -17,6 +17,79 @@ defmodule GaoSense.Configd.PFPlanTest do
   @data File.read!(@external_resource)
   @plan JSON.decode!(@data)
 
+  @alias_fixture Path.expand("../../test/freebsd/policy-alias.json", __DIR__)
+  @external_resource @alias_fixture
+  @aliases File.read!(@alias_fixture)
+  @translated JSON.decode!(@aliases)
+
+  test "translation aliases round-trip and any affected filter and rdr rebuild together" do
+    assert {:ok, %{content: pf}} = PFPreviewCLI.build(@xml, @aliases)
+    assert {:ok, %{policy: @translated}} = PFPreviewCLI.editable(@xml, pf)
+    assert pf =~ "nat on igb3 inet from 192.168.1.0/24 to any -> 192.0.2.1 port 1024:65535"
+
+    assert pf =~
+             "rdr on igb3 inet proto tcp from any to (igb3) port 9443 -> 192.168.1.2 port 8443"
+
+    assert pf =~ "pass in quick on igb2 inet proto icmp from 192.168.1.0/24 to (igb2)"
+
+    assert {:ok, %{content: updated}} =
+             PFPreviewCLI.build(@xml, String.replace(@aliases, "8443", "8444"))
+
+    assert updated =~ "port 9443 -> 192.168.1.2 port 8444"
+    assert updated =~ "from 192.0.2.9 to 192.168.1.2 port 8444"
+    refute updated =~ "port 8443"
+    assert {:error, :stale_preview} = PFPreviewCLI.verify_candidate(@xml, updated, digest(pf))
+  end
+
+  test "no implicit group selection or cross-family translation" do
+    for {index, values, reason} <- [
+          {2, ["192.168.1.2", "192.168.1.3"], :invalid_forward},
+          {2, ["192.168.1.2", "2001:db8::1"], :invalid_forward},
+          {3, ["2001:db8::1"], :invalid_nat},
+          {3, ["192.0.2.1", "192.0.2.2"], :invalid_nat},
+          {4, ["443", "9443"], :invalid_forward},
+          {5, ["80", "8443"], :invalid_forward}
+        ] do
+      plan = put_in(@translated, ["aliases", Access.at(index), "values"], values)
+      assert {:error, ^reason} = PFPlan.compile(@xml, JSON.encode!(plan))
+    end
+
+    for {collection, field, value} <- [
+          {"nat", "target", "inside"},
+          {"forwards", "port", "client"},
+          {"forwards", "target", "mgmt"}
+        ] do
+      plan = put_in(@translated, [collection, Access.at(0), field], value)
+      assert {:error, _} = FirewallPlan.validate(plan)
+    end
+  end
+
+  test "ICMP filters are family-specific and cannot take ports" do
+    rule = %{
+      "action" => "block",
+      "interface" => "wan",
+      "family" => "inet6",
+      "protocol" => "ipv6-icmp",
+      "source" => "any",
+      "destination" => "any",
+      "port" => "any"
+    }
+
+    plan = %{@plan | "rules" => [rule]}
+    assert {:ok, %{content: pf}} = PFPlan.compile(@xml, JSON.encode!(plan))
+    assert pf =~ "inet6 proto ipv6-icmp from any to any"
+
+    for {field, value} <- [
+          {"family", "inet"},
+          {"protocol", "icmp"},
+          {"port", "mgmt"},
+          {"port", "443"}
+        ] do
+      assert {:error, :invalid_rule} =
+               FirewallPlan.validate(%{plan | "rules" => [Map.put(rule, field, value)]})
+    end
+  end
+
   test "editable checkpoints round-trip aliases, filter rules and both NAT forms" do
     assert {:ok, %{content: bytes}} = PFPreviewCLI.build(@xml, @data)
     assert {:ok, %{policy: @plan, sha256: sha}} = PFPreviewCLI.editable(@xml, bytes)
@@ -104,7 +177,7 @@ defmodule GaoSense.Configd.PFPlanTest do
           {"rules", "protocol", ["any", "sctp"], :invalid_rule},
           {"rules", "source", ["not_found", "mgmt", "::1", "wan\n"], :invalid_rule},
           {"nat", "target", ["wan", "lanip", "igb0", "0.0.0.0/0"], :invalid_nat},
-          {"forwards", "target_port", ["any", "70000", "mgmt"], :invalid_forward}
+          {"forwards", "target_port", ["any", "70000", "inside"], :invalid_forward}
         ],
         value <- invalid do
       plan = put_in(@plan, [kind, Access.at(0), key], value)

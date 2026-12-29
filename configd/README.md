@@ -39,7 +39,7 @@ kernel data or legacy output compatibility.
 | `interface.show.sockets`, `interface.dump.sockstat` | Protocol counts limited to visible kernel sockets or descriptors. Peer addresses, ports and processes are omitted. |
 | `interface.settings.gen_duid` | Preview DUIDs for a local MAC or an IPv4 neighbor already in the ARP table. No client file is installed. |
 | `services.list` | Independent of import. Discover installed programs from the fixed registry. Operations describe capabilities, subject to definition checks. |
-| `*.status` for eight [registered names](../docs/action-migration.md#native-80) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
+| `*.status` for eight [registered names](../docs/action-migration.md#native-100) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
 | `captiveportal.status`, `ipsec.status`, `netflow.aggregate.status`, `radvd.status`, `unbound.status` | Check the service PID and kernel process name. Missing processes under restricted visibility return unknown. The listener never opens Unbound's control channel. |
 | `ntpd.status`, `health.fetch NAME`, `ids.list.alertlogs` | Numeric NTP peer view, an hour of RRD averages for one exact report name, or file sizes and timestamps for Suricata alert logs. No alert contents. |
 | `firmware.local`, `firmware.health` | Local package metadata, or installed core version comparison and package locks. No update or integrity scan. |
@@ -53,6 +53,8 @@ kernel data or legacy output compatibility.
 | `firmware.changelog.text VERSION`, `firmware.changelog.html VERSION` | Indexed installed release documents returned as data only. Escape HTML if displaying the result. |
 | `firmware.plugin NAME`, `firmware.details PACKAGE` | Presence of a version marker or cached name, version and summary from pkg |
 | `firmware.remote [PACKAGE]`, `firmware.tiers [PACKAGE]` | Cached package versions and origins or numeric tier annotations. Select one exact package on large repositories. No update or mirror access. |
+| `firmware.check`, `firmware.connection`, `firmware.probe` | Use retained firmware state. No network check or mirror access. |
+| [Published reports](lib/gao_sense/configd/published.ex) | 17 PF, configuration and Unbound reports from a local root export. Check `sampled_at` (Unix milliseconds). No automatic collection. Samples expire after five minutes. See [operator instructions](../opnsense/sysutils/gaosense#operator-published-reports). |
 | [Passive reports](lib/gao_sense/configd/passive.ex) | Twenty local reads also run under Configd. Kea uses readable memfile CSVs, never the control socket. Dnsmasq returns only expiry and address. Job, NAT, PF, IDS, portal and NetFlow summaries require access under the daemon UID. A private or missing source returns unavailable. Keep the original permissions. |
 | `health.list`, `system.list.nameservers` | Installed RRD names and topics or numeric resolver addresses from resolv.conf. No report data, gateway mapping or search domains. |
 | `zfs.snapshot.supported`, `system.sensors` | Root filesystem ZFS support or sorted temperature sensor names. Also available through the operator CLI. |
@@ -188,7 +190,7 @@ to 100 and ranges from 1 to 200. Stock 26.7 lacks the Monit fetch definition.
 
 ### Maintenance previews
 
-Use `gaosense-filter ACTION [ARG]` locally as root. These 67 previews set
+Use `gaosense-filter ACTION [ARG]` locally as root. These 82 previews set
 `preview` to true. They take no locks, change no live state and never
 return an apply ticket. They cannot establish whether an operation will
 succeed. Recheck on the appliance before making any independent change.
@@ -205,6 +207,18 @@ succeed. Recheck on the appliance before making any independent change.
 | `interface.flush.arp`, `interface.remove.arp` | All complete entries or one numeric IPv4 address. Separate dynamic and permanent entries and flag ambiguous addresses. |
 | `wireguard.configure`, `openvpn.configure` | No argument. Compare configured MVC devices to kernel device presence and count unavailable WireGuard peer references. Never read key files or show peer identities. |
 
+The [maintenance review](lib/gao_sense/configd/maintenance_review.ex)
+handles 15 of these operations. Only `system.clear.log` accepts an argument.
+
+| Action | Input and impact |
+| --- | --- |
+| `firmware.poll`, `firmware.auto-update` | Schedule and cached update state or proposed packages and blockers |
+| `firmware.sync`, `firmware.resync` | Compare configured plugins against installed packages |
+| `firmware.changelog.cron`, `firmware.changelog.fetch` | Timing, archive status and files subject to replacement |
+| `ids.install.rules`, `ids.reload`, `ids.update` | Rules, overrides, service state and available files where applicable |
+| `syslog.archive`, `syslog.reset`, `system.clear.log NAME` | Log retention and file sizes for system, filter, dhcpd, resolver, routing and vpn. Use one of these six names for `system.clear.log`. |
+| `netflow.flush`, `ipfw.flush`, `system.trust.crl` | Flow database and log sizes, mutable IPFW counters, or CRL references and revocations |
+
 Twenty [change previews](lib/gao_sense/configd/change_impact.ex) are
 included. Give one kernel device for link events or an address refresh,
 or one job UUID for diagnostic start/stop. DNS reload, blocklists, pending
@@ -212,7 +226,7 @@ interfaces, GeoIP, alias refresh, traffic shaping, flow repair, trust stores
 and CRL maintenance take no argument. These calls only summarize local
 state. They never trigger upstream scripts or downloads.
 
-The following entries are included in the 67 previews. Account and service
+The following entries are included in the 82 previews. Account and service
 plans can flag conflicts. No hook, signal or service operation follows
 a preview. File totals cover regular files directly in the selected
 directory and exclude symlinks. They report logical bytes. Actual disk space reclaimed may differ.
@@ -348,8 +362,8 @@ publish an operator-controlled snapshot without changing OPNsense files.
 Importing is optional. Neither the socket nor the web application accepts
 uploads, input paths, XML queries or command strings.
 
-After upgrading from 0.14, run `gaosense-import` again if using imported
-actions. Twenty formerly local reads now have native support. A snapshot
+After upgrading from 0.15, run `gaosense-import` again if using imported
+actions. Three firmware cache reads and 17 [operator-published reports](../opnsense/sysutils/gaosense#operator-published-reports) now have native support. A snapshot
 with the old support flags fails validation until a fresh import succeeds.
 
 | Layer | Support | Boundaries |
@@ -357,6 +371,8 @@ with the old support flags fails validation until a fresh import succeeds.
 | [Config](lib/gao_sense/configd/config.ex) | UTF-8 `opnsense` root, case-sensitive plugin nodes, ordered repeated elements, empty values, UUID attributes, CDATA and escaped text | Isolated OTP SAX parser, 8 MiB input, 64 levels, 100,000 elements, 10-second deadline and 8,388,608-word heap threshold at GC. Reject DTDs, external entities, namespaces and processing instructions |
 | [Actions](lib/gao_sense/configd/actions.ex) | Legacy `conf/actions_*.conf` and `conf/actions.d/actions_*.conf`, topic suffixes, dotted sections, `[DEFAULT]`, case-insensitive options, continuations and literal percent signs | 256 files, 1 MiB per file, 8 MiB combined, 2,048 actions. Reject symlinks, conflicting paths and malformed definitions |
 | [Import](lib/gao_sense/configd/import.ex) | Validate both inputs and publish one private file with an atomic rename | 512 interface assignments and 384 KiB of projected JSON. Failure leaves the preceding snapshot in place |
+
+The private import file includes the XML digest to bind report samples to the imported configuration. Configd removes that digest before returning the catalog.
 
 During import the full tree and command metadata stay in the one-shot reader. The exported
 fields are the import time, hostname, domain, top-level section count, interface

@@ -8,11 +8,14 @@ defmodule GaoSenseWeb.ServiceDraft do
     "forwards" => {8, %{"domain" => "", "address" => ""}},
     "pools" => {8, %{"start" => "", "end" => ""}},
     "dhcp6" => {1, %{"start" => "", "end" => "", "dns" => ""}},
+    "delegation" => {1, %{"prefix" => "", "length" => "56", "size" => "64"}},
     "reservations" => {16, %{"mac" => "", "address" => "", "hostname" => ""}}
   }
 
   def groups("unbound"), do: ~w(hosts forwards)
   def groups("dnsmasq"), do: ~w(pools reservations dhcp6)
+  def groups("kea6"), do: ~w(dhcp6 delegation)
+  def groups("radvd"), do: []
   def groups("kea"), do: ~w(pools reservations)
 
   def limit(group), do: elem(Map.fetch!(@rows, group), 0)
@@ -21,6 +24,25 @@ defmodule GaoSenseWeb.ServiceDraft do
   def defaults("unbound", demo, _) do
     record = %{"domain" => "printer.example.test", "address" => "192.0.2.10", "ttl" => "300"}
     %{"hosts" => [if(demo, do: record, else: blank("hosts"))], "forwards" => []}
+  end
+
+  def defaults("kea6", demo, interfaces) do
+    pool = %{"start" => "2001:db8:1::100", "end" => "2001:db8:1::1ff", "dns" => "2001:db8:1::53"}
+
+    %{
+      "interface" => (List.first(interfaces) || %{})[:id] || "",
+      "lease" => "3600",
+      "dhcp6" => [if(demo, do: pool, else: blank("dhcp6"))],
+      "delegation" => []
+    }
+  end
+
+  def defaults("radvd", demo, interfaces) do
+    %{
+      "interface" => (List.first(interfaces) || %{})[:id] || "",
+      "mode" => "managed",
+      "dns6" => if(demo, do: "2001:db8:1::53", else: "")
+    }
   end
 
   def defaults("dnsmasq", demo, interfaces),
@@ -52,7 +74,8 @@ defmodule GaoSenseWeb.ServiceDraft do
   end
 
   def remove(fields, group, index) do
-    with rows when is_list(rows) <- Map.get(fields, group),
+    with false <- group == "dhcp6" and Map.has_key?(fields, "delegation"),
+         rows when is_list(rows) <- Map.get(fields, group),
          true <- is_binary(index) and byte_size(index) in 1..2,
          {i, ""} when i >= 0 and i < length(rows) <- Integer.parse(index),
          true <- index == Integer.to_string(i) and (group != "pools" or length(rows) > 1) do
@@ -105,7 +128,7 @@ defmodule GaoSenseWeb.ServiceDraft do
   def load("dnsmasq", %{"dhcp6" => []}), do: nil
 
   def load(service, params) when is_map(params) do
-    params = if service == "unbound", do: params, else: Map.put_new(params, "domain", "")
+    params = if service in ~w(dnsmasq kea), do: Map.put_new(params, "domain", ""), else: params
 
     params = if service == "dnsmasq", do: Map.put_new(params, "dhcp6", []), else: params
 
@@ -125,6 +148,14 @@ defmodule GaoSenseWeb.ServiceDraft do
       Enum.all?(expected, fn {key, _} -> valid?(key, Map.fetch!(fields, key), interfaces) end)
 
     true = service != "unbound" or unique_records?(fields)
+
+    true =
+      service != "kea6" or
+        (fields["dhcp6"] != [] and
+           Enum.all?(fields["delegation"], fn pd ->
+             String.to_integer(pd["size"]) > String.to_integer(pd["length"])
+           end))
+
     # Omit an empty optional suffix to preserve the previous wire format and hash.
     params = if fields["domain"] == "", do: Map.delete(fields, "domain"), else: fields
     params = if fields["dhcp6"] == [], do: Map.delete(params, "dhcp6"), else: params
@@ -161,6 +192,11 @@ defmodule GaoSenseWeb.ServiceDraft do
   defp valid?(_, v, _) when not is_binary(v) or byte_size(v) not in 1..254, do: false
   defp valid?("interface", id, :stored), do: Regex.match?(~r/\A(?:lan|opt[1-9][0-9]{0,4})\z/, id)
   defp valid?("interface", id, interfaces), do: Enum.any?(interfaces, &(&1.id == id))
+  defp valid?("mode", mode, _), do: mode in ~w(managed assisted slaac)
+  defp valid?("dns6", ip, _), do: ipv6?(ip)
+  defp valid?("prefix", ip, "delegation"), do: ipv6?(ip)
+  defp valid?("length", value, "delegation"), do: duration?(value, 48..63)
+  defp valid?("size", value, "delegation"), do: duration?(value, 49..64)
   defp valid?("lease", seconds, _), do: duration?(seconds, 600..604_800)
   defp valid?("ttl", seconds, _), do: duration?(seconds, 60..86_400)
 

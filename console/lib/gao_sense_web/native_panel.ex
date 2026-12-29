@@ -123,6 +123,22 @@ defmodule GaoSenseWeb.NativePanel do
     end
   end
 
+  defp result(name, {:ok, {:error, :unavailable}}) do
+    body =
+      case ActionRegistry.lookup(name) do
+        %{handler: :published} ->
+          "Report unavailable. Ask the operator to publish a fresh #{publication(name)} report for this import."
+
+        %{handler: :firmware_cache} ->
+          "Local firmware cache unavailable. This read cannot refresh it."
+
+        _ ->
+          "Could not read this action."
+      end
+
+    %{name: name, time: nil, body: body, truncated: false}
+  end
+
   defp result(name, _),
     do: %{name: name, time: nil, body: "Could not read this action.", truncated: false}
 
@@ -138,6 +154,28 @@ defmodule GaoSenseWeb.NativePanel do
   end
 
   defp topic(action), do: hd(String.split(action.name, ".", parts: 2))
+
+  defp publication("unbound." <> _), do: "unbound"
+  defp publication("filter.list.legacy_" <> _), do: "policy"
+  defp publication("interface.gateways.list"), do: "policy"
+  defp publication(_), do: "pf"
+
+  defp hint(action) do
+    case ActionRegistry.support(action) do
+      :local ->
+        local_operation(action)
+
+      :native ->
+        case ActionRegistry.lookup(action.name) do
+          %{handler: :published} -> "Published · #{publication(action.name)} · 5 min"
+          %{handler: :firmware_cache} -> "Local firmware cache"
+          _ -> nil
+        end
+
+      _ ->
+        nil
+    end
+  end
 
   defp local_operation(action) do
     case ActionRegistry.lookup(action.name) do
@@ -219,7 +257,7 @@ defmodule GaoSenseWeb.NativePanel do
       <h3>Action definitions</h3>
       <p>
         Read a native diagnostic or try a partial implementation with preset arguments.
-        PF diagnostics, service changes and gateway trials require a local operator.
+        Published reports expire after five minutes. Only a local operator can refresh them.
       </p>
       <div class="tools">
         <div class="filters" role="group" aria-label="Action support">
@@ -269,8 +307,8 @@ defmodule GaoSenseWeb.NativePanel do
           <.dm_badge variant={variant(action)} soft pill size="sm">
             {label(action)}
           </.dm_badge>
-          <small :if={ActionRegistry.support(action) == :local} class="operation-hint">
-            {local_operation(action)}
+          <small :if={hint(action)} class="operation-hint">
+            {hint(action)}
           </small>
           <button
             :if={readable?(action)}

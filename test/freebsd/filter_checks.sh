@@ -33,6 +33,7 @@ deny() {
     if jexec "$name" "$operator" "$@"; then exit 1; else test "$?" = 64; fi
 }
 
+check '"published":7' publish pf
 check '"enabled":true' filter.diag.info
 check '"used":0' filter.diag.state_size
 check '"gs_diag":1' filter.diag.table_size

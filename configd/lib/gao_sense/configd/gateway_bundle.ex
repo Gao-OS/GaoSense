@@ -19,6 +19,8 @@ defmodule GaoSense.Configd.GatewayBundle do
   import PFPreviewCLI, only: [digest: 1]
 
   @actions %{
+    # Static address repair uses the same inventory check as a single trial.
+    "address6-add" => "interface.reconfigure",
     "route6-add" => "interface.routes.configure",
     "route6-delete" => "interface.route.del",
     "gateway6-add" => "interface.routes.configure",

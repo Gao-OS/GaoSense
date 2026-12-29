@@ -260,7 +260,64 @@ defmodule GaoSenseWeb.ServicePanelTest do
     assert render(review(full, %{"hosts" => entries})) =~ "exceeds 4 KiB"
   end
 
-  test "only Dnsmasq can add a stateful IPv6 range, keep it on reload and explicitly remove it",
+  test "Kea DHCPv6 requires one pool and accepts one optional routed aggregate", %{panel: p} do
+    kea = event(p, "profile", %{"profile" => "kea6"})
+    assert render(kea) =~ "Prefix delegation"
+    refute render(kea) =~ "DHCP domain name"
+    row = %{"start" => "2001:db8:1::100", "end" => "2001:db8:1::1ff", "dns" => "2001:db8:1::53"}
+    base = %{"interface" => "lan", "lease" => "3600", "dhcp6" => %{"0" => row}}
+
+    assert %{"delegation" => [], "dhcp6" => [^row]} =
+             JSON.decode!(review(kea, base).assigns.review)
+
+    assert [_] =
+             event(kea, "remove", %{"group" => "dhcp6", "index" => "0"}).assigns.fields["dhcp6"]
+
+    pd = %{"prefix" => "2001:db8:2::", "length" => "56", "size" => "64"}
+    with_pd = Map.put(base, "delegation", %{"0" => pd})
+    refute review(kea, with_pd).assigns.review
+    draft = event(kea, "add", %{"group" => "delegation"})
+    assert render(draft) =~ "Delegated prefix length"
+    assert [_] = event(draft, "add", %{"group" => "delegation"}).assigns.fields["delegation"]
+    refute review(draft, put_in(with_pd, ["delegation", "0", "size"], "56")).assigns.review
+    result = review(draft, with_pd)
+    assert %{"delegation" => [^pd]} = params = JSON.decode!(result.assigns.review)
+    assert GaoSenseWeb.ServiceDraft.load("kea6", params) == result.assigns.fields
+    refute GaoSenseWeb.ServiceDraft.load("kea", params)
+    assert approve(result, "profile_plan").assigns.working
+    assert section(result, "leases").assigns.profile == "dnsmasq"
+  end
+
+  test "router advertisements expose only typed fields and stay out of live deployments", %{
+    panel: p
+  } do
+    ra = event(p, "profile", %{"profile" => "radvd"})
+    assert render(ra) =~ "RDNSS"
+    refute render(ra) =~ "Lease in seconds"
+    params = %{"interface" => "lan", "dns6" => "2001:db8:1::53", "mode" => "managed"}
+    assert params == JSON.decode!(review(ra, params).assigns.review)
+
+    for bad <- [
+          %{params | "mode" => "custom"},
+          %{params | "dns6" => "fe80::1"},
+          Map.put(params, "file", "/tmp/test")
+        ] do
+      refute review(ra, bad).assigns.review
+    end
+
+    assert {:ok, %{deployable: false, fields: ^params}} =
+             GaoSenseWeb.ServicePlan.decode(["profile_history", "radvd"], %{
+               "service" => "radvd",
+               "current" => "interface igb0 {}",
+               "params" => params,
+               "revisions" => [],
+               "deployable" => true
+             })
+
+    assert section(ra, "leases").assigns.profile == "dnsmasq"
+  end
+
+  test "Dnsmasq can add a stateful IPv6 range, keep it on reload and explicitly remove it",
        %{panel: p} do
     row = %{"start" => "2001:db8::100", "end" => "2001:db8::1ff", "dns" => "2001:db8::53"}
     form = Map.put(@pool, "dhcp6", %{"0" => row})

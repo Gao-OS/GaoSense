@@ -20,14 +20,15 @@ fi
 xzcat "$prefix/usr/lib/modules/$version/kernel/drivers/net/veth.ko.xz" > "$guest/veth.ko"
 cp "$prefix/usr/bin/busybox" "$guest/bin/"
 ln -s busybox "$guest/bin/sh"
-cp "$prefix"/usr/sbin/{unbound,unbound-checkconf,dnsmasq,kea-dhcp4} "$guest/bin/"
+cp "$prefix"/usr/sbin/{unbound,unbound-checkconf,dnsmasq,kea-dhcp4,kea-dhcp6,radvd} "$guest/bin/"
 cp "$prefix/usr/sbin/kea-lfc" "$guest/usr/sbin/"
 cp -L /lib64/ld-linux-x86-64.so.2 "$guest/lib64/"
-ldd "$guest"/bin/{unbound,unbound-checkconf,dnsmasq,kea-dhcp4} "$guest/usr/sbin/kea-lfc" |
+ldd "$guest"/bin/{unbound,unbound-checkconf,dnsmasq,kea-dhcp4,kea-dhcp6,radvd} "$guest/usr/sbin/kea-lfc" |
   tee "$root/libraries" | awk '/=> \// {print $3}' | sort -u |
   while read -r lib; do cp -L "$lib" "$guest/lib/"; done
 if grep -F 'not found' "$root/libraries"; then exit 1; fi
 
+cc -O2 -static -Wall -Wextra -Werror "$here/check-ra.c" -o "$guest/bin/check-ra"
 cp "$here/init.sh" "$guest/init"
 chmod 755 "$guest/init"
 (cd "$guest" && find . | cpio -o -H newc --owner=0:0 > "$root/initramfs")

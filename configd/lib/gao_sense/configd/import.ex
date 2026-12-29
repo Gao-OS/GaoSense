@@ -64,7 +64,7 @@ defmodule GaoSense.Configd.Import do
              Map.put(Config.summary(tree), :templates, GaoSense.Configd.Templates.inputs(tree)),
            actions: Actions.summary(actions)
          },
-         {:ok, bytes} <- encode(projection),
+         {:ok, bytes} <- encode(projection, xml),
          :ok <- replace(destination, bytes) do
       {:ok, projection}
     end
@@ -121,11 +121,14 @@ defmodule GaoSense.Configd.Import do
     end
   end
 
-  defp encode(projection) do
-    bytes = JSON.encode!([1, projection])
+  # Keep the source identity in the private on-disk envelope. Catalog.decode/1
+  # deliberately discards this field before the projection leaves Configd.
+  defp encode(projection, xml) do
+    identity = xml_id(xml)
+    bytes = JSON.encode!([1, Map.put(projection, :xml_id, identity)])
 
     if byte_size(bytes) <= Catalog.max_bytes() do
-      with {:ok, ^projection} <- decode(bytes), do: {:ok, bytes}
+      with {:ok, ^projection, ^identity} <- decode(bytes), do: {:ok, bytes}
     else
       {:error, :too_large}
     end
@@ -133,8 +136,11 @@ defmodule GaoSense.Configd.Import do
 
   defp decode(bytes) do
     case JSON.decode!(bytes) do
-      [1, data] -> Catalog.decode(data)
-      _ -> {:error, :invalid_import}
+      [1, data] ->
+        with {:ok, catalog} <- Catalog.decode(data), do: {:ok, catalog, data["xml_id"]}
+
+      _ ->
+        {:error, :invalid_import}
     end
   rescue
     _ -> {:error, :invalid_import}
@@ -142,6 +148,14 @@ defmodule GaoSense.Configd.Import do
 
   @doc "Only open the importer's bounded, private, regular snapshot."
   def load(path \\ @destination) do
+    with {:ok, catalog, _identity} <- load_for_dispatch(path), do: {:ok, catalog}
+  end
+
+  @doc false
+  def xml_id(xml), do: Base.encode16(:crypto.hash(:sha256, xml), case: :lower)
+
+  @doc false
+  def load_for_dispatch(path) do
     with {:ok, %{type: :regular, mode: mode, size: size}} <- File.lstat(path),
          true <- band(mode, 0o777) == 0o600 and size <= Catalog.max_bytes(),
          {:ok, data} <- read(path, size) do

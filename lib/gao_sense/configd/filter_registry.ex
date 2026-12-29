@@ -23,7 +23,12 @@ defmodule GaoSense.Configd.FilterRegistry do
     for {name, command, parameters, ttl} <- @reads do
       options = %{"type" => "script_output", "command" => command, "parameters" => parameters}
       options = if ttl, do: Map.put(options, "cache_ttl", ttl), else: options
-      {"filter." <> name, :local, :filter, options}
+
+      if name in ~w(list.tables list.rule_ids list.pfsync rule.stats diag.info diag.table_size diag.state_size) do
+        {"filter." <> name, :native, :published, options}
+      else
+        {"filter." <> name, :local, :filter, options}
+      end
     end
   end
 end

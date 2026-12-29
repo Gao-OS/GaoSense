@@ -98,16 +98,32 @@ reads the local counters or watchdog.
 
 [Mobile traffic and service history](images/telemetry-mobile.png)
 
+## Reading local diagnostic reports
+
+Open **Monitor → OPNsense snapshot** in the delegated local console. Search
+the imported actions by name or topic. The **Published** label identifies
+the operator report group (`pf`, `policy` or `unbound`). **Read** displays the
+sample timestamp and up to 8 KiB of the result. If the report is unavailable,
+check the current import and have a local operator publish that group again.
+Reports expire after five minutes. **Local firmware cache** identifies reads
+of cached firmware information. Neither action starts a refresh.
+
 ## Local DNS and DHCP profiles
 
 Open **Manage → DNS & DHCP**. For Unbound, enter an IPv4 address for an A
 record or a global unicast or unique local IPv6 address for an AAAA record.
 To serve both families, add two rows with the same fully qualified name and
-one address of each family. Domain overrides accept IPv4 and IPv6 resolvers. For stateful DHCPv6,
-[add an IPv6 pool](service-ipv6.md) to a dual-stack Dnsmasq profile.
-Kea still serves DHCPv4 only.
+one address of each family. Domain overrides accept IPv4 and IPv6 resolvers.
+For stateful DHCPv6, [add an IPv6 pool](service-ipv6.md) to a dual-stack
+Dnsmasq profile.
 
-For Dnsmasq or Kea, set **DHCP domain name** to advertise a domain such as
+Choose **Kea DHCPv6** or **Router advertisements** to prepare and save
+separate IPv6 profiles. Use **Versions** to review and restore their private
+revisions. These profiles have no live deployment option and cannot be
+included in a network deployment. Saving them leaves the running services
+unchanged.
+
+For Dnsmasq or Kea DHCPv4, set **DHCP domain name** to advertise a domain such as
 `lan.example.test` to clients. Leave it empty to omit the option. Review
 the draft and check the rendered configuration before saving or deploying.
 
@@ -143,7 +159,22 @@ The watchdog checks the live devices, assignments and XML again. Use isolated
 links. Newly created bridges and aggregates stay down for the trial and can
 come up after a later configuration reload.
 
-![Draft links and member roles in a sample deployment](images/deployment.png)
+Expand an interface in **Network topology** to see proposed link membership
+and direct references in the firewall draft. Under **Deployment**, firewall
+references appear only when replacing the anchor. They include interface,
+source, destination and translation fields that name the assignment or its
+IP. Literal addresses and alias members do not imply interface ownership.
+
+Select a numbered change to focus its queue entry. **Next hops** groups
+routes and gateways by exact address. Choose **Reorder gateways and routes**
+to move a gateway addition before the first dependent route or a deletion
+after the last one. Review the new order before submitting. Opposing changes
+on the same next hop require manual resolution. With no queued gateway,
+verify the existing next hop on the appliance.
+
+![IPv6 route queued before its gateway and direct LAN references](images/topology.png)
+
+[Mobile topology](images/topology-mobile.png) · [Bridge and LAGG membership](images/deployment.png)
 
 ### Reviewing firewall order
 
@@ -171,6 +202,33 @@ actual traffic.
 
 [Mobile filter order](images/policy-order-mobile.png) · [Firewall draft](images/policy.png) · [Mobile deployment](images/deployment-mobile.png)
 
+### Inspecting aliases and translations
+
+Choose **ICMP** for IPv4 or **ICMPv6** for IPv6. The editor keeps the port
+at `any` for those protocols. Specific ports require TCP or UDP.
+
+Expand **Used in** on an alias to jump to each dependent entry. The editor
+lists affected fields before saving. Renaming an alias rewrites all of its
+references in the draft. Removing a referenced alias or changing it to an
+incompatible type or size fails validation.
+
+Outbound NAT and forward targets accept an IPv4 host alias containing one
+address. Both forward ports also accept a single-value port alias. The order
+buttons show resolved targets and ports, while exported JSON retains alias
+names. Port forwarding does not create a pass rule. Review inbound filters
+against the translated destination and port.
+
+The console checks outbound NAT and forward order separately. An earlier
+entry with a covering match can make a later translation redundant or send
+the traffic to a different target. Inspect the warning on import, during
+editing and under **Deployment**. Use **Move NAT** or **Move forward** to
+prioritize an exception and review the resulting order. As with filters,
+partial overlaps can go unreported.
+
+![Alias impact and competing redirects in the firewall draft](images/policy-translations.png)
+
+[Mobile alias and translation review](images/policy-translations-mobile.png)
+
 ### Checking configuration drift
 
 With web approvals enabled, open **Changes → Drift** and select **Read
@@ -193,11 +251,12 @@ Drift inspection does not apply changes.
 
 In the delegated local console with web approvals enabled, **Review repair**
 appears for a single identifiable missing VLAN, bridge, failover LAGG,
-IPv4 alias or IPv4 route in a complete drift report. A restored bridge or
-aggregate starts down. Check both member ports and the LAGG primary before
-confirming. IPv6 addresses and routes have read-only drift reports.
-An existing resource with different settings, a partial report or an
-inconclusive observation cannot start a repair.
+IPv4 alias, static IPv6 address or IPv4 or IPv6 route in a complete drift
+report. A restored bridge or aggregate starts down. Check both member ports
+and the LAGG primary before confirming. For IPv6, verify the saved /64 on
+the physical interface or the exact route prefix, gateway and outgoing
+device. An existing resource with different settings, a partial report or
+an inconclusive observation cannot start a repair.
 
 1. Select **Review repair** and verify the resource, saved settings and time.
 2. Enter the separate change password and choose **Check repair plan**.

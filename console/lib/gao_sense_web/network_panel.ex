@@ -69,6 +69,7 @@ defmodule GaoSenseWeb.NetworkPanel do
        plan: Plan.empty(),
        undo: nil,
        coverage: %{},
+       translations: PolicyOrder.translations(Plan.empty()),
        bundle: %NetworkBundle{},
        candidate: nil,
        obsolete: false,
@@ -334,6 +335,20 @@ defmodule GaoSenseWeb.NetworkPanel do
     do: {:noreply, socket}
 
   def handle_event(
+        "order-gateways",
+        %{"nonce" => nonce},
+        %{assigns: %{section: "deployment", gate: %{nonce: nonce}, bundle: bundle}} = socket
+      ) do
+    case NetworkBundle.reorder(bundle) do
+      {:ok, updated} when updated != bundle ->
+        {:noreply, socket |> assign(:bundle, updated) |> reset()}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_event(
         "queue-row",
         %{"move" => move, "index" => i},
         %{assigns: %{section: "deployment"} = a} = socket
@@ -365,13 +380,16 @@ defmodule GaoSenseWeb.NetworkPanel do
 
   def handle_event(
         "promote-rule",
-        %{"index" => index, "nonce" => nonce},
+        %{"index" => index, "nonce" => nonce} = params,
         %{assigns: %{section: "policy", candidate: nil, gate: %{nonce: nonce}} = a} = socket
       )
       when is_binary(index) and byte_size(index) in 1..2 do
-    with {i, ""} <- Integer.parse(index),
-         %{prior: before, conflict: true} <- a.coverage[i] do
-      plan = Map.update!(a.plan, "rules", &Enum.slide(&1, i, before))
+    kind = Map.get(params, "kind", "rules")
+
+    with true <- kind in ~w(rules nat forwards),
+         {i, ""} <- Integer.parse(index),
+         %{prior: before, conflict: true} <- issue(kind, i, a.coverage, a.translations) do
+      plan = Map.update!(a.plan, kind, &Enum.slide(&1, i, before))
       {:noreply, replace_plan(socket, plan)}
     else
       _ -> {:noreply, socket}
@@ -398,7 +416,15 @@ defmodule GaoSenseWeb.NetworkPanel do
     if Enum.all?(fields, fn {k, v} ->
          is_binary(v) and byte_size(v) <= if(k == "values", do: 2100, else: 64)
        end) do
-      socket = assign(socket, fields: Map.merge(socket.assigns.fields, fields))
+      merged = Map.merge(socket.assigns.fields, fields)
+
+      fields =
+        if event == "change" and socket.assigns.section == "policy" and
+             socket.assigns.kind == "rules",
+           do: filter_fields(merged),
+           else: merged
+
+      socket = assign(socket, fields: fields)
 
       next =
         case {socket.assigns.section, event, params["intent"]} do
@@ -517,11 +543,31 @@ defmodule GaoSenseWeb.NetworkPanel do
     end
   end
 
+  defp filter_fields(%{"protocol" => protocol, "family" => family} = fields)
+       when protocol in ~w(icmp ipv6-icmp) do
+    %{
+      fields
+      | "protocol" => if(family == "inet6", do: "ipv6-icmp", else: "icmp"),
+        "port" => "any"
+    }
+  end
+
+  defp filter_fields(%{"protocol" => "any"} = fields), do: %{fields | "port" => "any"}
+  defp filter_fields(fields), do: fields
+
+  defp issue("rules", index, coverage, _), do: coverage[index]
+  defp issue(kind, index, _, translations), do: get_in(translations, [kind, index])
+
   # Cache containment once per accepted plan, independently of poll ticks
   # and form input. Every edit, including undo, invalidates old approvals.
   defp replace_plan(socket, plan) do
     socket
-    |> assign(plan: plan, undo: socket.assigns.plan, coverage: PolicyOrder.check(plan))
+    |> assign(
+      plan: plan,
+      undo: socket.assigns.plan,
+      coverage: PolicyOrder.check(plan),
+      translations: PolicyOrder.translations(plan)
+    )
     |> reset()
   end
 
@@ -624,9 +670,12 @@ defmodule GaoSenseWeb.NetworkPanel do
       "Include a filter rule. Check address families, aliases and ports. Ports require TCP or UDP."
 
   defp message(:invalid_nat),
-    do: "Check the IPv4 networks and the translation address for this interface."
+    do: "Check the IPv4 networks and use a single IPv4 host, host alias or the interface IP."
 
-  defp message(:invalid_forward), do: "Use an IPv4 target and numeric ports from 1 to 65535."
+  defp message(:invalid_forward),
+    do:
+      "Use one IPv4 host and ports from 1 to 65535. Each target or port alias must have exactly one value."
+
   defp message(:interface), do: "Use only active interfaces from the current snapshot."
   defp message(_), do: "Check the draft fields and referenced aliases."
 
@@ -634,8 +683,13 @@ defmodule GaoSenseWeb.NetworkPanel do
     do: "Inbound quick rules run in order. Use an IP, CIDR, interface, alias or any."
 
   defp hint("aliases"), do: "Use a unique name and up to 32 addresses, networks or ports."
-  defp hint("nat"), do: "Translate IPv4 traffic leaving the selected interface."
-  defp hint("forwards"), do: "Add a filter rule allowing the translated host and port separately."
+
+  defp hint("nat"),
+    do: "Translate to the interface IP, an IPv4 address or a single-host IPv4 alias."
+
+  defp hint("forwards"),
+    do:
+      "Use one IPv4 host and one port per field. Single-value aliases are supported. Review the translated destination in a separate filter rule."
 
   defp total(plan) do
     case Enum.sum(for {k, _} <- @groups, do: length(plan[k])) do
@@ -870,6 +924,11 @@ defmodule GaoSenseWeb.NetworkPanel do
                   />
                 <% "policy" -> %>
                   <p>{hint(@kind)}</p>
+                  <PolicyFlow.alias_impact
+                    :if={@kind == "aliases" and is_integer(@editing)}
+                    plan={@plan}
+                    index={@editing}
+                  />
                   <.policy_fields
                     kind={@kind}
                     fields={@fields}
@@ -1007,6 +1066,7 @@ defmodule GaoSenseWeb.NetworkPanel do
               :if={@section == "network"}
               interfaces={@context.assignments}
               rows={draft_links(assigns)}
+              policy={@plan}
               address={draft_address(assigns)}
             />
             <button
@@ -1068,6 +1128,11 @@ defmodule GaoSenseWeb.NetworkPanel do
               <p :if={@candidate[:digest]}>Confirmed PF SHA-256 <code>{@candidate.digest}</code></p>
               <p>Confirm the entire replacement below. Live policy stays unchanged.</p>
               <PolicyFlow.conflicts coverage={PolicyOrder.check(@candidate.plan)} />
+              <PolicyFlow.translations
+                plan={@candidate.plan}
+                coverage={PolicyOrder.translations(@candidate.plan)}
+                jump={false}
+              />
               <pre>{@candidate.normalized}</pre>
               <div class="plan-buttons">
                 <button
@@ -1081,6 +1146,7 @@ defmodule GaoSenseWeb.NetworkPanel do
             </div>
             <PolicyFlow.summary plan={@plan} interfaces={@context.assignments} />
             <PolicyFlow.order plan={@plan} coverage={@coverage} />
+            <PolicyFlow.translations plan={@plan} coverage={@translations} jump={true} />
             <button
               :if={@undo && is_nil(@candidate)}
               class="pf-undo"
@@ -1098,12 +1164,7 @@ defmodule GaoSenseWeb.NetworkPanel do
                   id={"pf-#{k}-#{i}"}
                   tabindex="-1"
                 >
-                  <div :if={k == "aliases"} class="rule-title">
-                    <span class="rule-index">{i + 1}</span>
-                    <strong>{r["name"]}</strong> <span>{r["type"]}</span>
-                    <code>{Enum.join(r["values"], ", ")}</code>
-                    <small class="rule-refs">References · {PolicyDraft.references(@plan, r["name"])}</small>
-                  </div>
+                  <PolicyFlow.alias_row :if={k == "aliases"} row={r} index={i} plan={@plan} />
                   <PolicyFlow.entry
                     :if={k != "aliases"}
                     kind={k}
@@ -1112,8 +1173,9 @@ defmodule GaoSenseWeb.NetworkPanel do
                     aliases={@plan["aliases"]}
                   />
                   <PolicyFlow.coverage
-                    :if={k == "rules" and is_map(@coverage[i])}
-                    issue={@coverage[i]}
+                    :if={is_map(issue(k, i, @coverage, @translations))}
+                    kind={k}
+                    issue={issue(k, i, @coverage, @translations)}
                     index={i}
                     target={@myself}
                     nonce={@gate.nonce}
@@ -1212,7 +1274,12 @@ defmodule GaoSenseWeb.NetworkPanel do
     ~H"""
     <div class="plan-list network-queue">
       <p :if={@rows == []}>Queue one to eight network operations to start a deployment.</p>
-      <div :for={{row, i} <- Enum.with_index(@rows)} class="plan-row">
+      <div
+        :for={{row, i} <- Enum.with_index(@rows)}
+        class="plan-row"
+        id={"network-row-#{i}"}
+        tabindex="-1"
+      >
         <strong>{i + 1}. {elem(List.keyfind(@operations, row["action"], 0), 1)}</strong>
         <div class="queue-detail"><code>{row["target"]}</code> · <code>{row["address"]}</code></div>
         <div class="plan-row-actions">
@@ -1240,9 +1307,22 @@ defmodule GaoSenseWeb.NetworkPanel do
         <h2>Deployment review</h2>
         <.dm_badge variant="success" soft pill>60s rollback</.dm_badge>
       </div>
-      <NetworkTopology.diagram interfaces={@interfaces} rows={@queue} address={nil} />
+      <NetworkTopology.diagram
+        interfaces={@interfaces}
+        rows={@queue}
+        address={nil}
+        policy={@policy}
+        target={@target}
+        nonce={@gate.nonce}
+      />
       <PolicyFlow.summary :if={@policy} plan={@policy} interfaces={@interfaces} />
       <PolicyFlow.conflicts :if={@policy} coverage={PolicyOrder.check(@policy)} />
+      <PolicyFlow.translations
+        :if={@policy}
+        plan={@policy}
+        coverage={PolicyOrder.translations(@policy)}
+        jump={false}
+      />
       <p :if={
         Enum.any?(
           @queue,
@@ -1394,6 +1474,16 @@ defmodule GaoSenseWeb.NetworkPanel do
   end
 
   defp policy_fields(assigns) do
+    icmp =
+      if assigns.fields["family"] == "inet6", do: {"ipv6-icmp", "ICMPv6"}, else: {"icmp", "ICMP"}
+
+    targets =
+      if assigns.kind == "nat",
+        do: [assigns.fields["interface"] <> "ip" | assigns.suggestions.hosts],
+        else: assigns.suggestions.hosts
+
+    assigns = assign(assigns, icmp: icmp, targets: targets)
+
     ~H"""
     <div class="plan-pair">
       <.choice
@@ -1423,14 +1513,19 @@ defmodule GaoSenseWeb.NetworkPanel do
         value={@fields["protocol"]}
         options={
           if @kind == "rules",
-            do: [{"any", "Any"}, {"tcp", "TCP"}, {"udp", "UDP"}],
+            do: [{"any", "Any"}, {"tcp", "TCP"}, {"udp", "UDP"}, @icmp],
             else: [{"tcp", "TCP"}, {"udp", "UDP"}]
         }
       />
       <datalist id="policy-addresses"><option :for={option <- @suggestions.addresses} value={option}>
       </option></datalist>
-      <datalist :if={@kind == "rules"} id="policy-ports"><option
-        :for={option <- @suggestions.ports}
+      <datalist :if={@kind != "rules"} id="policy-targets"><option
+        :for={option <- @targets}
+        value={option}
+      >
+      </option></datalist>
+      <datalist :if={@kind != "nat"} id="policy-ports"><option
+        :for={option <- if @kind == "rules", do: @suggestions.ports, else: @suggestions.single_ports}
         value={option}
       >
       </option></datalist>
@@ -1450,16 +1545,20 @@ defmodule GaoSenseWeb.NetworkPanel do
         example="any"
       />
       <.field
-        :if={@kind != "nat"}
+        :if={@fields["protocol"] in ~w(tcp udp)}
         name="port"
-        options={if @kind == "rules", do: "policy-ports"}
+        options="policy-ports"
         title={if @kind == "rules", do: "Destination port", else: "Listen port"}
         values={@fields}
         example={if @kind == "rules", do: "any, number or alias", else: "8443"}
       />
+      <label :if={@kind == "rules" and @fields["protocol"] not in ~w(tcp udp)}>
+        Destination port <input type="text" name="fields[port]" value="any" readonly />
+      </label>
       <.field
         :if={@kind != "rules"}
         name="target"
+        options="policy-targets"
         title={if @kind == "nat", do: "Translate to", else: "Target IPv4"}
         values={@fields}
         example={if @kind == "nat", do: "wanip", else: "192.0.2.10"}
@@ -1467,6 +1566,7 @@ defmodule GaoSenseWeb.NetworkPanel do
       <.field
         :if={@kind == "forwards"}
         name="target_port"
+        options="policy-ports"
         title="Target port"
         example="443"
         values={@fields}

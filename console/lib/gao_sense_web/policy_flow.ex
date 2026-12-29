@@ -4,6 +4,8 @@ defmodule GaoSenseWeb.PolicyFlow do
   draft entries, never packet counts or predictions about the stock ruleset.
   """
   use Phoenix.Component
+  alias GaoSenseWeb.PolicyDraft
+  alias Phoenix.LiveView.JS
 
   def by_interface(plan, interfaces) do
     devices = Map.new(interfaces, &{&1.id, &1.device})
@@ -63,7 +65,7 @@ defmodule GaoSenseWeb.PolicyFlow do
           :for={{r, i} <- Enum.with_index(@plan["rules"])}
           type="button"
           class={["pf-step", r["action"], @coverage[i] && "covered"]}
-          phx-click={Phoenix.LiveView.JS.focus(to: "#pf-rules-#{i}")}
+          phx-click={JS.focus(to: "#pf-rules-#{i}")}
           aria-label={"Go to rule #{i + 1}, #{r["action"]} on #{r["interface"]}#{if @coverage[i], do: ", covered by rule #{@coverage[i].prior + 1}", else: ""}"}
           title={"#{r["source"]} → #{r["destination"]} · #{r["port"]}"}
         >
@@ -92,19 +94,133 @@ defmodule GaoSenseWeb.PolicyFlow do
     """
   end
 
+  def translations(assigns) do
+    ~H"""
+    <section
+      :for={{kind, title} <- [{"nat", "Outbound NAT"}, {"forwards", "Port forwards"}]}
+      :if={@plan[kind] != []}
+      class="pf-order"
+      aria-label={title <> " order"}
+    >
+      <div class="plan-head">
+        <strong>{title}</strong>
+        <span>Match order</span>
+      </div>
+      <div class="pf-sequence">
+        <%= for {row, i} <- Enum.with_index(@plan[kind]) do %>
+          <button
+            :if={@jump}
+            type="button"
+            class={["pf-step", "pf-count", kind, @coverage[kind][i] && "covered"]}
+            phx-click={JS.focus(to: "#pf-#{kind}-#{i}")}
+            aria-label={"Go to #{title} #{i + 1}#{if @coverage[kind][i], do: ", covered", else: ""}"}
+          >
+            {i + 1} · {destination(row, @plan["aliases"])}
+          </button>
+          <span :if={!@jump} class={["pf-count", kind]}>
+            {i + 1} · {destination(row, @plan["aliases"])}
+          </span>
+        <% end %>
+      </div>
+      <div :if={map_size(@coverage[kind]) > 0} class="pf-conflicts" role="status">
+        <strong>Covered translations</strong>
+        <span :for={{i, issue} <- Enum.sort(@coverage[kind])}>
+          {i + 1} by {issue.prior + 1} · {if issue.conflict,
+            do: "different target",
+            else: "same target"}
+        </span>
+      </div>
+    </section>
+    """
+  end
+
+  defp destination(row, aliases) do
+    target = scalar(row["target"], aliases)
+
+    if row["target_port"] do
+      "#{scalar(row["port"], aliases)} → #{target}:#{scalar(row["target_port"], aliases)}"
+    else
+      "#{String.upcase(row["interface"])} → #{target}"
+    end
+  end
+
+  defp scalar(value, aliases) do
+    case Enum.find(aliases, &(&1["name"] == value)) do
+      %{"values" => [resolved]} -> resolved
+      _ -> value
+    end
+  end
+
+  def alias_row(assigns) do
+    name = assigns.row["name"]
+    assigns = assign(assigns, usages: PolicyDraft.usages(assigns.plan, name))
+
+    ~H"""
+    <div class="rule-title">
+      <span class="rule-index">{@index + 1}</span>
+      <strong>{@row["name"]}</strong> <span>{@row["type"]}</span>
+      <code>{Enum.join(@row["values"], ", ")}</code>
+      <small class="rule-refs">References · {Enum.sum(for u <- @usages, do: length(u.fields))}</small>
+    </div>
+    <details :if={@usages != []} class="pf-aliases pf-usages">
+      <summary>
+        Used in {length(@usages)} {if length(@usages) == 1, do: "entry", else: "entries"}
+      </summary>
+      <button
+        :for={u <- @usages}
+        type="button"
+        phx-click={JS.focus(to: "#pf-#{u.kind}-#{u.index}")}
+      >{usage(u)} →</button>
+    </details>
+    """
+  end
+
+  def alias_impact(assigns) do
+    original = Enum.at(assigns.plan["aliases"], assigns.index)
+    usages = PolicyDraft.usages(assigns.plan, original["name"])
+    assigns = assign(assigns, original: original, usages: usages)
+
+    ~H"""
+    <aside :if={@usages != []} class="pf-impact">
+      <strong>Editing {@original["name"]} affects these draft entries</strong>
+      <div :for={u <- @usages}>{usage(u)}</div>
+      <p>Saving updates all references together. Changes that invalidate an entry are rejected.</p>
+    </aside>
+    """
+  end
+
+  defp usage(u) do
+    title = %{"rules" => "Rule", "nat" => "NAT", "forwards" => "Forward"}[u.kind]
+    fields = Enum.map_join(u.fields, ", ", &String.replace(&1, "_", " "))
+    "#{title} #{u.index + 1} · #{String.upcase(u.interface)} · #{fields}"
+  end
+
   def coverage(assigns) do
+    label = %{"rules" => "rule", "nat" => "NAT", "forwards" => "forward"}[assigns.kind]
+
+    heading =
+      case {assigns.kind, assigns.issue.conflict} do
+        {"rules", true} -> "Action conflict"
+        {"rules", false} -> "Redundant rule"
+        {_, true} -> "Translation conflict"
+        {_, false} -> "Redundant translation"
+      end
+
+    assigns = assign(assigns, label: label, heading: heading)
+
     ~H"""
     <div class={["pf-issue", @issue.conflict && "conflict"]}>
-      <strong>{if @issue.conflict, do: "Action conflict", else: "Redundant rule"}</strong>
-      <span>Rule {@issue.prior + 1} already matches this traffic.</span>
+      <strong>{@heading}</strong>
+      <span>{if @label == "NAT", do: @label, else: String.capitalize(@label)} {@issue.prior + 1} already matches this traffic.</span>
       <button
         :if={@issue.conflict and @movable}
         type="button"
         phx-click="promote-rule"
         phx-target={@target}
         phx-value-index={@index}
+        phx-value-kind={@kind}
         phx-value-nonce={@nonce}
-      >Move rule {@index + 1} before {@issue.prior + 1}</button>
+      >Move {@label} {@index + 1} before {@issue.prior + 1}</button>
     </div>
     """
   end
@@ -113,9 +229,15 @@ defmodule GaoSenseWeb.PolicyFlow do
     r = assigns.row
 
     labels =
-      for a <- assigns.aliases, a["name"] in [r["source"], r["destination"], r["port"]], do: a
+      for a <- assigns.aliases,
+          a["name"] in [r["source"], r["destination"], r["port"], r["target"], r["target_port"]],
+          do: a
 
-    assigns = assign(assigns, labels: labels)
+    translated =
+      assigns.kind != "rules" and
+        Enum.any?(labels, &(&1["name"] in [r["port"], r["target"], r["target_port"]]))
+
+    assigns = assign(assigns, labels: labels, translated: translated)
 
     ~H"""
     <div class="pf-flow">
@@ -152,6 +274,8 @@ defmodule GaoSenseWeb.PolicyFlow do
           <small>Forward to</small><code>{@row["target"]}:{@row["target_port"]}</code>
         </div>
       </div>
+      <small :if={@translated} class="pf-resolved">Resolved ·
+      <code>{destination(@row, @aliases)}</code></small>
       <details :if={@labels != []} class="pf-aliases">
         <summary>Show referenced aliases ({length(@labels)})</summary>
         <div :for={a <- @labels}>

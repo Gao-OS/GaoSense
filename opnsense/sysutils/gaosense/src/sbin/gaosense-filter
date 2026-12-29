@@ -1,8 +1,8 @@
 #!/bin/sh
-# Read-only, one-shot firewall, interface and DNS diagnostics. No web or socket entry point.
+# Local diagnostics and optional publication of bounded report snapshots.
 set -eu
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ "$(/usr/bin/id -u)" != 0 ]; then
-    echo 'Usage as root: gaosense-filter ACTION [ARG]' >&2
+    echo 'Usage as root: gaosense-filter ACTION [ARG] | publish pf|policy|unbound' >&2
     exit 64
 fi
 cd /

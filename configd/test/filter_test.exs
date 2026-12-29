@@ -6,7 +6,7 @@ defmodule GaoSense.Configd.FilterTest do
 
   setup_all do
     data =
-      for {"filter." <> name, :local, :filter, options} <- FilterRegistry.definitions() do
+      for {"filter." <> name, _, _, options} <- FilterRegistry.definitions() do
         fields = Enum.map_join(options, "\n", fn {key, value} -> "#{key}:#{value}" end)
         "[#{name}]\n#{fields}\n"
       end

@@ -173,6 +173,7 @@ defmodule GaoSense.Configd.ActionRegistry do
                 GaoSense.Configd.ReconcileRegistry.definitions() ++
                 GaoSense.Configd.MaintenanceRegistry.definitions() ++
                 GaoSense.Configd.ImpactRegistry.definitions() ++
+                GaoSense.Configd.ReviewRegistry.definitions() ++
                 GaoSense.Configd.PreviewRegistry.definitions() ++ @changes ++ @network
   @definitions Enum.reduce(@additional, @standard, fn {name, mode, handler, options}, acc ->
                  [topic, _] = String.split(name, ".", parts: 2)
@@ -223,6 +224,7 @@ defmodule GaoSense.Configd.ActionRegistry do
   # additionally require a byte-identical stock source file and the existing
   # root CLI or separately authenticated, allowlisted watchdog operation.
   @legacy_group ~w(
+    ipfw.flush netflow.flush syslog.reset system.clear.log
     openssh.stop openvpn.stop wireguard.stop ids.drop.alertlog system.flush.config_history unbound.qstats.reset kea.delete.lease
     captiveportal.stop dnsmasq.stop filter.add.table filter.delete.table
     filter.flush.sources filter.flush.states filter.kill.state filter.kill.table
@@ -246,6 +248,10 @@ defmodule GaoSense.Configd.ActionRegistry do
       when (name == "interface.route.del" and options == @route_267) or
              (name == "filter.list.non_mvc_rules" and options == @legacy_267) ->
         :local
+
+      %{source: ^source, mode: :local, handler: :review}
+      when stock_267 and name in ["ids.reload", "ids.update"] ->
+        if GaoSense.Configd.ReviewRegistry.stock_267?(name, options), do: :local, else: :catalog
 
       %{source: ^source, mode: :local, options: expected}
       when stock_267 and name == "wireguard.restart" ->

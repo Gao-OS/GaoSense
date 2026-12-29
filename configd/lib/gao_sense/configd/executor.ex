@@ -18,7 +18,7 @@ defmodule GaoSense.Configd.Executor do
   def invoke(path, name, args) do
     with true <-
            length(args) <= 3 and Enum.all?(args, &(is_binary(&1) and byte_size(&1) in 1..256)),
-         {:ok, catalog} <- Import.load(path),
+         {:ok, catalog, xml_id} <- Import.load_for_dispatch(path),
          row when not is_nil(row) <- Enum.find(catalog.actions, &(&1.name == name)) do
       case ActionRegistry.support(row) do
         :catalog ->
@@ -29,7 +29,12 @@ defmodule GaoSense.Configd.Executor do
 
         scope ->
           %{mode: ^scope, handler: handler} = ActionRegistry.lookup(name)
-          dispatch(handler, name, args, catalog, Path.dirname(path))
+
+          if handler == :published do
+            GaoSense.Configd.Published.invoke(name, args, catalog.imported_at, xml_id)
+          else
+            dispatch(handler, name, args, catalog, Path.dirname(path))
+          end
       end
     else
       nil -> {:error, :unknown_action}
@@ -42,7 +47,7 @@ defmodule GaoSense.Configd.Executor do
        when handler in [:catalog_read, :firmware_public, :system_public],
        do: fresh(GaoSense.Configd.CatalogRead.invoke(name, args))
 
-  defp dispatch(:passive, name, args, _, _),
+  defp dispatch(handler, name, args, _, _) when handler in [:passive, :firmware_cache],
     do: fresh(GaoSense.Configd.Passive.invoke(name, args))
 
   defp dispatch(:observation, name, args, _, _) do

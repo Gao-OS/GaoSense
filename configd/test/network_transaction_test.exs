@@ -245,7 +245,9 @@ defmodule GaoSense.Configd.NetworkTransactionTest do
     dest = Path.join(ctx.backup, "config-00000000000000000001.xml")
     File.write!(dest, @xml)
     # Exhaust the fixed-width sequence. Never overwrite an existing copy.
-    File.write!(Path.join(ctx.backup, "config-" <> String.duplicate("9", 20) <> ".xml"), "keep")
+    last = Path.join(ctx.backup, "config-" <> String.duplicate("9", 20) <> ".xml")
+    File.write!(last, "keep")
+    File.chmod!(last, 0o600)
 
     assert {:error, :backup} =
              NetworkConfig.publish(ctx.source, trial, fn -> flunk("unexpected intent") end, fn ->
@@ -305,16 +307,54 @@ defmodule GaoSense.Configd.NetworkTransactionTest do
     {:ok, op} = Device.prepare(Enum.drop(@args, 2))
     {:ok, trial} = NetworkConfig.prepare(ctx.source, op)
 
-    for fault <- [:enospc, :eio, :erofs] do
+    for fault <- List.duplicate([:enospc, :eio, :erofs], 6) |> List.flatten() do
       assert {:error, _} =
                NetworkConfig.publish(ctx.source, trial, fn -> {:error, fault} end, fn -> true end)
 
       assert File.read!(ctx.xml) == @xml
       assert Path.wildcard(ctx.xml <> ".*") == []
+      assert ["config-00000000000000000001.xml"] = File.ls!(ctx.backup)
     end
 
+    [copy] = Path.wildcard(Path.join(ctx.backup, "config-*.xml"))
+    assert File.read!(copy) == @xml
+    inode = File.stat!(copy).inode
     assert :published = NetworkConfig.publish(ctx.source, trial, fn -> :ok end, fn -> true end)
     assert File.read!(ctx.xml) == @expected
+    assert File.stat!(copy).inode == inode
+    assert [^copy] = Path.wildcard(Path.join(ctx.backup, "config-*.xml"))
+  end
+
+  test "backup retries reject unsafe copies and preserve a different verified preimage", ctx do
+    {:ok, op} = Device.prepare(Enum.drop(@args, 2))
+    {:ok, trial} = NetworkConfig.prepare(ctx.source, op)
+    File.mkdir!(ctx.backup)
+    File.chmod!(ctx.backup, 0o700)
+    last = Path.join(ctx.backup, "config-00000000000000000007.xml")
+    File.ln_s!(ctx.xml, last)
+
+    reject = fn ->
+      assert {:error, :backup} =
+               NetworkConfig.publish(ctx.source, trial, fn -> flunk("unsafe preimage") end, fn ->
+                 true
+               end)
+
+      assert File.read!(ctx.xml) == @xml
+    end
+
+    reject.()
+    File.rm!(last)
+    File.write!(last, @xml)
+    File.chmod!(last, 0o644)
+    reject.()
+    File.chmod!(last, 0o600)
+    File.ln!(last, last <> ".another")
+    reject.()
+    File.rm!(last <> ".another")
+    File.write!(last, @expected)
+    assert :published = NetworkConfig.publish(ctx.source, trial, fn -> :ok end, fn -> true end)
+    assert File.read!(last) == @expected
+    assert File.read!(Path.join(ctx.backup, "config-00000000000000000008.xml")) == @xml
   end
 
   test "identical replacement, permission change and competing edits after intent are never overwritten",

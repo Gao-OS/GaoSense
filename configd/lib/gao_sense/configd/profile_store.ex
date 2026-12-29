@@ -18,7 +18,7 @@ defmodule GaoSense.Configd.ProfileStore do
   import Bitwise, only: [band: 2]
   @keep 16
   @max 16_384
-  @names ~w(unbound dnsmasq kea)
+  @names ~w(unbound dnsmasq kea kea6 radvd)
 
   def store do
     %{
@@ -39,7 +39,7 @@ defmodule GaoSense.Configd.ProfileStore do
       do: deployment(store, ["unbound", dhcp], List.first(args), audit, origin)
 
   def request(store, [op, name | args], audit, origin)
-      when name in @names and
+      when name in ~w(unbound dnsmasq kea) and
              ((op == "profile_preview" and args == []) or
                 (op == "profile_deploy" and length(args) == 1 and byte_size(hd(args)) == 64)),
       do: deployment(store, [name], List.first(args), audit, origin)
@@ -300,6 +300,9 @@ defmodule GaoSense.Configd.ProfileStore do
 
   def command("kea", file), do: {"/usr/local/sbin/kea-dhcp4", ["-t", file]}
 
+  def command("kea6", file), do: {"/usr/local/sbin/kea-dhcp6", ["-t", file]}
+  def command("radvd", file), do: {"/usr/local/sbin/radvd", ["-c", "-C", file]}
+
   defp validate(name, file) do
     {exe, args} = command(name, file)
 
@@ -308,7 +311,7 @@ defmodule GaoSense.Configd.ProfileStore do
       env = for {k, _} <- System.get_env(), k != "PATH", do: {k, nil}
 
       # Cold-starting Kea on a software-emulated Nano takes over six seconds.
-      seconds = if name == "kea", do: "15", else: "6"
+      seconds = if name in ~w(kea kea6), do: "15", else: "6"
 
       case System.cmd("/bin/timeout", ["-k", "1", seconds, exe | args],
              env: env,

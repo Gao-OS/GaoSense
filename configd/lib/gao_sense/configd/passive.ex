@@ -40,6 +40,10 @@ defmodule GaoSense.Configd.Passive do
     code when code in [:unavailable, :too_large, :invalid_parameters] -> {:error, code}
   end
 
+  def operator(name, args, read)
+      when name in ~w(firmware.connection firmware.check firmware.probe),
+      do: GaoSense.Configd.PackagePlan.dispatch(name, args, read)
+
   def operator(name, args, read) when name in @tables, do: ReportRead.dispatch(name, args, read)
 
   def operator(name, args, read) when name in @events or name in @leases,

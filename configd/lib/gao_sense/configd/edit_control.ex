@@ -140,11 +140,11 @@ defmodule GaoSense.Configd.EditControl do
        do: request.(args)
 
   defp dispatch(["profile_plan", service, json] = args, request, _)
-       when service in ~w(unbound dnsmasq kea) and byte_size(json) in 1..4096,
+       when service in ~w(unbound dnsmasq kea kea6 radvd) and byte_size(json) in 1..4096,
        do: request.(args)
 
   defp dispatch(["profile_publish", service, sha, json] = args, request, _)
-       when service in ~w(unbound dnsmasq kea) and byte_size(sha) == 64 and
+       when service in ~w(unbound dnsmasq kea kea6 radvd) and byte_size(sha) == 64 and
               byte_size(json) in 1..4096,
        do: request.(args)
 
@@ -152,7 +152,7 @@ defmodule GaoSense.Configd.EditControl do
     do: request.(args)
 
   defp dispatch(["profile_history", service] = args, request, _)
-       when service in ~w(unbound dnsmasq kea),
+       when service in ~w(unbound dnsmasq kea kea6 radvd),
        do: request.(args)
 
   defp dispatch(["profile_preview", name] = args, request, _)
@@ -172,7 +172,7 @@ defmodule GaoSense.Configd.EditControl do
        do: request.(args)
 
   defp dispatch([op, service, id | rest] = args, request, _)
-       when service in ~w(unbound dnsmasq kea) and
+       when service in ~w(unbound dnsmasq kea kea6 radvd) and
               ((op == "profile_compare" and rest == []) or
                  (op == "profile_restore" and length(rest) == 1 and byte_size(hd(rest)) == 64)) do
     if Regex.match?(~r/\A[1-9][0-9]{0,17}\z/, id),
@@ -188,7 +188,7 @@ defmodule GaoSense.Configd.EditControl do
     do: request.(args)
 
   defp dispatch([verb, rev, kind, target | rest] = args, request, _)
-       when kind in ~w(vlan vip route bridge lagg) and byte_size(rev) in 1..19 and
+       when kind in ~w(vlan vip route bridge lagg interface6 route6) and byte_size(rev) in 1..19 and
               byte_size(target) in 1..64 and
               ((verb == "repair_plan" and rest == []) or
                  (verb == "repair_trial" and length(rest) == 1 and byte_size(hd(rest)) == 64)),

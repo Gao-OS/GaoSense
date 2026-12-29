@@ -45,7 +45,7 @@ defmodule GaoSense.FirewallPlan do
     case type do
       "port" ->
         unless Enum.all?(values, &port?/1), do: throw(:invalid_alias)
-        {name, :port}
+        {name, %{families: [], type: :port, single: length(values) == 1}}
 
       kind when kind in ["host", "network"] ->
         for value <- values do
@@ -54,8 +54,10 @@ defmodule GaoSense.FirewallPlan do
                  do: throw(:invalid_alias)
         end
 
-        {name,
-         Enum.uniq(Enum.map(values, &if(String.contains?(&1, ":"), do: "inet6", else: "inet")))}
+        families =
+          Enum.uniq(Enum.map(values, &if(String.contains?(&1, ":"), do: "inet6", else: "inet")))
+
+        {name, %{families: families, type: kind, single: length(values) == 1}}
 
       _ ->
         throw(:invalid_alias)
@@ -67,23 +69,37 @@ defmodule GaoSense.FirewallPlan do
   defp rule?(row, aliases) do
     fields?(row, ~w(action interface family protocol source destination port)) and
       row["action"] in ["pass", "block"] and row["family"] in ["inet", "inet6"] and
-      row["protocol"] in ["any", "tcp", "udp"] and
+      protocol?(row["family"], row["protocol"]) and
       address?(row["source"], row["family"], aliases) and
       address?(row["destination"], row["family"], aliases) and
       (row["port"] == "any" or
-         (row["protocol"] != "any" and (port?(row["port"]) or aliases[row["port"]] == :port)))
+         (row["protocol"] in ["tcp", "udp"] and
+            (port?(row["port"]) or match?(%{type: :port}, aliases[row["port"]]))))
   end
+
+  defp protocol?("inet", "icmp"), do: true
+  defp protocol?("inet6", "ipv6-icmp"), do: true
+  defp protocol?(_, proto), do: proto in ["any", "tcp", "udp"]
+
+  # A translation must resolve to exactly one operand, before any
+  # family projection. Never select just the first member of a group.
+  defp target?(value, aliases),
+    do: ipv4?(value) or match?(%{type: "host", single: true, families: ["inet"]}, aliases[value])
+
+  defp translation_port?(value, aliases),
+    do: port?(value) or match?(%{type: :port, single: true}, aliases[value])
 
   defp nat?(row, aliases) do
     fields?(row, ~w(interface source destination target)) and
       address?(row["source"], "inet", aliases) and address?(row["destination"], "inet", aliases) and
-      (row["target"] == row["interface"] <> "ip" or ipv4?(row["target"]))
+      (row["target"] == row["interface"] <> "ip" or target?(row["target"], aliases))
   end
 
   defp forward?(row, aliases) do
     fields?(row, ~w(interface protocol source port target target_port)) and
       row["protocol"] in ["tcp", "udp"] and address?(row["source"], "inet", aliases) and
-      port?(row["port"]) and port?(row["target_port"]) and ipv4?(row["target"])
+      translation_port?(row["port"], aliases) and translation_port?(row["target_port"], aliases) and
+      target?(row["target"], aliases)
   end
 
   defp fields?(row, keys) do
@@ -94,7 +110,7 @@ defmodule GaoSense.FirewallPlan do
 
   defp address?(value, family, aliases) do
     value == "any" or Regex.match?(@reference, value) or
-      (is_list(aliases[value]) and family in aliases[value]) or literal?(value, family)
+      (is_map(aliases[value]) and family in aliases[value].families) or literal?(value, family)
   end
 
   defp port?(s),

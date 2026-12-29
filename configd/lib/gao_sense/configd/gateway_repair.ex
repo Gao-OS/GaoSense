@@ -19,7 +19,7 @@ defmodule GaoSense.Configd.GatewayRepair do
   @conflict {:error, :network_config_conflict}
 
   def prepare(s, kind, target)
-      when kind in ~w(vlan vip route bridge lagg) and byte_size(target) in 1..64 do
+      when kind in ~w(vlan vip route bridge lagg interface6 route6) and byte_size(target) in 1..64 do
     with {:ok, xml} <- NetworkConfig.snapshot(s.source),
          {:ok, tree} <- Config.parse(xml),
          [action, dev, value] = args <- NetworkXML.repair_input(tree, kind, target),
@@ -63,7 +63,8 @@ defmodule GaoSense.Configd.GatewayRepair do
           "address" => sha
         } = row
       )
-      when map_size(row) == 4 and action in ~w(vlan-add route-add vip-add bridge-add lagg-add) do
+      when map_size(row) == 4 and
+             action in ~w(vlan-add route-add vip-add bridge-add lagg-add address6-add route6-add) do
     if Enum.all?([before, sha], &(is_binary(&1) and Regex.match?(~r/\A[a-f0-9]{64}\z/, &1))),
       do: NetworkAdapter.validate(op),
       else: @invalid
@@ -77,7 +78,9 @@ defmodule GaoSense.Configd.GatewayRepair do
   defp expected(%{"action" => "vlan-add"} = op),
     do: "#{op["target"]} tag #{op["address"]} 802.1q pcp 0"
 
-  defp expected(%{"action" => "route-add"} = op), do: "#{op["address"]} via #{op["device"]}"
+  defp expected(%{"action" => action} = op) when action in ~w(route-add route6-add),
+    do: "#{op["address"]} via #{op["device"]}"
+
   defp expected(%{"action" => "bridge-add"} = op), do: op["address"] <> " unassigned, down"
 
   defp expected(%{"action" => "lagg-add"} = op) do
@@ -85,10 +88,12 @@ defmodule GaoSense.Configd.GatewayRepair do
     op["address"] <> " primary " <> primary <> " unassigned, down"
   end
 
-  defp expected(%{"action" => "vip-add"} = op), do: op["address"]
+  defp expected(%{"action" => action} = op) when action in ~w(vip-add address6-add),
+    do: op["address"]
 
-  defp compatible?(s, %{"action" => "vip-add"}, xml),
-    do: ProfileDeploy.compatible_dhcp?(s.profiles, xml)
+  defp compatible?(s, %{"action" => action}, xml)
+       when action in ~w(vip-add address6-add route6-add),
+       do: ProfileDeploy.compatible_dhcp?(s.profiles, xml)
 
   defp compatible?(_, _, _), do: true
 

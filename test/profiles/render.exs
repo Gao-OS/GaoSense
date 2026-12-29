@@ -41,7 +41,22 @@ dual_stack =
     %{"start" => "2001:db8:1::100", "end" => "2001:db8:1::100", "dns" => "2001:db8:1::53"}
   ])
 
-for {name, params} <- [{"unbound", dns}, {"dnsmasq", dual_stack}, {"kea", dhcp}] do
+kea6 = %{
+  "interface" => "lan",
+  "lease" => "3600",
+  "dhcp6" => dual_stack["dhcp6"],
+  "delegation" => [%{"prefix" => "2001:db8:2::", "length" => "56", "size" => "64"}]
+}
+
+ra = %{"interface" => "lan", "mode" => "managed", "dns6" => "2001:db8:1::53"}
+
+for {name, params} <- [
+      {"unbound", dns},
+      {"dnsmasq", dual_stack},
+      {"kea", dhcp},
+      {"kea6", kea6},
+      {"radvd", ra}
+    ] do
   {:ok, %{content: content}} = ServiceProfile.render(name, JSON.encode!(params), xml)
   File.write!(Path.join(dir, name), content)
 end

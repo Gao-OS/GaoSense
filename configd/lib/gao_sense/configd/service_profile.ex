@@ -2,7 +2,8 @@ defmodule GaoSense.Configd.ServiceProfile do
   @moduledoc """
   Compile Unbound A and AAAA records and forwarding zones, or DHCPv4 pools and
   reservations with an optional Dnsmasq stateful DHCPv6 range. Unbound and dnsmasq consume
-  include fragments. Kea consumes a full file in manual configuration mode.
+  include fragments. Kea v4, Kea v6 (with optional downstream delegation)
+  and router advertisements each use a separate full configuration.
 
   Lists are complete replacements. The original single-host and single-pool
   wire formats still produce byte-identical files for existing revisions.
@@ -22,10 +23,14 @@ defmodule GaoSense.Configd.ServiceProfile do
   EEx.function_from_file(:defp, :dnsmasq, Path.join(@templates, "service_dnsmasq.eex"), [:pool])
   EEx.function_from_file(:defp, :kea, Path.join(@templates, "service_kea.eex"), [:pool])
 
+  EEx.function_from_file(:defp, :kea6, Path.join(@templates, "service_kea6.eex"), [:pool])
+  EEx.function_from_file(:defp, :radvd, Path.join(@templates, "service_radvd.eex"), [:ra])
+
   @spec render(binary(), map() | binary(), binary()) ::
           {:ok, %{service: binary(), content: binary(), sha256: binary()}}
           | {:error, :invalid_config | :invalid_parameters}
-  def render(service, params, xml) when service in ~w(unbound dnsmasq kea) and is_binary(xml) do
+  def render(service, params, xml)
+      when service in ~w(unbound dnsmasq kea kea6 radvd) and is_binary(xml) do
     with {:ok, fields} <- decode(params),
          {:ok, tree} <- Config.parse(xml) do
       # Omit blank EEx control lines, keeping the final LF of historical files.
@@ -60,6 +65,41 @@ defmodule GaoSense.Configd.ServiceProfile do
 
   defp decode(params) when is_map(params) and map_size(params) in 2..7, do: {:ok, params}
   defp decode(_), do: {:error, :invalid_parameters}
+
+  defp compile(
+         "kea6",
+         %{"interface" => id, "lease" => lease, "dhcp6" => [_], "delegation" => pd} = fields,
+         tree
+       )
+       when map_size(fields) == 4 do
+    {nic, device} = assignment(tree, id)
+    pool = dhcp6("kea6", fields, tree, nic)
+
+    kea6(
+      Map.merge(pool, %{
+        device: device,
+        network: network64(ipv6(pool.router)),
+        lease: seconds(lease, 600..604_800),
+        delegation: delegation(pd, tree, pool.dns)
+      })
+    )
+  end
+
+  defp compile("radvd", %{"interface" => id, "mode" => mode, "dns6" => dns} = fields, tree)
+       when map_size(fields) == 3 and mode in ~w(managed assisted slaac) do
+    {nic, device} = assignment(tree, id)
+    "64" = field(nic, "subnetv6")
+    router = ipv6(field(nic, "ipaddrv6"))
+    true = host64(router) > 0
+    if dnsmasq_possible?(tree), do: check_ra(tree)
+
+    for entry <- Config.select(tree, ~w(OPNsense radvd entries)),
+        field(entry, "interface") == id do
+      "0" = field(entry, "enabled")
+    end
+
+    radvd(%{device: device, network: network64(router), mode: mode, dns: text6(ipv6(dns))})
+  end
 
   defp compile("unbound", %{"domain" => _} = host, tree),
     do: compile("unbound", %{"hosts" => [host], "forwards" => []}, tree)
@@ -168,8 +208,8 @@ defmodule GaoSense.Configd.ServiceProfile do
 
   defp dhcp6(_, fields, _, _) when not is_map_key(fields, "dhcp6"), do: nil
 
-  defp dhcp6("dnsmasq", %{"dhcp6" => [row], "interface" => id}, tree, nic)
-       when map_size(row) == 3 do
+  defp dhcp6(service, %{"dhcp6" => [row], "interface" => id}, tree, nic)
+       when service in ~w(dnsmasq kea6) and map_size(row) == 3 do
     %{"start" => first, "end" => last, "dns" => dns} = row
     "64" = field(nic, "subnetv6")
     router = ipv6(field(nic, "ipaddrv6"))
@@ -183,9 +223,38 @@ defmodule GaoSense.Configd.ServiceProfile do
 
     # Allow exactly one DHCPv6 provider. A competing constructor or RA
     # could claim this prefix even if no literal start address overlaps.
-    flags = values(tree, [~w(OPNsense Kea dhcp6 general enabled), ~w(dnsmasq dhcp enable_ra)])
-    true = Enum.all?(flags, &(&1 == "0"))
+    true = Enum.all?(values(tree, [~w(OPNsense Kea dhcp6 general enabled)]), &(&1 == "0"))
     [] = Config.select(tree, ["dhcpdv6", id, "enable"])
+    if service == "dnsmasq" or dnsmasq_possible?(tree), do: check_dnsmasq6(tree)
+
+    for address <- [resolver | local_ipv6(tree)] ++ reserved6(tree) do
+      false = address >= low and address <= high
+      # A Dnsmasq binding like [::42] inherits the network prefix.
+      false = prefix64(address) == {0, 0, 0, 0} and host64(address) in host64(low)..host64(high)
+    end
+
+    %{first: text6(low), last: text6(high), dns: text6(resolver), router: text6(router)}
+  end
+
+  # A disabled stock service retains its LAN constructor and RA defaults.
+  # Only an explicit off switch makes them inert for the independent profiles.
+  defp dnsmasq_possible?(tree) do
+    case Config.select(tree, ["dnsmasq"]) do
+      [section] -> field(section, "enable") != "0"
+      _ -> true
+    end
+  end
+
+  defp check_ra(tree) do
+    true =
+      Enum.all?(
+        Config.select(tree, ~w(dnsmasq dhcp enable_ra)),
+        &(String.trim(Config.text(&1)) == "0")
+      )
+  end
+
+  defp check_dnsmasq6(tree) do
+    check_ra(tree)
 
     for range <- Config.select(tree, ~w(dnsmasq dhcp_ranges)) do
       true = field(range, "constructor") in [nil, ""]
@@ -197,22 +266,81 @@ defmodule GaoSense.Configd.ServiceProfile do
         field(option, "option6") == "23" do
       true = field(option, "tag") in [nil, ""] and field(option, "interface") in [nil, ""]
     end
+  end
 
-    reserved =
-      values(tree, [
-        ~w(dnsmasq hosts ip),
-        ~w(OPNsense Kea dhcp6 reservations reservation ip_address),
-        ~w(OPNsense Gateways gateway_item gateway),
-        ~w(gateways gateway_item gateway)
-      ])
+  defp network64({a, b, c, d, _, _, _, _}), do: text6({a, b, c, d, 0, 0, 0, 0})
 
-    for address <- [resolver | local_ipv6(tree)] ++ addresses6(reserved) do
-      false = address >= low and address <= high
-      # A Dnsmasq binding like [::42] inherits the network prefix.
-      false = prefix64(address) == {0, 0, 0, 0} and host64(address) in host64(low)..host64(high)
+  # PD is a separate routed aggregate. Test whole networks for intersection,
+  # including the case where a directly connected subnet contains our pool.
+  defp delegation([], _, _), do: []
+
+  defp delegation([%{"prefix" => ip, "length" => length, "size" => size} = row], tree, dns)
+       when map_size(row) == 3 do
+    prefix = ipv6(ip)
+    bits = seconds(length, 48..63)
+    delegated = seconds(size, (bits + 1)..64)
+    {base, last} = interval(prefix, bits)
+    ^base = integer6(prefix)
+
+    for {address, width} <- [{ipv6(dns), 128} | occupied6(tree)] do
+      {first, stop} = interval(address, width)
+      true = stop < base or first > last
     end
 
-    %{first: text6(low), last: text6(high), dns: text6(resolver), router: text6(router)}
+    [%{"prefix" => text6(prefix), "prefix-len" => bits, "delegated-len" => delegated}]
+  end
+
+  defp occupied6(tree) do
+    [interfaces] = Config.select(tree, ["interfaces"])
+    links = for %Config{} = nic <- interfaces.content, do: {nic, "ipaddrv6", "subnetv6"}
+    vips = for vip <- Config.select(tree, ~w(virtualip vip)), do: {vip, "subnet", "subnet_bits"}
+
+    connected =
+      for {node, key, mask} <- links ++ vips,
+          ip = field(node, key),
+          is_binary(ip) and String.contains?(ip, ":") do
+        {:ok, address} = :inet.parse_ipv6strict_address(String.to_charlist(ip))
+        {address, seconds(field(node, mask) || "128", 1..128)}
+      end
+
+    routes =
+      values(tree, [
+        ~w(staticroutes route network),
+        ~w(OPNsense Kea dhcp6 reservations reservation prefix),
+        ~w(OPNsense Kea dhcp6 subnets subnet6 subnet)
+      ])
+
+    routed =
+      for cidr <- routes, String.contains?(cidr, ":"), cidr != "::/0" do
+        [ip, width] = String.split(cidr, "/")
+        {ipv6(ip), seconds(width, 1..128)}
+      end
+
+    pools =
+      for pool <- Config.select(tree, ~w(OPNsense Kea dhcp6 pd_pools pd_pool)) do
+        {ipv6(field(pool, "prefix")), seconds(field(pool, "prefix_len"), 1..128)}
+      end
+
+    connected ++ routed ++ pools ++ Enum.map(reserved6(tree), &{&1, 128})
+  end
+
+  defp reserved6(tree) do
+    values(tree, [
+      ~w(dnsmasq hosts ip),
+      ~w(OPNsense Kea dhcp6 reservations reservation ip_address),
+      ~w(OPNsense Gateways gateway_item gateway),
+      ~w(gateways gateway_item gateway)
+    ])
+    |> addresses6()
+  end
+
+  defp integer6(addr),
+    do: :binary.decode_unsigned(for word <- Tuple.to_list(addr), into: <<>>, do: <<word::16>>)
+
+  defp interval(address, bits) do
+    width = Integer.pow(2, 128 - bits)
+    base = div(integer6(address), width) * width
+    {base, base + width - 1}
   end
 
   defp prefix64({a, b, c, d, _, _, _, _}), do: {a, b, c, d}

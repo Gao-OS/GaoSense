@@ -394,7 +394,7 @@ defmodule GaoSense.Configd.ProfileDeploy do
 
   @doc false
   def compatible_dhcp?(store, xml) do
-    Enum.all?(~w(dnsmasq kea), fn name ->
+    Enum.all?(~w(dnsmasq kea kea6 radvd), fn name ->
       sub = member(store, name)
 
       case journal(sub) do

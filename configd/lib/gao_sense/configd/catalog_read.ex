@@ -122,6 +122,9 @@ defmodule GaoSense.Configd.CatalogRead do
     %{properties: properties, files: files}
   end
 
+  @doc false
+  def read_rulesets, do: read(:rulesets)
+
   defp read({:locale, name}), do: System.get_env(name)
 
   defp read({kind, _} = key) when kind in [:pkg_info, :remote_packages, :annotations],

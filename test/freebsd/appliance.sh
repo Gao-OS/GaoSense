@@ -219,7 +219,7 @@ test "$(wc -l < /var/run/gaosense-test-events | tr -d ' ')" = 2
 # The installed release must have no dependency on PHP or Python.
 (
   umask 022
-  for p in /usr/local/sbin/dnsmasq /usr/local/sbin/unbound-control \
+  for p in /usr/local/sbin/dnsmasq /usr/local/sbin/unbound-control /usr/local/sbin/unbound-checkconf \
            /usr/local/share/GeoIP/alias.stats /usr/local/opnsense/contrib \
            /usr/local/opnsense/changelog /usr/local/etc/ssl/ext_sources \
            /usr/local/opnsense/service/templates/OPNsense/Syslog/local \
@@ -273,10 +273,22 @@ esac
 OPTIONS
   cat > /usr/local/sbin/unbound-control <<'CONTROL'
 #!/bin/sh
-[ "$*" = '-c /var/unbound/unbound.conf stats_noreset' ] || exit 1
-echo 'total.num.queries=73'
+[ "$#" = 3 ] && [ "$1" = -c ] && [ "$2" = /var/unbound/unbound.conf ] || exit 1
+case "$3" in
+  stats_noreset) echo 'total.num.queries=73' ;;
+  dump_cache) echo 'private.example. 30 IN TXT private' ;;
+  dump_infra) echo '192.0.2.1 private.example. ttl 10 rtt 4' ;;
+  list_local_data) echo 'public.example. 60 IN TXT private' ;;
+  list_local_zones) echo 'example.invalid. static' ;;
+  list_insecure) echo 'example.invalid.' ;;
+  *) exit 1 ;;
+esac
 CONTROL
-  chmod 0755 /usr/local/sbin/dnsmasq /usr/local/sbin/unbound-control
+  cat > /usr/local/sbin/unbound-checkconf <<'CHECK'
+#!/bin/sh
+test "$*" = /var/unbound/unbound.conf
+CHECK
+  chmod 0755 /usr/local/sbin/dnsmasq /usr/local/sbin/unbound-control /usr/local/sbin/unbound-checkconf
   /usr/local/sbin/gaosense-filter unbound.stats | grep -qF '"total.num.queries":"73"'
   if /usr/local/sbin/gaosense-filter unbound.stats reset; then exit 1; fi
   /usr/local/sbin/gaosense-filter firmware.changelog.current | grep -qF '"26.7.1"'
@@ -293,14 +305,35 @@ CONTROL
   if /usr/local/sbin/gaosense-filter interface.loopback.configure apply; then exit 1; fi
   cmp "$fixture/etc/config.xml.sample" /conf/config.xml
   /usr/local/sbin/gaosense-filter filter.list.legacy_rules | grep -qF '[]'
+  /usr/local/sbin/gaosense-filter ids.install.rules | grep -qF '"overrides":1'
+  /usr/local/sbin/gaosense-filter syslog.archive | grep -qF '"preserve":31'
+  /usr/local/sbin/gaosense-filter netflow.flush | grep -qF '"files":2'
+  if /usr/local/sbin/gaosense-filter publish ../pf; then exit 1; fi
+  /usr/local/sbin/gaosense-filter publish policy | grep -qF '"published":3'
+  /usr/local/sbin/gaosense-filter publish unbound | grep -qF '"published":7'
+  for group in policy unbound; do
+    report=/var/run/gaosense-reports-$group.json
+    test "$(stat -f '%u:%g:%Lp' "$report")" = "0:$gid:640"
+    if grep -q private "$report"; then exit 1; fi
+  done
 )
+configd_eval _gsconfigd '
+  {:error, :eacces} = File.read("/conf/config.xml")
+  {:ok, %{value: []}} = GaoSense.Configd.Executor.invoke(
+    GaoSense.Configd.Import.destination(), "filter.list.legacy_rules", [])
+'
 configd_eval _gaosense "$(cat "$root/test/freebsd/actions.exs")"
 # No privilege fallback when the underlying file becomes private.
 chmod 0600 /var/db/kea/kea-leases4.csv
 configd_eval _gaosense '
   {:error, :unavailable} = GaoSense.Configd.Client.invoke("kea.list.leases4")
 '
-rm /usr/local/sbin/dnsmasq /usr/local/sbin/unbound-control
+"$importer"
+configd_eval _gaosense '
+  {:error, :unavailable} = GaoSense.Configd.Client.invoke("filter.list.legacy_rules")
+  {:error, :unavailable} = GaoSense.Configd.Client.invoke("unbound.stats")
+'
+rm /usr/local/sbin/dnsmasq /usr/local/sbin/unbound-control /usr/local/sbin/unbound-checkconf /tmp/pkg_upgrade.json
 rm /usr/local/bin/rrdtool /usr/local/sbin/ntpq /tmp/pkg_upgrade.progress
 rm /var/cache/opnsense-update/.update.log /var/log/suricata/eve.json
 rmdir /var/cache/opnsense-update /var/log/suricata
@@ -396,6 +429,17 @@ rm "$confdir/actions_system.conf"
 echo "Invalid XML and conflicting action overlays preserved the prior snapshot"
 if /usr/local/etc/rc.d/gaosense_gateway enabled; then exit 1; fi
 sh test/freebsd/filter_checks.sh --ephemeral-ci || failed=1
+configd_eval _gaosense '
+  alias GaoSense.Configd.Client
+  {:ok, %{value: %{"enabled" => true}}} = Client.invoke("filter.diag.info")
+  {:ok, %{value: %{"used" => 0}}} = Client.invoke("filter.diag.state_size")
+  {:ok, %{value: %{"details" => %{"gs_diag" => 1}}}} = Client.invoke("filter.diag.table_size")
+  {:ok, %{value: ["gs_diag"]}} = Client.invoke("filter.list.tables")
+  {:ok, %{value: %{"nodes" => _}}} = Client.invoke("filter.list.pfsync")
+  {:ok, %{value: ["123456789abcdef0123456789abcdef0"]}} = Client.invoke("filter.list.rule_ids")
+  {:ok, %{value: %{"123456789abcdef0123456789abcdef0" => %{"pf_rules" => 1}}}} =
+    Client.invoke("filter.rule.stats")
+' || failed=1
 # Test the independent gateway watchdog while the other two services
 # are repeatedly restarted. Each network change is confined to a VNET.
 sh test/freebsd/gateway_checks.sh --ephemeral-ci &
@@ -505,6 +549,9 @@ check_console delegated
 wait "$gateway_job" || failed=1
 test "$failed" -eq 0
 pkg delete -y os-gaosense
+for report in pf policy unbound; do
+  test ! -e "/var/run/gaosense-reports-$report.json"
+done
 test ! -e /usr/local/sbin/gaosense-gateway
 test ! -e /usr/local/etc/rc.d/gaosense_gateway
 test ! -e /usr/local/sbin/gaosense-pf

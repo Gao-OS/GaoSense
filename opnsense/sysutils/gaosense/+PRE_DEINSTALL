@@ -11,4 +11,8 @@ for rc in /usr/local/etc/rc.d/gaosense_kea /usr/local/etc/rc.d/gaosense /usr/loc
         "$rc" onestop || result=1
     fi
 done
+# Drop root-published report snapshots before a service GID can be reused.
+for report in pf policy unbound; do
+    rm -f "/var/run/gaosense-reports-$report.json" || result=1
+done
 exit "$result"

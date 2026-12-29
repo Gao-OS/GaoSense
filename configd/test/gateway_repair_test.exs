@@ -20,6 +20,10 @@ defmodule GaoSense.Configd.GatewayRepairTest do
   <gateway>192.0.2.254</gateway><ipprotocol>inet</ipprotocol></gateway_item></Gateways></OPNsense></opnsense>
   """
   @actions """
+  [reconfigure]
+  command:/usr/local/etc/rc.configure_interface
+  parameters:%s
+  type:script
   [bridge.configure]
   command:/usr/local/opnsense/scripts/interfaces/reconfigure_bridges.php
   type:script
@@ -49,14 +53,23 @@ defmodule GaoSense.Configd.GatewayRepairTest do
        \tether 02:01:02:03:04:05
        \tinet 192.0.2.1/24 broadcast 192.0.2.255
        """ <>
+         (get(:ip6) || "") <>
          Enum.map_join(1..4, fn n ->
            "em#{n}: flags=8802<BROADCAST,SIMPLEX,MULTICAST> metric 0 mtu 1500\n\tether 02:02:02:02:02:0#{n}\n"
          end) <> get(:extra)}
     end
 
+    defp probe("/usr/bin/netstat", ~w(-rWn -f inet6 --libxo json)) do
+      table("Internet6", "2001:db8:1::/64")
+    end
+
     defp probe("/usr/bin/netstat", ~w(-rWn -f inet --libxo json)) do
+      table("Internet", "192.0.2.0/24")
+    end
+
+    defp table(family, destination) do
       row = %{
-        "destination" => "192.0.2.0/24",
+        "destination" => destination,
         "flags" => "U",
         "gateway" => "link#2",
         "mtu" => 1500,
@@ -64,7 +77,7 @@ defmodule GaoSense.Configd.GatewayRepairTest do
         "interface-name" => "em0"
       }
 
-      family = %{"address-family" => "Internet", "rt-entry" => [row]}
+      family = %{"address-family" => family, "rt-entry" => [row]}
 
       {:ok,
        JSON.encode!(%{
@@ -88,6 +101,7 @@ defmodule GaoSense.Configd.GatewayRepairTest do
   end
 
   @resources [
+    {"interface6", "em0", ~w(address6-add em0 2001:db8:1::1/64), "2001:db8:1::1/64"},
     {"bridge", "bridge13", ~w(bridge-add bridge13 em1,em2), "em1,em2 unassigned, down"},
     {"lagg", "lagg13", ~w(lagg-add lagg13 em3,em4), "em3,em4 primary em3 unassigned, down"},
     {"vlan", "vlan0.43", ~w(vlan-add em0 43), "em0 tag 43 802.1q pcp 0"},
@@ -234,6 +248,70 @@ defmodule GaoSense.Configd.GatewayRepairTest do
     refute_received {:apply, _}
     refute_received {:undo, _}
     assert File.read!(ctx.config_path) == ctx.xml
+  end
+
+  test "static IPv6 repair refuses ambiguous XML, dynamic ownership, stale reviews and live addresses",
+       ctx do
+    pid = start(ctx)
+    plan = ~w(repair_plan 0 interface6 em0)
+    assert {:ok, %{sha256: sha}} = Gateway.request(pid, plan)
+
+    for fragment <- [
+          "<ipaddrv6>2001:db8:1::9</ipaddrv6>",
+          "<track6-interface>wan</track6-interface>",
+          "<gatewayv6>ISP</gatewayv6>"
+        ] do
+      xml = String.replace(ctx.xml, "</lan>", fragment <> "</lan>")
+      :ok = PrivateFiles.replace(ctx.config_path, xml)
+      assert {:error, _} = Gateway.request(pid, plan)
+    end
+
+    :ok = PrivateFiles.replace(ctx.config_path, ctx.xml <> "\n")
+
+    assert {:error, :stale_preview} =
+             Gateway.request(pid, ~w(repair_trial 0 interface6 em0) ++ [sha])
+
+    :ok = PrivateFiles.replace(ctx.config_path, ctx.xml)
+
+    for addr <- ["2001:db8:1::1", "2001:db8:1::20"] do
+      Host.set(%{ip6: "\tinet6 #{addr} prefixlen 64\n"})
+      assert {:error, _} = Gateway.request(pid, plan)
+    end
+
+    refute_received {:apply, _}
+  end
+
+  test "owned IPv6 route repair rechecks its gateway, expires, and recovers across restarts",
+       ctx do
+    Host.set(%{ip6: "\tinet6 2001:db8:1::1 prefixlen 64\n"})
+    gw = %{"action" => "gateway6-add", "target" => "GS_TEST6", "address" => "2001:db8:1::2"}
+    assert {:ok, op} = Host.prepare(~w(route6-add 2001:db8:2::/64 2001:db8:1::2))
+    assert {:ok, xml} = NetworkXML.edit_batch(ctx.xml, [gw, op])
+    pid = start(ctx)
+    plan = ~w(repair_plan 0 route6 2001:db8:2::/64)
+
+    for altered <- [
+          String.replace(xml, "GaoSense", "foreign"),
+          String.replace(xml, "inet6", "inet"),
+          String.replace(xml, "<interface>lan", "<interface>opt2")
+        ] do
+      :ok = PrivateFiles.replace(ctx.config_path, altered)
+      assert {:error, _} = Gateway.request(pid, plan)
+    end
+
+    :ok = PrivateFiles.replace(ctx.config_path, xml)
+    assert {:error, _} = Gateway.request(pid, ~w(repair_plan 0 route 2001:db8:2::/64))
+    assert {:ok, %{sha256: sha, expected: "2001:db8:1::2 via em0"}} = Gateway.request(pid, plan)
+    trial = ~w(repair_trial 0 route6 2001:db8:2::/64) ++ [sha]
+    assert {:ok, _} = Gateway.request(pid, trial)
+    :sys.replace_state(pid, &%{&1 | deadline: System.monotonic_time(:millisecond) - 1})
+    assert {:ok, %{pending: nil}} = Gateway.request(pid, ["status"])
+    assert_received {:undo, ^op}
+    assert {:ok, _} = Gateway.request(pid, trial)
+    assert :ok = stop_supervised(Gateway)
+    start(ctx)
+    assert_receive {:undo, ^op}, 1_000
+    assert File.read!(ctx.config_path) == xml
   end
 
   test "rejects reassigned, altered or busy members on a missing clone", ctx do

@@ -1,0 +1,103 @@
+{
+  "version": 1,
+  "aliases": [
+    {
+      "name": "inside",
+      "type": "network",
+      "values": [
+        "192.168.1.0/24"
+      ]
+    },
+    {
+      "name": "mgmt",
+      "type": "port",
+      "values": [
+        "443"
+      ]
+    },
+    {
+      "name": "client",
+      "type": "host",
+      "values": [
+        "192.168.1.2"
+      ]
+    },
+    {
+      "name": "egress",
+      "type": "host",
+      "values": [
+        "192.0.2.1"
+      ]
+    },
+    {
+      "name": "public_tls",
+      "type": "port",
+      "values": [
+        "9443"
+      ]
+    },
+    {
+      "name": "private_tls",
+      "type": "port",
+      "values": [
+        "8443"
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "action": "block",
+      "interface": "lan",
+      "family": "inet",
+      "protocol": "tcp",
+      "source": "client",
+      "destination": "lanip",
+      "port": "mgmt"
+    },
+    {
+      "action": "pass",
+      "interface": "lan",
+      "family": "inet",
+      "protocol": "tcp",
+      "source": "inside",
+      "destination": "192.0.2.9",
+      "port": "8080"
+    },
+    {
+      "action": "pass",
+      "interface": "wan",
+      "family": "inet",
+      "protocol": "tcp",
+      "source": "192.0.2.9",
+      "destination": "client",
+      "port": "private_tls"
+    },
+    {
+      "action": "pass",
+      "interface": "lan",
+      "family": "inet",
+      "protocol": "icmp",
+      "source": "inside",
+      "destination": "lanip",
+      "port": "any"
+    }
+  ],
+  "nat": [
+    {
+      "interface": "wan",
+      "source": "inside",
+      "destination": "any",
+      "target": "egress"
+    }
+  ],
+  "forwards": [
+    {
+      "interface": "wan",
+      "protocol": "tcp",
+      "source": "any",
+      "port": "public_tls",
+      "target": "client",
+      "target_port": "private_tls"
+    }
+  ]
+}

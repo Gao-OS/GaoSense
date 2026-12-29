@@ -275,22 +275,46 @@ defmodule GaoSense.Configd.NetworkConfig do
       serial = String.pad_leading(Integer.to_string(last + 1), 20, "0")
       dest = Path.join(dir, "config-#{serial}.xml")
 
-      with true <- byte_size(serial) == 20,
-           :ok <- temporary(dest, xml, nil, 0o600, &File.rename(&1, dest)),
-           :ok <- sync_dir(dir),
-           true <-
-             copies |> Enum.drop(@history - 1) |> Enum.all?(&(File.rm(Path.join(dir, &1)) == :ok)) do
-        sync_dir(dir)
+      with {:ok, saved?} <- saved_preimage?(copies, dir, uid, xml),
+           :ok <- store_preimage(saved?, serial, dest, xml),
+           :ok <- sync_dir(dir) do
+        prune(dir, Enum.drop(copies, if(saved?, do: @history, else: @history - 1)))
       else
         _ -> {:error, :backup}
       end
     end
   end
 
+  # A durable preimage can outlive a failed journal write or a lost
+  # deadline. Reuse only the newest copy after checking its identity,
+  # permissions and full contents. Retries must not evict older revisions.
+  defp saved_preimage?([], _, _, _), do: {:ok, false}
+
+  defp saved_preimage?([latest | _], dir, uid, xml) do
+    with {:ok, bytes, _} <- read(%{path: Path.join(dir, latest), uid: uid}, [0o600]) do
+      {:ok, bytes == xml}
+    end
+  end
+
+  defp store_preimage(true, _, _, _), do: :ok
+
+  defp store_preimage(false, serial, dest, xml) when byte_size(serial) == 20,
+    do: temporary(dest, xml, nil, 0o600, &File.rename(&1, dest))
+
+  defp store_preimage(_, _, _, _), do: {:error, :backup}
+
+  defp prune(_, []), do: :ok
+
+  defp prune(dir, expired) do
+    if Enum.all?(expired, &(File.rm(Path.join(dir, &1)) == :ok)),
+      do: sync_dir(dir),
+      else: {:error, :backup}
+  end
+
   defp private_dir(dir, uid) do
     case File.mkdir(dir) do
       :ok ->
-        File.chmod(dir, 0o700)
+        with :ok <- File.chmod(dir, 0o700), do: sync_dir(Path.dirname(dir))
 
       {:error, :eexist} ->
         case File.lstat(dir) do

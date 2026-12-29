@@ -451,7 +451,7 @@ defmodule GaoSenseWeb.EditTrialTest do
     assert trial |> decision("confirm") |> reply(:ok) |> render() =~ "Change confirmed"
   end
 
-  test "bridge and failover repairs bind to both members while IPv6 drift remains read-only", %{
+  test "missing links, static IPv6 addresses and routes require an exact approved repair", %{
     panel: p
   } do
     for {kind, target, expected} <- [
@@ -474,18 +474,62 @@ defmodule GaoSenseWeb.EditTrialTest do
       args = Map.put(Map.take(row, ~w(kind target)), "nonce", open.assigns.gate.nonce)
       selected = event(open, "repair-select", args)
 
-      if kind in ["lagg", "bridge"] do
-        assert render(selected) =~ "down state"
-        waiting = decision(selected, "repair_plan")
-        plan = row |> Map.delete("state") |> Map.merge(%{"revision" => 7, "sha256" => @digest})
-        refute reply(waiting, {:ok, %{plan | "expected" => "other"}}).assigns.gate.digest
+      case kind do
+        "interface6" -> assert render(selected) =~ "saved IPv6 address"
+        "route6" -> assert render(selected) =~ "IPv6 destination"
+        _ -> assert render(selected) =~ "down state"
+      end
 
-        assert reply(waiting, {:ok, plan})
-               |> decision("repair_trial")
-               |> reply(@trial)
-               |> render() =~ "Restore #{kind} #{target}"
-      else
-        assert selected == open
+      waiting = decision(selected, "repair_plan")
+      plan = row |> Map.delete("state") |> Map.merge(%{"revision" => 7, "sha256" => @digest})
+      refute reply(waiting, {:ok, %{plan | "expected" => "other"}}).assigns.gate.digest
+
+      assert exchange(["repair_plan", "7", kind, target], [1, "ok", plan]) == {:ok, plan}
+
+      assert reply(waiting, {:ok, plan})
+             |> decision("repair_trial")
+             |> reply(@trial)
+             |> render() =~ "Restore #{kind} #{target}"
+    end
+  end
+
+  test "IPv6 repair rejects changed, duplicate, partial or unsupported observations", %{panel: p} do
+    for {kind, target, expected} <- [
+          {"interface6", "igb0", "2001:db8::1/64"},
+          {"route6", "2001:db8:2::/64", "2001:db8::2 via igb0"}
+        ] do
+      row = %{
+        "kind" => kind,
+        "target" => target,
+        "actual" => "Absent",
+        "expected" => expected,
+        "state" => "drift"
+      }
+
+      report = %{GaoSenseWeb.DriftReport.sample() | "revision" => 7, "items" => [row]}
+
+      for bad <- [
+            %{report | "truncated" => true},
+            %{report | "items" => [row, row]},
+            %{report | "items" => [%{row | "actual" => "Changed"}]},
+            %{report | "items" => [%{row | "expected" => "invalid"}]},
+            %{
+              report
+              | "items" => [
+                  %{
+                    row
+                    | "target" => if(kind == "route6", do: "2001:db8:2::1/64", else: "igb0;other")
+                  }
+                ]
+            }
+          ] do
+        assert {:ok, ^bad} = GaoSenseWeb.DriftReport.decode(bad)
+        open = p |> section("drift") |> decision("drift") |> reply({:ok, bad})
+
+        args =
+          Map.put(Map.take(hd(bad["items"]), ~w(kind target)), "nonce", open.assigns.gate.nonce)
+
+        refute event(open, "repair-select", args).assigns.gate.repair
         refute render(open) =~ "Review repair"
       end
     end

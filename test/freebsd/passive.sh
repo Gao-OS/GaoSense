@@ -54,3 +54,7 @@ cat >/var/db/kea/kea-leases6.csv <<'CSV'
 address,duid,valid_lifetime,expire,subnet_id,lease_type,prefix_len,state
 2001:db8::,private,7200,1700000000,2,2,56,0
 CSV
+[ ! -e /tmp/pkg_upgrade.json ] && [ ! -L /tmp/pkg_upgrade.json ] || exit 1
+cat >/tmp/pkg_upgrade.json <<'PLAN'
+{"api_version":"2","connection":"ok","repository":"ok","last_check":"fixture","needs_reboot":"0","new_packages":[],"upgrade_packages":[],"downgrade_packages":[],"remove_packages":[],"reinstall_packages":[],"mirror":"private"}
+PLAN

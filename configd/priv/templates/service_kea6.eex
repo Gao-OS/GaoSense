@@ -1,0 +1,16 @@
+{
+  "Dhcp6": {
+    "interfaces-config": {"interfaces": [<%= JSON.encode!(pool.device) %>], "service-sockets-require-all": true},
+    "lease-database": {"type": "memfile", "persist": true},
+    "valid-lifetime": <%= pool.lease %>,
+    "preferred-lifetime": <%= div(pool.lease, 2) %>,
+    "subnet6": [{
+      "id": 1,
+      "interface": <%= JSON.encode!(pool.device) %>,
+      "subnet": "<%= pool.network %>/64",
+      "pools": [{"pool": "<%= pool.first %> - <%= pool.last %>"}],
+      "pd-pools": <%= JSON.encode!(pool.delegation) %>,
+      "option-data": [{"name": "dns-servers", "data": "<%= pool.dns %>"}]
+    }]
+  }
+}

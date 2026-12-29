@@ -99,6 +99,11 @@ defmodule GaoSense.Configd.MaintenanceRegistry do
 
   defp entry(name, handler, command, params, type \\ "script", extra \\ %{}) do
     opts = %{"command" => command, "type" => type, "parameters" => params}
-    {name, :local, handler, Map.merge(opts, extra)}
+
+    if name in ~w(firmware.connection firmware.check firmware.probe) do
+      {name, :native, :firmware_cache, Map.merge(opts, extra)}
+    else
+      {name, :local, handler, Map.merge(opts, extra)}
+    end
   end
 end

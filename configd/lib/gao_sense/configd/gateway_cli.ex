@@ -59,7 +59,9 @@ defmodule GaoSense.Configd.GatewayCLI do
     do: is_binary(sha) and byte_size(sha) == 64 and valid_args?(["bundle_plan", rev, json])
 
   defp valid_args?(["profile_plan", name, json]),
-    do: name in ~w(kea unbound dnsmasq) and is_binary(json) and byte_size(json) in 1..4096
+    do:
+      name in ~w(kea kea6 radvd unbound dnsmasq) and is_binary(json) and
+        byte_size(json) in 1..4096
 
   defp valid_args?(["profile_publish", name, sha, json]),
     do: is_binary(sha) and byte_size(sha) == 64 and valid_args?(["profile_plan", name, json])

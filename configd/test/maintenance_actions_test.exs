@@ -71,7 +71,8 @@ defmodule GaoSense.Configd.MaintenanceActionsTest do
     no_probe = fn _ -> flunk("unexpected probe") end
 
     for {name, row} <- defs do
-      assert Actions.mode(name, row) == :local
+      cached = name in ~w(firmware.check firmware.connection firmware.probe)
+      assert Actions.mode(name, row) == if(cached, do: :native, else: :local)
       assert Actions.mode(name, %{row | source: "actions_other.conf"}) == :catalog
 
       for field <- ~w(parameters command allowed_groups errors type extra cache_ttl) do
@@ -80,8 +81,10 @@ defmodule GaoSense.Configd.MaintenanceActionsTest do
         assert {:error, :denied} = Filter.invoke(name, [], Map.put(defs, name, changed), no_probe)
       end
 
-      assert [1, "error", "local_only"] =
-               Protocol.handle(JSON.encode!([1, "compat.invoke", name, []]), path)
+      {args, code} = if cached, do: {["apply"], "invalid_parameters"}, else: {[], "local_only"}
+
+      assert [1, "error", ^code] =
+               Protocol.handle(JSON.encode!([1, "compat.invoke", name, args]), path)
                |> JSON.decode!()
 
       for arg <- ["--help", "../x", "x\n", "a;b", String.duplicate("a", 258)] do

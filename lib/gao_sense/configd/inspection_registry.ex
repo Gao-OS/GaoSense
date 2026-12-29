@@ -41,10 +41,15 @@ defmodule GaoSense.Configd.InspectionRegistry do
       for {name, script, args, extra} <- @inspections do
         fields = options(@scripts <> script, args, extra)
 
-        if name in ~w(dnsmasq.list.leases filter.list.automatic_source_nat filter.list.automatic_destination_nat) do
-          {name, :native, :passive, fields}
-        else
-          {name, :local, :filter, fields}
+        cond do
+          name in ~w(dnsmasq.list.leases filter.list.automatic_source_nat filter.list.automatic_destination_nat) ->
+            {name, :native, :passive, fields}
+
+          name in ~w(filter.list.osfp filter.list.non_mvc_rules) ->
+            {name, :local, :filter, fields}
+
+          true ->
+            {name, :native, :published, fields}
         end
       end
 

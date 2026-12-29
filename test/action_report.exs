@@ -47,11 +47,9 @@ counts =
       :network_preview ->
         :network
 
-      :package_plan when name in ~w(firmware.check firmware.probe firmware.connection) ->
-        :reads
-
       h
       when h in [
+             :review,
              :change_impact,
              :package_plan,
              :impact,
@@ -84,6 +82,9 @@ summary = """
   Missing or private data is unavailable. The ordinary listener never opens Kea control sockets.
   A private Kea data directory, an ongoing lease file cleanup or multiple providers can prevent the
   offline read. Leave its permissions unchanged. Use the operator command for a live query.
+  Of the 100 native handlers, 83 use ordinary local sources, including three offline firmware
+  checks against the last package plan. The other 17 require a recent operator publication.
+  Their original CLI reads still work independently.
 - **Partial** supports a subset of the arguments, output or effects. Template reload and cleanup affect private previews.
   Hostwatch uses current ARP and NDP entries. TLS inventory lists the local library's reported choices.
   System alerts cover root disk space. Sysctl defaults exclude values derived from configuration.
@@ -99,7 +100,10 @@ summary = """
   The [maintenance tools](../configd#maintenance-previews) add #{counts.maintenance} previews covering packages, storage, PF, ARP, VPN, SSH, accounts, data retention and DHCP.
   Local change previews also cover DNS, link events, pending assignments, diagnostic jobs, NetFlow,
   alias refreshes, shaping and trust stores. They do not run hooks, fetch updates or modify the host.
-  Three firmware checks use the last local update result. They cannot refresh repository data.
+  Reconciliation reports cover installed and configured plugins, repository cache alignment,
+  update blockers, changelog files, effective Suricata rule counts, IPFW counters and CRL references.
+  Core log retention covers system, filter, dhcpd, resolver, routing and vpn. NetFlow removal
+  estimates use regular file metadata only.
   Cron, IPsec, Captive Portal, NetFlow aggregate, Radvd and Syslog controls require a local operator.
   The Unbound blocklist test evaluates one domain for a loopback client.
   Firmware metadata queries use local caches. Log streams return bounded samples and omit messages.
@@ -108,10 +112,33 @@ summary = """
   IDS, portal and NetFlow database reports require SQLite. Capture reports count lengths only.
 - **Catalog only** can be inspected. GaoSense will refuse execution.
 
+## Optional report snapshots
+
+After importing, a local root operator may publish each group independently. Each command
+requires all of that group's exact action definitions. The ordinary listener can only read
+the resulting root-owned report, never trigger collection or contact the control endpoints.
+
+| Operator command | Actions | Published data |
+| --- | ---: | --- |
+| `gaosense-filter publish pf` | 7 | PF status, state and table use, table names, creator IDs, rule IDs and counters |
+| `gaosense-filter publish policy` | 3 | Legacy filter and outbound NAT rules and gateway fields from XML |
+| `gaosense-filter publish unbound` | 7 | Resolver counters, config validation, local zone and record headers, insecure zones and aggregate cache and infrastructure metrics |
+
+Only opt in if the console account may see those fields, including configured names and addresses.
+Files under `/var/run/gaosense-reports-*.json` are root-owned, mode 0640, group `_gaosense`.
+A complete group replaces the previous file atomically. A failed refresh leaves the preceding
+generation in place. The socket returns the original sample time and rejects future data,
+data older than five minutes, a different imported XML digest or changed import or `/conf`
+directory metadata. With private `/conf`, an in-place edit or same-second replacement can
+be invisible until reimport. Reimport after changes, then republish. The time limit controls
+socket reads. It does not erase the files.
+
+## Coverage
+
 The [26.7 compatibility test](../test/release_actions.exs) checks the release inventory independently.
-Stock 26.7 includes 297 of these handlers across 359 definitions. Eight registered names are absent.
-For 43 older signatures that omit access groups, matching requires a byte-identical upstream file.
-WireGuard restart also requires the stock file for its older parameter string.
+Stock 26.7 includes 312 of these handlers across 359 definitions. Eight registered names are absent.
+For 47 older signatures that omit access groups, matching requires a byte-identical upstream file.
+WireGuard restart, IDS update and IDS reload also require the stock file for their older signatures.
 The two-argument route deletion definition has its own strict match and the same watchdog constraints.
 
 Of #{length(rows)} baseline definitions, #{length(matched)} have a handler. The #{length(local)} local entries include #{counts.services} service operations,

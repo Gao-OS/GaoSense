@@ -14,6 +14,7 @@ defmodule GaoSense.Configd.RetentionPlan do
     capture: "/tmp/captures",
     alerts: "/var/log/suricata",
     flows: "/var/netflow",
+    logs: "/var/log",
     system_trust: "/usr/share/certs/trusted",
     local_trust: "/usr/local/share/certs"
   }
@@ -137,9 +138,13 @@ defmodule GaoSense.Configd.RetentionPlan do
     end
   end
 
-  def metadata(key) when is_map_key(@dirs, key) do
-    path = @dirs[key]
+  def metadata({:log, name}) when name in ~w(system filter dhcpd resolver routing vpn) do
+    directory(Path.join(@dirs.logs, name))
+  end
 
+  def metadata(key) when is_map_key(@dirs, key), do: directory(@dirs[key])
+
+  defp directory(path) do
     case File.lstat(path) do
       {:ok, %{type: :directory}} ->
         case File.ls(path) do

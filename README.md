@@ -55,9 +55,16 @@ All screenshots use sample data.
 
 ## OPNsense compatibility
 
-Version 0.15.0 adds reversible [static IPv6 addresses and routes](opnsense/sysutils/gaosense#static-ipv6),
-[dual-stack Dnsmasq pools and IPv6 Unbound forwarding](docs/service-ipv6.md).
-The firewall editor flags covered rules, suggests a move and supports undo.
+Version 0.16.0 adds [Kea DHCPv6, downstream prefix delegation and Router
+Advertisements](docs/service-ipv6.md) as private profiles. Validate and
+version the files before deployment. Kea6 and radvd activation remains
+outside the gateway watchdog. The [packet lab](test/profiles) exercises
+both daemons on an isolated link.
+
+The [firewall editor](docs/images/policy-translations.png) tracks alias
+references through SNAT, redirects and filter rules. Review a single
+IPv4 host or port alias change across all its uses before loading the
+managed anchor. The editor also checks ICMP families and rule order.
 Monitor interface rates and recent
 service health in LiveView. The [OPNsense boot lab](docs/opnsense-lab.md)
 exercises two-port bridges, failover LAGGs and IPv4 host aliases across reboots.
@@ -66,7 +73,7 @@ changes including VLANs, gateways and static routes in **Changes → Network**.
 The [drift report](opnsense/sysutils/gaosense#configuration-drift)
 compares declared network settings, managed PF and deployed service files
 with the gateway every 30 seconds. An operator can review and trial repairs
-for missing owned VLANs, bridges, failover LAGGs, IPv4 aliases and IPv4 routes. Repairs leave the XML
+for missing owned VLANs, bridges, failover LAGGs, IPv4 aliases, IPv4 or IPv6 routes and eligible static IPv6 addresses. Repairs leave the XML
 unchanged and roll back unless confirmed within 60 seconds.
 The firewall view groups draft rules
 and translations by interface.
@@ -75,9 +82,9 @@ profiles in **Deployment**. One ticket controls the entire trial. Confirmation
 publishes one XML revision and retains a single preimage. The watchdog
 reverses unconfirmed changes after 60 seconds.
 
-![Network topology and deployment review with demo data](docs/images/deployment.png)
+![Gateway dependencies and network change order with demo data](docs/images/topology.png)
 
-[Mobile deployment](docs/images/deployment-mobile.png) · [Configuration drift](docs/images/drift.png) · [Mobile drift report](docs/images/drift-mobile.png) · [Rollback and recovery](docs/architecture.md#coordinated-gateway-trials)
+[Mobile topology](docs/images/topology-mobile.png) · [Mobile deployment](docs/images/deployment-mobile.png) · [Configuration drift](docs/images/drift.png) · [Mobile drift report](docs/images/drift-mobile.png) · [Rollback and recovery](docs/architecture.md#coordinated-gateway-trials)
 
 The firewall editor can reopen a confirmed portable policy, import a draft
 and update references when renaming aliases. **Manage → Versions** compares
@@ -117,19 +124,19 @@ Rerun `gaosense-import` after upgrading to refresh the classification of existin
 
 | [Pinned baseline](docs/action-migration.md) | Count | Scope |
 | --- | ---: | --- |
-| Native | 80 | Readable lease, IDS, NetFlow and PF data, firmware metadata, NTP and RRD reads, IDS rulesets, SSH algorithm inventory, diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
+| Native | 100 | Includes 17 [operator-published reports](opnsense/sysutils/gaosense#operator-published-reports) and three firmware cache reads. Also covers lease, IDS, NetFlow and PF data, firmware metadata, NTP and RRD reads, IDS rulesets, SSH algorithm inventory, diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
 | Partial | 34 | Socket counts, restricted arguments, single samples, catalog projection and EEx previews |
-| Local CLI | 191 | 43 service operations, 59 local reads, 82 previews and 7 gateway operations |
-| Catalog only | 61 | Browse definitions without execution |
+| Local CLI | 186 | 43 service operations, 39 local reads, 97 previews and 7 gateway operations |
+| Catalog only | 46 | Browse definitions without execution |
 
-305 of 366 baseline actions have handlers (83.3%). The 82 local previews
+320 of 366 baseline actions have handlers (87.4%). The 97 local previews
 show impact without applying changes. Local CLI counts privileged
 operations, including the subset also available through Web approvals.
 CI checks all 366 definitions and the [migration report](docs/action-migration.md).
 A [separate check](test/release_actions.exs) compares the [26.7 core tag](https://github.com/opnsense/core/tree/821598263289e177b40971600f06f5a91d9faef3/src/opnsense/service/conf/actions.d).
 Its inventory includes 352 entries in `actions.d` and seven in the parent
-`actions_service.conf`. Of those 359 definitions, 297 match handlers
-(75 native, 34 partial, 188 local). Eight registered names are absent from that release.
+`actions_service.conf`. Of those 359 definitions, 312 match handlers
+(95 native, 34 partial, 183 local). Eight registered names are absent from that release.
 Installed plugins and updates can change the on-device totals. The boot lab
 prints aggregate counts from the installed files.
 The [local operator tools](opnsense/sysutils/gaosense#local-operator-commands)

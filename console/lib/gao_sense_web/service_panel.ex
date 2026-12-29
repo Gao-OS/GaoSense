@@ -15,7 +15,13 @@ defmodule GaoSenseWeb.ServicePanel do
     {"activity", "Activity"},
     {"audit", "Audit log"}
   ]
-  @profiles [{"unbound", "Unbound"}, {"dnsmasq", "Dnsmasq"}, {"kea", "Kea"}]
+  @profiles [
+    {"unbound", "Unbound"},
+    {"dnsmasq", "Dnsmasq"},
+    {"kea", "Kea"},
+    {"kea6", "Kea DHCPv6"},
+    {"radvd", "Router advertisements"}
+  ]
 
   @impl true
   def mount(socket) do
@@ -82,7 +88,7 @@ defmodule GaoSenseWeb.ServicePanel do
   def handle_event("section", %{"section" => section}, socket)
       when section in ~w(profile versions leases service activity audit) do
     profile =
-      if section == "leases" and socket.assigns.profile == "unbound",
+      if section == "leases" and socket.assigns.profile not in ~w(kea dnsmasq),
         do: "dnsmasq",
         else: socket.assigns.profile
 
@@ -90,7 +96,7 @@ defmodule GaoSenseWeb.ServicePanel do
   end
 
   def handle_event("profile", %{"profile" => profile}, %{assigns: %{section: section}} = socket)
-      when (section in ~w(profile versions) and profile in ~w(unbound dnsmasq kea)) or
+      when (section in ~w(profile versions) and profile in ~w(unbound dnsmasq kea kea6 radvd)) or
              (section == "leases" and profile in ~w(dnsmasq kea)),
       do: {:noreply, socket |> assign(:profile, profile) |> reset()}
 
@@ -481,8 +487,8 @@ defmodule GaoSenseWeb.ServicePanel do
                     </.dm_badge>
                   </div>
                   <p>
-                    {if @profile == "kea",
-                      do: "A standalone DHCPv4 configuration",
+                    {if @profile in ~w(kea kea6 radvd),
+                      do: "A standalone configuration",
                       else: "An include file"} can be saved to the gateway’s private profile store. Saving leaves the system files and running service unchanged.
                   </p>
                   <p :if={is_nil(@review)}>Review the fields to see the request.</p>
@@ -531,7 +537,7 @@ defmodule GaoSenseWeb.ServicePanel do
               />
             <% "leases" -> %>
               <.leases
-                profiles={Enum.reject(@profiles, &(elem(&1, 0) == "unbound"))}
+                profiles={Enum.filter(@profiles, &(elem(&1, 0) in ~w(kea dnsmasq)))}
                 profile={@profile}
                 label={profile_label(@profile)}
                 leases={@leases}

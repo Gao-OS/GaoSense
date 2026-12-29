@@ -521,27 +521,50 @@ persist 18 address6-set gsl0 2001:db8:1::9/64
 guard confirm "$ticket"
 jexec "$gw" nc -6 -w 3 -n -z 2001:db8:1::2 8444
 echo "Verified static IPv6 addition, address swap, DAD and rollback"
+saved6=$(sha256 -q "$xml")
+jexec "$gw" ifconfig gsl0 inet6 2001:db8:1::9 -alias
+repair_trial 19 interface6 gsl0
+jexec "$gw" nc -6 -w 3 -n -z 2001:db8:1::2 8444
+guard cancel "$ticket"
+if jexec "$gw" ifconfig gsl0 | grep -qF 'inet6 2001:db8:1::9 '; then exit 1; fi
+repair_trial 19 interface6 gsl0
+guard confirm "$ticket"
+jexec "$gw" nc -6 -w 3 -n -z 2001:db8:1::2 8444
+test "$(sha256 -q "$xml")" = "$saved6"
+echo "Verified static IPv6 repair and cancellation without XML publication"
 create6='{"network":[{"action":"gateway6-add","target":"GS_V6","address":"2001:db8:1::2"},{"action":"route6-add","target":"2001:db8:2::/64","address":"2001:db8:1::2"}],"policy":null,"services":[]}'
 remove6='{"network":[{"action":"route6-delete","target":"2001:db8:2::/64","address":"2001:db8:1::2"},{"action":"gateway6-delete","target":"GS_V6","address":"2001:db8:1::2"}],"policy":null,"services":[]}'
 routed6() {
     jexec "$gw" nc -6 -n -z -w 3 2001:db8:2::10 8444
 }
 if routed6; then exit 1; fi
-bundle 19 "$create6"
+bundle 20 "$create6"
 routed6
 guard cancel "$ticket"
 if routed6; then exit 1; fi
-bundle 19 "$create6"
+bundle 20 "$create6"
 guard confirm "$ticket"
 routed6
 grep -qF '<ipprotocol>inet6</ipprotocol>' "$xml"
-bundle 20 "$remove6"
+saved6=$(sha256 -q "$xml")
+jexec "$gw" route -n delete -inet6 2001:db8:2::/64 2001:db8:1::2
+if routed6; then exit 1; fi
+repair_trial 21 route6 2001:db8:2::/64
+routed6
+guard cancel "$ticket"
+if routed6; then exit 1; fi
+repair_trial 21 route6 2001:db8:2::/64
+guard confirm "$ticket"
+routed6
+test "$(sha256 -q "$xml")" = "$saved6"
+echo "Verified IPv6 route repair, cancellation and TCP reachability without XML publication"
+bundle 22 "$remove6"
 guard confirm "$ticket"
 if routed6; then exit 1; fi
-persist 21 address6-delete gsl0 2001:db8:1::9/64
+persist 23 address6-delete gsl0 2001:db8:1::9/64
 guard confirm "$ticket"
 test "$(sha256 -q "$xml")" = "$original6"
-guard status | grep -qF '"revision":22'
+guard status | grep -qF '"revision":24'
 management 9
 echo "Verified IPv6 next hop and static route over TCP, compensation and exact XML restoration"
 checking_bundles=no

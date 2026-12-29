@@ -231,6 +231,7 @@ defmodule GaoSense.Configd.Inspection do
     end
   end
 
+  def read(:rulesets), do: GaoSense.Configd.CatalogRead.read_rulesets()
   def read(:passwd), do: regular("/etc/passwd", true)
   def read(:groups), do: regular("/etc/group", true)
 

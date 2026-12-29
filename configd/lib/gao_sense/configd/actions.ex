@@ -34,6 +34,7 @@ defmodule GaoSense.Configd.Actions do
     "actions_ids.conf" => "3c00642e4d47a8ebf83f75a99b46506610b1ad4f94f4472616c4b70f4d920e64",
     "actions_interface.conf" =>
       "4ca2c5fa033888dc262bd84767be7ef600968dfcbe3768b4f920f602190354cb",
+    "actions_ipfw.conf" => "fd6b310fbdc2d81cd5de4afaa3d5b93558a0536d01947b6bd6a913e354e0202e",
     "actions_ipsec.conf" => "a2ea6be5de452c1a442a1ddee0bd1e473a0f384f5cc56b40bf25f3b1554223f4",
     "actions_kea.conf" => "786dc3502e1715f614b1f09340e2cb9117a609aadcd0047785ae44bdc2d8c564",
     "actions_monit.conf" => "e96e54fef94dd8bced0165a63aefcc623da75f2945ff61babcdf92223584d556",

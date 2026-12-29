@@ -8,6 +8,8 @@ defmodule GaoSenseWeb.ServiceActivity do
     "unbound" => "Unbound",
     "dnsmasq" => "Dnsmasq",
     "kea" => "Kea",
+    "kea6" => "Kea DHCPv6",
+    "radvd" => "Router advertisements",
     "unbound.dnsmasq" => "Unbound + Dnsmasq",
     "unbound.kea" => "Unbound + Kea"
   }

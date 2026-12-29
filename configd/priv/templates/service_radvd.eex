@@ -1,0 +1,15 @@
+interface <%= ra.device %> {
+    AdvSendAdvert on;
+    MinRtrAdvInterval 10;
+    MaxRtrAdvInterval 30;
+    AdvDefaultLifetime 90;
+    AdvManagedFlag <%= if ra.mode == "slaac", do: "off", else: "on" %>;
+    AdvOtherConfigFlag <%= if ra.mode == "slaac", do: "off", else: "on" %>;
+    prefix <%= ra.network %>/64 {
+        AdvOnLink on;
+        AdvAutonomous <%= if ra.mode == "managed", do: "off", else: "on" %>;
+    };
+    RDNSS <%= ra.dns %> {
+        AdvRDNSSLifetime 90;
+    };
+};

@@ -165,27 +165,64 @@ defmodule GaoSenseWeb.NetworkBundle do
     item(ctx, action, fields) == {:ok, row}
   end
 
-  defp order(rows) do
-    entries = Enum.with_index(rows)
+  # Pair exact, already validated next hops. Unpaired routes still need
+  # gateway-side checks against the installed configuration.
+  def dependencies(rows) do
+    indexed = Enum.with_index(rows)
 
-    dependencies =
-      for {%{"action" => operation, "address" => ip}, route} <- entries,
-          operation in @routes,
-          {%{"action" => change, "address" => gateway}, index} <- entries,
-          change in @gateways and gateway == ip do
-        case {operation, change} do
-          {"route-add", "gateway-add"} -> index < route
-          {"route6-add", "gateway6-add"} -> index < route
-          {"route-delete", "gateway-delete"} -> index > route
-          {"route6-delete", "gateway6-delete"} -> index > route
-          _ -> false
+    for {%{"action" => op, "address" => ip}, route} <- indexed,
+        op in @routes,
+        {%{"action" => action, "address" => hop}, gateway} <- indexed,
+        action in @gateways and hop == ip do
+      state =
+        cond do
+          String.replace_prefix(op, "route", "gateway") != action -> :incompatible
+          String.ends_with?(op, "-add") == gateway < route -> :ordered
+          true -> :reversed
         end
-      end
 
-    if Enum.all?(dependencies),
+      %{route: route, gateway: gateway, state: state}
+    end
+  end
+
+  defp order(rows) do
+    if Enum.all?(dependencies(rows), &(&1.state == :ordered)),
       do: :ok,
       else:
         {:error, "Add gateways before dependent routes. Delete dependent routes before gateways."}
+  end
+
+  # Only move a gateway past its own dependants. Preserve all non-gateway
+  # rows in their original relative order, even for interleaved families.
+  def reorder(%{queue: rows} = bundle) do
+    edges = dependencies(rows)
+
+    if Enum.any?(edges, &(&1.state == :incompatible)) do
+      :error
+    else
+      queue =
+        for index <- Enum.uniq_by(edges, & &1.gateway), reduce: rows do
+          queue ->
+            gateway = Enum.at(rows, index.gateway)
+            current = Enum.find_index(queue, &(&1 == gateway))
+
+            routes =
+              for {r, i} <- Enum.with_index(queue),
+                  r["action"] in @routes and r["address"] == gateway["address"],
+                  do: i
+
+            positions = [current | routes]
+
+            target =
+              if String.ends_with?(gateway["action"], "-add"),
+                do: Enum.min(positions),
+                else: Enum.max(positions)
+
+            Enum.slide(queue, current, target)
+        end
+
+      {:ok, %{bundle | queue: queue}}
+    end
   end
 
   def export(%{queue: []}, _, _),

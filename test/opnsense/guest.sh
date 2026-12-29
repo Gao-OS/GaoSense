@@ -243,6 +243,39 @@ check_links() {
         $1=="inet" {addr[++n]=$2}
         END {exit !(n==2 && addr[1]=="198.18.0.1/24" && addr[2]=="198.18.0.77/32")}'
 }
+check_ipv6_profiles() {
+    step "Checking Kea DHCPv6, delegated prefixes and router advertisements on OPT3"
+    test -x /usr/local/sbin/kea-dhcp6
+    test -x /usr/local/sbin/radvd
+    cat > /root/gs-kea6.json <<'KEA6'
+{"interface":"opt3","lease":"3600",
+ "dhcp6":[{"start":"2001:db8:6::100","end":"2001:db8:6::1ff","dns":"2001:db8:6::53"}],
+ "delegation":[{"prefix":"2001:db8:7::","length":"56","size":"64"}]}
+KEA6
+    echo '{"interface":"opt3","mode":"managed","dns6":"2001:db8:6::53"}' > /root/gs-radvd.json
+    for name in kea6 radvd; do
+        review=$(gaosense-gateway profile_plan "$name" < "/root/gs-$name.json")
+        sha=$(printf '%s\n' "$review" | /usr/local/bin/python3 -I -B -c '
+import json, sys
+review = json.load(sys.stdin)
+if review["service"] != sys.argv[1] or review["validated"] is not True:
+    raise RuntimeError("unexpected profile response")
+text = review["content"]
+if sys.argv[1] == "kea6":
+    subnet, = json.loads(text)["Dhcp6"]["subnet6"]
+    if (subnet["interface"] != "vtnet6" or subnet["subnet"] != "2001:db8:6::/64" or
+        subnet["pd-pools"] != [{"prefix":"2001:db8:7::","prefix-len":56,"delegated-len":64}]):
+        raise RuntimeError("unexpected DHCPv6 subnet")
+elif not all(item in text for item in ("interface vtnet6 {", "prefix 2001:db8:6::/64 {",
+                                       "AdvManagedFlag on;", "RDNSS 2001:db8:6::53 {")):
+    raise RuntimeError("unexpected router advertisement")
+print(review["sha256"])' "$name")
+        gaosense-gateway profile_publish "$name" "$sha" < "/root/gs-$name.json" > /dev/null
+        gaosense-gateway profile_history "$name" | grep -qF '"deployable":false'
+        test ! -e "/usr/local/etc/gaosense-services/$name/active.conf"
+    done
+    rm /root/gs-kea6.json /root/gs-radvd.json
+}
 check_link_xml() {
     step "Checking saved bridge LAGG and VIP definitions"
     /usr/local/bin/python3 -I -B - "$xml" <<'PY'
@@ -645,6 +678,7 @@ second)
     ifconfig vtnet6 | grep -qF 'inet6 2001:db8:6::1 prefixlen 64'
     gaosense-gateway confirm "$ticket"
     grep -qF '<ipaddrv6>2001:db8:6::1</ipaddrv6>' "$xml"
+    check_ipv6_profiles
     ownership
     sync
     ;;
