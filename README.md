@@ -69,7 +69,7 @@ reverses unconfirmed changes after 60 seconds.
 
 ![Network topology and deployment review with demo data](docs/images/deployment.png)
 
-[Mobile deployment](docs/images/deployment-mobile.png) · [Rollback and recovery](docs/architecture.md#coordinated-gateway-trials)
+[Mobile deployment](docs/images/deployment-mobile.png) · [Configuration drift](docs/images/drift.png) · [Mobile drift report](docs/images/drift-mobile.png) · [Rollback and recovery](docs/architecture.md#coordinated-gateway-trials)
 
 The firewall editor can reopen a confirmed portable policy, import a draft
 and update references when renaming aliases. **Manage → Versions** compares

@@ -148,7 +148,7 @@ defmodule GaoSense.Configd.NetworkAdapter.Link do
               "        port "
             ]) or
             Regex.match?(
-              ~r/\Amember: [a-z][a-z0-9]* flags=[a-f0-9]+<LEARNING,DISCOVER(?:,QINQ)?>\z/,
+              ~r/\Amember: [a-z][a-z0-9]* flags=(?:3<LEARNING,DISCOVER>|143<LEARNING,DISCOVER,AUTOEDGE,AUTOPTP>)\z/,
               row
             )
       end

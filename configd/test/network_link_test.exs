@@ -191,6 +191,28 @@ defmodule GaoSense.Configd.NetworkLinkTest do
     assert_received {:write, @destroy_bridge}
   end
 
+  test "FreeBSD 15.1 default bridge flags are reversible, extra STP is not" do
+    assert {:ok, [bridge], _} = NetworkBatch.prepare(device(), [@bridge], @xml)
+
+    observed =
+      snapshot([:bridge])
+      |> String.replace(
+        "flags=3<LEARNING,DISCOVER>",
+        "flags=143<LEARNING,DISCOVER,AUTOEDGE,AUTOPTP>"
+      )
+      |> String.replace(
+        "groups: bridge",
+        "groups: bridge\n\tnd6 options=9<PERFORMNUD,IFDISABLED>"
+      )
+
+    Process.put(:fixture, String.replace(observed, "AUTOEDGE", "STP,AUTOEDGE"))
+    assert @drift = NetworkAdapter.change(bridge, :before, &run/2)
+    refute_received {:write, _}
+    Process.put(:fixture, observed)
+    assert :ok = NetworkAdapter.change(bridge, :before, &run/2)
+    assert_received {:write, @destroy_bridge}
+  end
+
   test "addressed, nested or shared ports and altered aggregates cannot be detached" do
     assert {:ok, [bridge, lagg, vip], _} = NetworkBatch.prepare(device(), @rows, @xml)
     full = snapshot([:bridge, :lagg, :vip])

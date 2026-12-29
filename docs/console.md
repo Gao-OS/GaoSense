@@ -72,3 +72,54 @@ an uncertain outcome. Disable the flag and revoke the action key when done.
 
 Upstream source for [firmware status](https://github.com/opnsense/core/blob/48ca8f6ecebc48f008502ae357315ab1094d610a/src/opnsense/mvc/app/controllers/OPNsense/Core/Api/FirmwareController.php)
 and [service dispatch](https://github.com/opnsense/core/blob/48ca8f6ecebc48f008502ae357315ab1094d610a/src/opnsense/mvc/app/controllers/OPNsense/Core/Api/ServiceController.php).
+
+## Local network and firewall changes
+
+The **Changes** tab requires the delegated native console or demo mode.
+The remote HTTPS monitor has no access to these controls. Follow the
+[local operator setup](../opnsense/sysutils/gaosense#gateway-bundles)
+before using a disposable appliance. Keep a separate recovery console open.
+
+Under **Network**, queue up to eight operations in the order they should run.
+**Deployment** separates current assignments from proposed changes. A trial
+can include a firewall draft and saved service profiles. Leave **Saved
+profiles** at **None** for a network-only change.
+
+| Operation | Inputs and limits |
+| --- | --- |
+| Bridge | Choose two distinct, unnumbered OPT ports and a name from `bridge0` to `bridge999`. |
+| Failover LAGG | Choose two unassigned, unnumbered physical ports and a name from `lagg0` to `lagg999`. Order the primary before the standby. |
+| IPv4 alias | Enter a `/32` host in the selected interface's static IPv4 subnet. Use one alias per interface in a deployment. |
+
+A shortlist in the browser cannot establish that a port is safe to use.
+The watchdog checks the live devices, assignments and XML again. Use isolated
+links. Newly created bridges and aggregates stay down for the trial and can
+come up after a later configuration reload.
+
+![Draft links and member roles in a sample deployment](images/deployment.png)
+
+Under **Firewall**, review the draft counts per interface, then follow each
+filter, outbound translation or forward from source to destination. Expand
+the aliases on a rule to check its referenced values. Counts describe the
+draft, not packet statistics. The managed anchor and stock policy both
+affect actual traffic.
+
+[Firewall draft](images/policy.png) · [Mobile deployment](images/deployment-mobile.png)
+
+### Checking configuration drift
+
+With web approvals enabled, open **Changes → Drift** and select **Read
+snapshot**. The watchdog checks saved settings against runtime state every
+30 seconds. **Request check** starts a new observation. Read again after
+it finishes. Each request needs a fresh change password. The page shows
+the sample time and revision and discards the report when you navigate away.
+
+Filter changed, unknown and matched resources separately. An unknown state
+indicates that the check was inconclusive. A partial report contains at
+most 128 rows. Checks pause during pending trials and recovery. Confirm
+differences from the recovery console before planning a correction.
+Drift inspection does not apply changes.
+
+![Sample drift report](images/drift.png)
+
+[Mobile drift report](images/drift-mobile.png)
