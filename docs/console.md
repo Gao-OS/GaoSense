@@ -94,6 +94,10 @@ The shared window stays in memory. A failed poll marks it stale and the
 first successful poll starts a new window. The remote HTTPS monitor never
 reads the local counters or watchdog.
 
+![Sample interface traffic and service history](images/telemetry.png)
+
+[Mobile traffic and service history](images/telemetry-mobile.png)
+
 ## Local DNS and DHCP profiles
 
 Open **Manage → DNS & DHCP**. For Unbound, enter an IPv4 address for an A
@@ -177,3 +181,7 @@ partial report or an inconclusive observation cannot start a repair.
 The ticket remains in the original LiveView. An unexpected reply or lost
 connection calls for checking the appliance before another attempt. No
 repair starts automatically. Request a new check after the trial ends.
+
+![Sample repair plan before the timed trial](images/repair.png)
+
+[Mobile repair plan](images/repair-mobile.png)

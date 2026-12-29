@@ -46,7 +46,7 @@ body {
 .gs .filters button[aria-pressed="true"] {background: #dff4ee; color: #086358}
 .gs form {position: relative; color: var(--subtle)}
 .gs form svg {position: absolute; left: 12px; pointer-events: none}
-.gs input {width: 238px; height: 37px; border: 1px solid #cdd8df; border-radius: 8px; font-size: 14px; padding: 0 12px 0 38px; color: var(--ink)}
+.gs input {font-family:sans-serif; width: 238px; height: 37px; border: 1px solid #cdd8df; border-radius: 8px; font-size: 14px; padding: 0 12px 0 38px; color: var(--ink)}
 .gs input::placeholder {color: #677888}
 .gs table {display:table; table-layout: fixed; width:100%; border-collapse:collapse; text-align:left; color: var(--ink); background: white; font-size: 14px}
 .gs thead {display:table-header-group; position: static}
@@ -215,7 +215,7 @@ body {
 .gs .plan-grid .plan-edit form,.gs .plan-pair {display:grid;gap:15px;align-items:start}
 .gs .plan-edit form {margin-top:16px}
 .gs .plan-edit label {display:grid;gap:6px;min-width:0;font-weight:580;font-size:13px;color:var(--ink)}
-.gs .planner input,.gs .planner select,.gs .planner textarea {display:block;box-sizing:border-box;width:100%;min-width:0;height:40px;font:400 14px system-ui,sans-serif;border:1px solid #c5d2dc;border-radius:7px;padding:8px 10px;background:white;color:var(--ink)}
+.gs .planner input,.gs .planner select,.gs .planner textarea {display:block;box-sizing:border-box;width:100%;min-width:0;height:40px;font:400 14px sans-serif;border:1px solid #c5d2dc;border-radius:7px;padding:8px 10px;background:white;color:var(--ink)}
 .gs .planner textarea {height:auto;resize:vertical}
 .gs .planner :is(select,textarea):focus-visible {outline:3px solid #36bfa9;outline-offset:2px}
 .gs .planner .plan-edit p {margin-top:5px;font-size:13px}

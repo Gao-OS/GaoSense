@@ -42,8 +42,11 @@ defmodule GaoSense.Configd.NetworkConfig do
   # A runtime-only confirmation holds the same native lock as a persistent
   # edit but never stages a replacement, backup or intent to publish.
   def while_current(source, expected, commit) do
-    locked(source, fn xml, _, held ->
-      if digest(xml) == expected and held.(), do: commit.(held), else: {:error, :config_changed}
+    locked(source, fn xml, stat, held ->
+      # A competing rename can leave the native lock on a detached inode,
+      # even if the replacement file has the same content.
+      valid = fn -> held.() and read(source) == {:ok, xml, stat} end
+      if digest(xml) == expected and held.(), do: commit.(valid), else: {:error, :config_changed}
     end)
   end
 

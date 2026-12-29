@@ -243,18 +243,37 @@ defmodule GaoSense.Configd.NetworkTransactionTest do
     marker = Path.join(ctx.backup, "notes")
     File.write!(marker, "preserve")
 
+    # Feed each durable commit into the next operation. An unrelated
+    # overwrite between commits would introduce a second XML writer.
+    address = fn n -> "192.168.50.#{n}" end
+    version = fn n -> String.replace(@xml, address.(1), address.(n)) end
+    {:ok, template} = Device.prepare(Enum.drop(@args, 2))
+
     for n <- 1..18 do
-      {:ok, op} = Device.prepare(Enum.drop(@args, 2))
-      File.write!(ctx.xml, @xml <> String.duplicate("\n", n))
+      op = %{template | "previous" => address.(n) <> "/24", "address" => address.(n + 1) <> "/24"}
       {:ok, trial} = NetworkConfig.prepare(ctx.source, op)
       assert :published == NetworkConfig.publish(ctx.source, trial, fn -> :ok end, fn -> true end)
+      assert File.read!(ctx.xml) == version.(n + 1)
     end
 
     assert File.read!(marker) == "preserve"
     files = Path.wildcard(Path.join(ctx.backup, "config-*.xml"))
     assert length(files) == 16
-    assert File.read!(hd(files)) == @xml <> String.duplicate("\n", 3)
-    assert File.read!(List.last(files)) == @xml <> String.duplicate("\n", 18)
+    assert Enum.map(files, &File.read!/1) == Enum.map(3..18, version)
+  end
+
+  test "runtime approval loses its lock if identical XML replaces the locked inode", ctx do
+    expected = Base.encode16(:crypto.hash(:sha256, @xml), case: :lower)
+
+    check = fn held ->
+      assert held.()
+      :ok = GaoSense.Configd.PrivateFiles.replace(ctx.xml, @xml)
+      refute held.()
+      :rejected
+    end
+
+    assert :rejected = NetworkConfig.while_current(ctx.source, expected, check)
+    refute File.exists?(ctx.backup)
   end
 
   test "a lost deadline after intent leaves the original file in place", ctx do
