@@ -69,6 +69,57 @@ defmodule GaoSense.Configd.GatewayTest do
   defp guard(ctx, opts \\ []), do: start_supervised!({Gateway, Keyword.merge(ctx.opts, opts)})
   defp request(pid, args), do: Gateway.request(pid, args)
 
+  test "slow automatic checks coalesce, never block rollback and cannot publish stale data",
+       ctx do
+    owner = self()
+
+    sampler = fn input ->
+      send(owner, {:probe, self(), input.revision})
+
+      receive do
+        :release -> %{status: :ok, revision: input.revision}
+      end
+    end
+
+    pid = guard(ctx, drift_ms: 30_000, sample: sampler, timeout_ms: 400)
+    assert_receive {:probe, worker, 0}, 1000
+    ref = Process.monitor(worker)
+    assert {:ok, %{status: :checking}} = request(pid, ["drift_refresh"])
+    refute_received {:probe, _, _}
+    assert {:ok, %{id: _}} = request(pid, @stage)
+    assert_receive {:DOWN, ^ref, :process, ^worker, :killed}
+    assert {:ok, %{status: :pending, items: []}} = request(pid, ["drift"])
+    assert_receive :rolled_back, 2_000
+    assert {:ok, %{status: :checking}} = request(pid, ["drift"])
+    assert_receive {:probe, next, 0}
+    send(pid, {:drift, {:done, worker, %{status: :drift}}})
+    assert {:ok, %{status: :checking}} = request(pid, ["drift"])
+    send(next, :release)
+    wait_report(pid, :ok, 50)
+  end
+
+  test "worker deadline returns unknown and a fresh request can recover", ctx do
+    pid = guard(ctx, sample_timeout: 30, sample: fn _ -> Process.sleep(:infinity) end)
+    assert {:ok, %{status: :checking}} = request(pid, ["drift_refresh"])
+    wait_report(pid, :unknown, 50)
+    assert {:ok, %{status: :checking}} = request(pid, ["drift_refresh"])
+    wait_report(pid, :unknown, 50)
+  end
+
+  defp wait_report(pid, status, n) do
+    case request(pid, ["drift"]) do
+      {:ok, %{status: ^status}} ->
+        :ok
+
+      {:ok, %{status: :checking}} when n > 0 ->
+        Process.sleep(10)
+        wait_report(pid, status, n - 1)
+
+      other ->
+        flunk("report did not settle #{inspect(other)}")
+    end
+  end
+
   @tag capture_log: true
   test "service writes wait for trials, audited changes survive loss of the boot journal", ctx do
     audit = %{dir: Path.join(ctx.tmp_dir, "audit"), uid: File.stat!(ctx.tmp_dir).uid}

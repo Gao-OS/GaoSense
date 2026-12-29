@@ -170,7 +170,8 @@ defmodule GaoSense.Configd.ActionRegistry do
                 GaoSense.Configd.ApplianceRegistry.definitions() ++
                 GaoSense.Configd.OperatorRegistry.definitions() ++
                 GaoSense.Configd.ReportRegistry.definitions() ++
-                GaoSense.Configd.ReconcileRegistry.definitions() ++ @changes ++ @network
+                GaoSense.Configd.ReconcileRegistry.definitions() ++
+                GaoSense.Configd.MaintenanceRegistry.definitions() ++ @changes ++ @network
   @definitions Enum.reduce(@additional, @standard, fn {name, mode, handler, options}, acc ->
                  [topic, _] = String.split(name, ".", parts: 2)
                  if Map.has_key?(acc, name), do: raise("Duplicate action #{name}")
@@ -202,12 +203,50 @@ defmodule GaoSense.Configd.ActionRegistry do
     "system.diag.disk" => {"command", "/bin/df -ahT --libxo json"}
   }
 
-  def match_definition(name, source, fields) do
+  # The 26.7 route deletion adapter is still restricted to an exact managed
+  # IPv4 route. It never delegates the release's two-argument command.
+  @route_267 %{
+    "type" => "script_output",
+    "command" => "/usr/local/opnsense/scripts/routes/del_route.py",
+    "parameters" => "--destination %s --gateway %s"
+  }
+  @legacy_267 %{
+    "type" => "script_output",
+    "command" => "/usr/local/opnsense/scripts/filter/list_non_mvc_rules.php",
+    "parameters" => "",
+    "cache_ttl" => "60"
+  }
+
+  # A missing group alone never grants permission. These older definitions
+  # additionally require a byte-identical stock source file and the existing
+  # root CLI or separately authenticated, allowlisted watchdog operation.
+  @legacy_group ~w(
+    captiveportal.stop dnsmasq.stop filter.add.table filter.delete.table
+    filter.flush.sources filter.flush.states filter.kill.state filter.kill.table
+    hostwatch.stop ids.stop interface.capture.view interface.flush.arp
+    interface.remove.arp ipsec.stop kea.stop monit.stop
+    netflow.aggregate.stop netflow.collect.stop netflow.stop radvd.stop
+    syslog.stop system.diag.activity system.diag.log system.diag.log_live
+    system.diag.log_stream unbound.qstats.clients unbound.qstats.details unbound.qstats.query
+    unbound.qstats.rolling unbound.qstats.totals unbound.stop zfs.snapshot.activate
+    zfs.snapshot.clone zfs.snapshot.create zfs.snapshot.destroy zfs.snapshot.rename
+  )
+
+  def match_definition(name, source, fields, stock_267 \\ false) do
     options = fields |> Map.drop(["description", "message"]) |> Map.put_new("parameters", "")
 
     case lookup(name) do
       %{source: ^source, options: ^options, mode: mode} ->
         mode
+
+      %{source: ^source, mode: :local}
+      when (name == "interface.route.del" and options == @route_267) or
+             (name == "filter.list.non_mvc_rules" and options == @legacy_267) ->
+        :local
+
+      %{source: ^source, mode: :local, options: expected}
+      when stock_267 and name in @legacy_group ->
+        if Map.delete(expected, "allowed_groups") == options, do: :local, else: :catalog
 
       %{source: ^source, options: expected, mode: mode}
       when is_map_key(@release_reads, name) and
@@ -237,6 +276,9 @@ defmodule GaoSense.Configd.ActionRegistry do
     case lookup(row.name) do
       _ when mode == :catalog ->
         true
+
+      %{mode: :local} when mode == :local and row.name == "interface.route.del" ->
+        row.type in ["script", "script_output"] and row.parameterized
 
       %{mode: ^mode, options: opts} ->
         row.type == opts["type"] and

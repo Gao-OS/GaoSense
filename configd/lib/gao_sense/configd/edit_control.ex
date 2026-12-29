@@ -116,6 +116,9 @@ defmodule GaoSense.Configd.EditControl do
 
   defp dispatch(["status"] = args, request, _), do: request.(args)
 
+  defp dispatch([verb] = args, request, _) when verb in ~w(drift drift_refresh),
+    do: request.(args)
+
   defp dispatch(["audit"] = args, request, _), do: request.(args)
   defp dispatch(["policy_current"] = args, request, _), do: request.(args)
 

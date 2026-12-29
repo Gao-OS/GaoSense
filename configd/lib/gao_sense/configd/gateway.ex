@@ -11,6 +11,7 @@ defmodule GaoSense.Configd.Gateway do
     Actions,
     BundleJournal,
     GatewayBundle,
+    GatewayDrift,
     ChangeAudit,
     ProfileStore,
     ProfileDeploy,
@@ -62,6 +63,7 @@ defmodule GaoSense.Configd.Gateway do
     with {:ok, record} <- GatewayJournal.load(path) do
       state = %{
         path: path,
+        drift: GatewayDrift.init(opts),
         origin: :system,
         audit: opts[:audit],
         profiles: opts[:profiles],
@@ -143,8 +145,17 @@ defmodule GaoSense.Configd.Gateway do
       if(next.policy_ready, do: next.reconcile_ms, else: next.retry)
     )
 
-    {:noreply, next}
+    if {active(state), state.policy_ready} != {active(next), next.policy_ready} do
+      {:noreply, GatewayDrift.invalidate(next)}
+    else
+      {:noreply, next}
+    end
   end
+
+  def handle_info({:drift, event}, s), do: {:noreply, GatewayDrift.handle(event, s)}
+
+  def handle_info({:DOWN, ref, :process, _, _}, s),
+    do: {:noreply, GatewayDrift.handle({:down, ref}, s)}
 
   def handle_info(_, state), do: {:noreply, state}
 
@@ -173,6 +184,11 @@ defmodule GaoSense.Configd.Gateway do
   end
 
   defp blocked?(s), do: ProfileDeploy.pending?(s.profiles) or BundleJournal.pending?(s.profiles)
+
+  defp dispatch([verb], s) when verb in ~w(drift drift_refresh) do
+    {report, next} = GatewayDrift.read(s, verb == "drift_refresh")
+    {:reply, {:ok, report}, next}
+  end
 
   defp dispatch(["status"], s) do
     info = %{
@@ -221,7 +237,10 @@ defmodule GaoSense.Configd.Gateway do
         true -> service_request(args, s)
       end
 
-    {:reply, result, s}
+    next =
+      if verb in ~w(service profile_deploy batch_deploy), do: GatewayDrift.invalidate(s), else: s
+
+    {:reply, result, next}
   end
 
   defp dispatch(["history"], s) do
@@ -351,7 +370,7 @@ defmodule GaoSense.Configd.Gateway do
          ready = %{s | record: next},
          :ok <- note(ready, "trial", :started),
          :ok <- GatewayJournal.write(s.path, s.record, next) do
-      stage(ready, plans)
+      stage(GatewayDrift.invalidate(ready), plans)
     else
       {:error, _} = error -> {:reply, error, s}
     end

@@ -150,6 +150,7 @@ def run(uid, mode):
             print("\nGS-STEP Staging and cancelling VLAN PF and DNS", flush=True)
             ticket = ok("bundle_trial", rev, review["sha256"], bundle)["id"]
             check(ok("status")["pending"]["sha256"] == review["sha256"])
+            check(ok("drift")["status"] == "pending")
             check(ok("cancel", ticket) == "cancelled")
             check(ok("status")["revision"] == state["revision"])
 

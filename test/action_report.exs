@@ -33,6 +33,20 @@ totals = table_row.("**Total**", rows)
 topics = Enum.sort(Enum.group_by(rows, topic))
 table = Enum.map_join(topics, "\n", fn {name, list} -> table_row.(name, list) end)
 
+local = for row <- rows, ActionRegistry.support(row) == :local, do: row.name
+
+counts =
+  Enum.frequencies_by(local, fn name ->
+    case ActionRegistry.lookup(name).handler do
+      h when h in [:service, :operator_service] -> :services
+      :gateway -> :gateway
+      :network_preview -> :network
+      :package_plan when name in ~w(firmware.check firmware.probe firmware.connection) -> :reads
+      h when h in [:package_plan, :impact, :vpn_plan, :storage_plan] -> :maintenance
+      h when h in [:report, :filter, :interface_extra, :dnsbl] -> :reads
+    end
+  end)
+
 summary = """
 # OPNsense action migration
 
@@ -52,17 +66,27 @@ summary = """
 - **Local CLI** requires matching definitions and privileged execution. Includes firewall, interface and DNS reads,
   gateway trials and service operations. The dedicated edit socket can also request selected service operations.
   Kea lease reads return address metadata only. DNS queries use the system resolver for A and AAAA records.
-  The four network configuration actions gate static IPv4, VLAN and route changes. The gateway also checks them for [coordinated trials](../opnsense/sysutils/gaosense#gateway-bundles).
+  The gateway checks the network definitions used by [coordinated trials](../opnsense/sysutils/gaosense#gateway-bundles).
   `filter.reload` updates the reserved GaoSense anchor only.
-  The 15 additional `*.configure` previews in [network planning](../configd#network-configuration-previews) generate plans only.
-  Captive Portal, NetFlow aggregate, Radvd and Syslog controls require a local operator.
+  The local CLI supports #{counts.network} [network previews](../configd#network-configuration-previews).
+  Bridge, LAGG and VIP also gate selected live operations through the watchdog.
+  The [maintenance tools](../configd#maintenance-previews) add #{counts.maintenance} previews for packages, storage, PF, ARP and VPN.
+  Three firmware checks use the last local update result. They cannot refresh repository data.
+  Cron, IPsec, Captive Portal, NetFlow aggregate, Radvd and Syslog controls require a local operator.
   The Unbound blocklist test evaluates one domain for a loopback client.
-  Local firmware queries use cached metadata. Log streams return bounded samples and omit messages.
+  Firmware metadata queries use local caches. Log streams return bounded samples and omit messages.
   Network and VPN reads project measurements and selected configuration fields without keys.
   DNS history uses a bounded offline export. NetFlow reports cover one hour of interface totals.
   IDS, portal and NetFlow database reports require SQLite. Capture reports count lengths only.
 - **Catalog only** can be inspected. GaoSense will refuse execution.
 
+The [26.7 compatibility test](../test/release_actions.exs) checks the release inventory independently.
+Stock 26.7 includes 252 of these handlers across 359 definitions. Eight registered names are absent.
+For 36 older signatures that omit access groups, matching requires a byte-identical upstream file.
+The two-argument route deletion definition has its own strict match and the same watchdog constraints.
+
+Of #{length(rows)} baseline definitions, #{length(matched)} have a handler. The #{length(local)} local entries include #{counts.services} service operations,
+#{counts.reads} reads, #{counts.network + counts.maintenance} CLI previews and #{counts.gateway} gateway operations. Three previews also gate live bundle changes.
 Each name appears once. Separate GaoSense operations such as system overview, service discovery,
 configuration trials and offline XML edits contribute zero to these totals.
 """

@@ -7,7 +7,7 @@ defmodule GaoSense.Configd.Services do
   import Bitwise, only: [band: 2]
   alias GaoSense.Configd.{ActionRegistry, Actions, ChangeAudit, GatewayCLI, Import, Limited}
 
-  alias GaoSense.Configd.{Inspection, ReconcileRegistry}
+  alias GaoSense.Configd.{Inspection, ReconcileRegistry, MaintenanceRegistry}
 
   @directory "/usr/local/etc/rc.d/"
   @actions "/usr/local/opnsense/service/conf"
@@ -18,8 +18,10 @@ defmodule GaoSense.Configd.Services do
   @radvd "/usr/local/sbin/radvd"
   @radvd_config "/var/etc/radvd.conf"
   @radvd_pid "/var/run/radvd.pid"
+  @ipsec @directory <> "strongswan"
   @portal @directory <> "captiveportal"
   @aggregate @directory <> "flowd_aggregate"
+  defp program("cron"), do: "/etc/rc.d/cron"
   defp program("unbound"), do: @control
   defp program("radvd"), do: @radvd
   defp program(rc), do: @directory <> rc
@@ -64,7 +66,10 @@ defmodule GaoSense.Configd.Services do
     candidates =
       if verb == "status",
         do: ActionRegistry.services(),
-        else: Map.merge(ActionRegistry.services(), ReconcileRegistry.local_services())
+        else:
+          ActionRegistry.services()
+          |> Map.merge(ReconcileRegistry.local_services())
+          |> Map.merge(MaintenanceRegistry.local_services())
 
     with {rc, verbs} <- Map.get(candidates, name),
          fixed when is_binary(fixed) <- Enum.find(verbs, &(&1 == verb)),
@@ -257,10 +262,30 @@ defmodule GaoSense.Configd.Services do
 
   defp run(@radvd, verb), do: radvd(verb, &invoke/4, &Inspection.regular(&1, true))
 
+  defp run(@ipsec, verb), do: ipsec(verb, &invoke/4)
+
   defp run(program, operation) do
     status = operation == "status"
     invoke(program, [operation], if(status, do: "3", else: "18"), status)
   end
+
+  # OPNsense starts strongSwan with rc.d one* verbs. Reuse existing
+  # generated configuration and never invoke pluginctl or write key files.
+  @doc false
+  def ipsec("status", call), do: call.(@ipsec, ["onestatus"], "3", true)
+
+  def ipsec("restart", call) do
+    with {:ok, 0, _} <- ipsec("stop", call),
+         {:ok, 1, text} <- ipsec("status", call),
+         true <- text =~ "not running" do
+      ipsec("start", call)
+    else
+      _ -> :error
+    end
+  end
+
+  def ipsec(verb, call) when verb in ~w(start stop reload),
+    do: call.(@ipsec, ["one" <> verb], "18", false)
 
   # A machine can have many unrelated lighttpd processes. Match the exact
   # controller PID on both sides of the probe and ignore other processes.

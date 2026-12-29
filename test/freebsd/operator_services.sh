@@ -7,8 +7,9 @@ set -eu
     [ -f /var/run/gaosense-test-events ] || exit 64
 portal=/usr/local/etc/rc.d/captiveportal
 radvd=/usr/local/sbin/radvd
+strong=/usr/local/etc/rc.d/strongswan
 base=/usr/local/libexec/gaosense-test
-for f in "$base" "$portal" "$radvd" /var/run/lighttpd-api-dispatcher.pid /var/run/radvd.pid /var/etc/radvd.conf; do
+for f in "$base" "$portal" "$radvd" "$strong" /var/run/lighttpd-api-dispatcher.pid /var/run/radvd.pid /var/etc/radvd.conf; do
     [ ! -e "$f" ] && [ ! -L "$f" ] || exit 1
 done
 if /bin/pgrep -x radvd >/dev/null; then exit 1; fi
@@ -60,7 +61,23 @@ case "$*" in
     *) exit 1 ;;
 esac
 ROUTER
-chmod 0755 "$portal" "$radvd"
+# Map only the reviewed strongSwan rc.d verbs to the disposable child.
+install -m 0755 test/freebsd/fixture_service.sh "$base/fixture"
+cat >"$strong" <<'STRONG'
+#!/bin/sh
+case "$1" in
+  onestatus|onestart|onestop|onereload)
+    exec /usr/local/libexec/gaosense-test/fixture "${1#one}" ;;
+  *) exit 64 ;;
+esac
+STRONG
+chmod 0755 "$portal" "$radvd" "$strong"
+for verb in start reload restart stop; do
+    echo "Verifying ipsec $verb"
+    /usr/local/sbin/gaosense-service ipsec "$verb"
+done
+test ! -e /var/run/gaosense-test-service.pid
+rm "$strong" "$base/fixture"
 for service in captiveportal radvd; do
     for verb in start restart stop; do
         echo "Verifying $service $verb"

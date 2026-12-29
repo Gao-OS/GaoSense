@@ -11,7 +11,7 @@ OPNsense UI and console remain independent recovery paths.
 | FreeBSD, boot configuration, network reconciliation, parent PF rules and automatic NAT | OPNsense |
 | Draft filter, alias, outbound NAT and port forward sets | Phoenix Changes workspace, one draft per LiveView |
 | Reserved `gaosense` PF anchor, snapshots and timed restore | Local root operator and gateway watchdog |
-| Confirmed static IPv4, VLAN and route XML edits in the lab | [Gateway transactions](#network-transactions) |
+| Confirmed static IPv4, VLAN, bridge, LAGG, VIP and route XML edits in the lab | [Gateway transactions](#network-transactions) |
 | Timed runtime changes to secondary IPv4 addresses and dedicated PF host tables | [Optional gateway watchdog](../opnsense/sysutils/gaosense#gateway-trials) |
 | General config.xml management, installed service scripts and stock configd | OPNsense |
 | Updates, backups, installed plugins and console recovery | OPNsense |
@@ -195,6 +195,16 @@ content, credentials and leases. A web session retains the opaque trial ID
 server-side and must supply a fresh approval to confirm or cancel.
 Ordinary Configd, remote API and demo sessions have no edit capability.
 
+The [drift sampler](../configd/lib/gao_sense/configd/gateway_drift.ex)
+runs one monitored read worker at a time. A 25-second deadline bounds a
+sample. Probes use fixed reads outside the writer lock. The worker rechecks
+the XML bytes before returning. The writer discards a pending observation
+when a trial begins, including trials cancelled at the same revision.
+Only the root CLI and separately authenticated edit requests can read
+[the bounded result](../configd/lib/gao_sense/configd/drift_report.ex).
+The sampler cannot trigger repairs. The existing PF checkpoint recovery
+continues to operate independently.
+
 The [writer](../configd/lib/gao_sense/configd/gateway.ex) saves an
 [undo record](../configd/lib/gao_sense/configd/gateway_journal.ex) before
 any kernel change. The [runtime adapter](../configd/lib/gao_sense/configd/gateway_adapter.ex)
@@ -309,7 +319,8 @@ continue working through BEAM restarts, disconnection and appliance reboot.
 The [VNET management test](../test/freebsd/gateway_checks.sh) uses
 a separate peer and a real TCP listener to check management reachability
 before and after loss of the confirmation channel. It also verifies VLAN
-and routed traffic changes. A [second VNET test](../test/freebsd/pf_preview.sh)
+and routed traffic changes, bridge membership, LAGG MAC restoration and
+TCP access on a persistent alias. A [second VNET test](../test/freebsd/pf_preview.sh)
 checks user filters, outbound NAT and port forwarding using isolated peers. The [local trial](policy-lab.md) is an experiment
 and has no authority over the appliance.
 

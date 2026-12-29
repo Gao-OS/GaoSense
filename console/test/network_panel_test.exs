@@ -348,6 +348,106 @@ defmodule GaoSenseWeb.NetworkPanelTest do
     assert render(p |> submit(%{})) =~ "New address"
   end
 
+  test "ordered bridge, failover and alias changes produce only typed bundle entries", %{panel: p} do
+    s = p |> queue("bridge-add") |> queue("lagg-add") |> queue("vip-add") |> queue("vlan-add")
+    refute s.assigns.command
+    assert render(s) =~ "Add VIP"
+    assert render(s) =~ "Primary"
+    assert render(s) =~ "Standby"
+    refute render(s) =~ "igb4,igb5"
+
+    assert [
+             %{"action" => "bridge-add", "target" => "bridge0", "address" => "igb2,igb3"},
+             %{"action" => "lagg-add", "target" => "lagg0", "address" => "igb4,igb5"},
+             %{"action" => "vip-add", "target" => "igb0", "address" => "192.0.2.5/32"},
+             %{"action" => "vlan-add"}
+           ] = s.assigns.bundle.queue
+
+    deployment = s |> section("deployment") |> submit(%{})
+    assert JSON.decode!(deployment.assigns.review)["network"] == s.assigns.bundle.queue
+    refute render(deployment) =~ "gaosense-gateway persist"
+    # An empty profile selection is valid in a network-only deployment.
+    assert render(deployment) =~ ~s(<select name="fields[services]">)
+  end
+
+  test "link members are distinct, role-checked and revalidated on a fresh snapshot", %{
+    panel: p,
+    snapshot: snapshot
+  } do
+    for {op, fields} <- [
+          {"bridge-add", %{"first" => "igb0"}},
+          {"lagg-add", %{"first" => "igb2"}},
+          {"lagg-delete", %{"link" => "lagg01"}},
+          {"lagg-add", %{"first" => "igb5"}},
+          {"bridge-delete", %{"link" => "bridge1000"}},
+          {"bridge-add", %{"link" => "bridge1\n"}},
+          {"vip-add", %{"alias" => "192.0.2.1/32"}},
+          {"vip-add", %{"alias" => "192.0.2.10/24"}},
+          {"vip-delete", %{"alias" => "192.0.2.1/32"}},
+          {"vip-delete", %{"alias" => "192.0.2.10/32"}}
+        ] do
+      s = queue(p, op, fields)
+      assert s.assigns.notice
+      assert s.assigns.bundle.queue == []
+    end
+
+    link = queue(p, "lagg-add")
+    assert queue(link, "lagg-delete", %{"link" => "lagg2"}).assigns.notice
+    altered = put_in(snapshot.interfaces, List.delete_at(snapshot.interfaces, 4))
+    stale = link |> update(altered, :demo) |> section("deployment") |> submit(%{})
+    assert stale.assigns.notice =~ "out of date"
+    refute stale.assigns.review
+
+    alias_snapshot =
+      put_in(
+        snapshot.interfaces,
+        List.update_at(snapshot.interfaces, 0, &%{&1 | description: "192.0.2.1, 192.0.2.5"})
+      )
+
+    removal =
+      panel(alias_snapshot)
+      |> queue("vip-delete")
+      |> queue("bridge-delete")
+      |> queue("lagg-delete")
+
+    assert length(removal.assigns.bundle.queue) == 3
+  end
+
+  test "VIPs cannot collide with each other or next hops in either order", %{panel: p} do
+    vip = queue(p, "vip-add", %{"alias" => "192.0.2.2/32"})
+    assert queue(vip, "vip-add").assigns.notice
+    assert queue(vip, "gateway-add").assigns.notice
+    assert queue(vip, "route-add").assigns.notice
+
+    for op <- ["gateway-add", "route-add"] do
+      assert queue(queue(p, op), "vip-add", %{"alias" => "192.0.2.2/32"}).assigns.notice
+    end
+  end
+
+  test "policy paths expose per-interface counts and alias references without changing the draft",
+       %{panel: p} do
+    draft =
+      p
+      |> section("policy")
+      |> add("aliases")
+      |> add("rules", %{"port" => "WebPorts"})
+      |> add("nat")
+      |> add("forwards")
+
+    page = render(draft)
+    assert page =~ "Draft by interface"
+    assert page =~ "1 Block"
+    assert page =~ "1 NAT"
+    assert page =~ "1 Forward"
+    assert page =~ "Show referenced aliases (1)"
+    assert page =~ "192.0.2.10:443"
+    with_policy = draft |> section("network") |> queue("vlan-add") |> section("deployment")
+    refute render(with_policy) =~ "Draft by interface"
+    reviewed = submit(with_policy, %{"policy" => "true"})
+    assert render(reviewed) =~ "Draft by interface"
+    assert JSON.decode!(reviewed.assigns.review)["policy"] == draft.assigns.plan
+  end
+
   test "a firewall trial needs the root compiler digest, restore takes only a revision", %{
     panel: p
   } do

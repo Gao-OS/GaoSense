@@ -24,7 +24,13 @@ defmodule GaoSense.Configd.GatewayBundle do
     "gateway-add" => "interface.routes.configure",
     "gateway-delete" => "interface.routes.configure",
     "vlan-add" => "interface.vlan.configure",
-    "vlan-delete" => "interface.vlan.configure"
+    "vlan-delete" => "interface.vlan.configure",
+    "bridge-add" => "interface.bridge.configure",
+    "bridge-delete" => "interface.bridge.configure",
+    "lagg-add" => "interface.lagg.configure",
+    "lagg-delete" => "interface.lagg.configure",
+    "vip-add" => "interface.vip.configure",
+    "vip-delete" => "interface.vip.configure"
   }
 
   @groups [[], ["unbound"], ["kea"], ["dnsmasq"], ["unbound", "dnsmasq"], ["unbound", "kea"]]
@@ -69,6 +75,7 @@ defmodule GaoSense.Configd.GatewayBundle do
          {:ok, xml} <- NetworkConfig.snapshot(s.source),
          {:ok, ops, candidate} <- NetworkBatch.prepare(s.network, network, xml),
          true <- xml != candidate,
+         true <- compatible?(s, ops, candidate),
          {:ok, pf} <- prepare_policy(s, policy, xml, candidate),
          {:ok, plans} <- ProfileDeploy.bundle_prepare(s.profiles, names, xml, candidate),
          {:ok, ^xml} <- NetworkConfig.snapshot(s.source) do
@@ -176,9 +183,33 @@ defmodule GaoSense.Configd.GatewayBundle do
          do: s.firewall.apply(policy)
   end
 
+  # A new VIP or next hop must not take an address still being leased by
+  # an already committed profile, even when no new DHCP draft is selected.
+  defp compatible?(s, ops, candidate) do
+    not reserves?(ops) or ProfileDeploy.compatible_dhcp?(s.profiles, candidate)
+  end
+
+  defp reserves?(ops), do: Enum.any?(ops, &(&1["action"] in ~w(vip-add gateway-add)))
+
+  defp compatible_now?(s, op, xml) do
+    ops = op["network"]
+
+    if reserves?(ops) do
+      with {:ok, candidate} <- NetworkBatch.edit(xml, ops) do
+        digest(candidate) == op["after"] and compatible?(s, ops, candidate)
+      else
+        _ -> false
+      end
+    else
+      true
+    end
+  end
+
   defp unchanged?(s, op) do
     with {:ok, xml} <- NetworkConfig.snapshot(s.source),
-         do: digest(xml) == op["before"] and authorized_context?(s, op)
+         do:
+           digest(xml) == op["before"] and authorized_context?(s, op) and
+             compatible_now?(s, op, xml)
   end
 
   defp authorized_context?(s, op) do
@@ -199,6 +230,7 @@ defmodule GaoSense.Configd.GatewayBundle do
          true <- ready?(s, op),
          {:ok, xml} <- NetworkConfig.snapshot(s.source),
          true <- digest(xml) == op["before"],
+         true <- compatible_now?(s, op, xml),
          true <- ProfileDeploy.bundle_check(s.profiles, op["profiles"], xml),
          {:ok, programs} <- programs(s, op["policy"]),
          true <- valid.() do

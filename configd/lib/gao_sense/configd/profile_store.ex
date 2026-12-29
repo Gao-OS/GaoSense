@@ -153,6 +153,11 @@ defmodule GaoSense.Configd.ProfileStore do
   defp unchanged?(ctx),
     do: ctx.sub.read.() == {:ok, ctx.xml} and read(ctx.sub, "current.conf") == {:ok, ctx.current}
 
+  @doc false
+  def reproducible?(sub, xml, content) do
+    match?({:ok, _, _}, source(%{sub: sub, xml: xml}, content))
+  end
+
   defp source_file(content), do: "source-" <> digest(content) <> ".json"
 
   defp source(%{sub: sub, xml: xml}, content) do

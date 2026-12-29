@@ -239,6 +239,68 @@ defmodule GaoSenseWeb.EditTrialTest do
     refute decision(transient, "policy_current").assigns.gate.working
   end
 
+  test "watchdog drift reads require approval, clear on navigation and cannot authorize a trial",
+       %{panel: p, state: state} do
+    report = GaoSenseWeb.DriftReport.sample() |> Map.put("checked_at", 1_700_000_000)
+    refute decision(ready(p), "drift").assigns.gate.working
+    open = section(p, "drift")
+    assert render(open) =~ "Read snapshot"
+    refute render(open) =~ "Check gateway status"
+    refute decision(open, "status").assigns.gate.working
+    check = decision(open, "drift")
+    assert check.assigns.gate.working == "drift"
+    reading = reply(check, {:ok, report})
+    assert render(reading) =~ "Differences detected"
+    assert render(reading) =~ "2023-11-14 22:13:20 UTC"
+    assert render(reading) =~ "192.0.2.3"
+    refute inspect(reading.assigns.gate) =~ "192.0.2.3"
+    refute reading.assigns.gate.revision
+    refute decision(reading, "drift", %{"nonce" => open.assigns.gate.nonce}).assigns.gate.working
+    filtered = event(reading, "drift-filter", %{"filter" => "unknown"})
+    refute render(filtered) =~ "192.0.2.3"
+    assert render(filtered) =~ "Unavailable"
+    refute section(reading, "network").assigns.gate.drift
+    {:ok, inactive} = NetworkPanel.update(%{state | active: false}, reading)
+    refute inactive.assigns.gate.drift
+    {:ok, changed} = NetworkPanel.update(put_in(state.snapshot.compat.imported_at, 2), check)
+    refute reply(changed, {:ok, report}).assigns.gate.drift
+    refresh = decision(filtered, "drift_refresh")
+    assert refresh.assigns.gate.working == "drift_refresh"
+    checking = reply(refresh, {:ok, %{report | "status" => "checking", "items" => []}})
+    assert render(checking) =~ "Check in progress"
+    assert checking.assigns.drift_filter == "all"
+  end
+
+  test "drift reads remain available for missing assignments but never expose invalid responses",
+       %{panel: p, state: state} do
+    empty = put_in(state.snapshot.compat.config.interfaces, [])
+    {:ok, p} = NetworkPanel.update(empty, p)
+    assert render(section(p, "drift")) =~ "Request check"
+    assert decision(section(p, "drift"), "drift").assigns.gate.working
+    report = GaoSenseWeb.DriftReport.sample()
+    assert exchange(["drift"], [1, "ok", report]) == {:ok, report}
+    pending = %{report | "status" => "pending", "items" => []}
+    assert exchange(["drift_refresh"], [1, "ok", pending]) == {:ok, pending}
+    [item | _] = report["items"]
+
+    for bad <- [
+          Map.put(report, "xml", @secret),
+          %{report | "status" => "unchecked"},
+          %{report | "status" => "ok"},
+          %{report | "status" => "ok", "items" => []},
+          %{report | "status" => "ok", "items" => [%{item | "state" => "ok"}]},
+          %{report | "checked_at" => -1},
+          %{report | "items" => List.duplicate(item, 129)},
+          %{report | "items" => [Map.put(item, "secret", @secret)]},
+          %{report | "items" => [%{item | "actual" => "bad\noutput"}]},
+          %{report | "items" => [%{item | "target" => String.duplicate("a", 65)}]},
+          %{report | "items" => [%{item | "state" => "done"}]},
+          %{report | "items" => [%{item | "kind" => "unrecognized"}]}
+        ] do
+      assert exchange(["drift"], [1, "ok", bad]) == {:error, :unknown}
+    end
+  end
+
   defp bundle(p) do
     p
     |> ready()

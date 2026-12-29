@@ -1,6 +1,6 @@
 # os-gaosense
 
-Version 0.12.0 ships two independently supervised Elixir releases for an
+Version 0.13.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. All services are disabled on first install.
 
 | rc.d service | Runs as | Role |
@@ -189,10 +189,19 @@ write permission. No operator-supplied flags or program paths are accepted.
 | `kea` | `kea` | start, stop, restart |
 | `dnsmasq` | `dnsmasq` | start, stop, restart |
 | `unbound` | `unbound-control`, `unbound-checkconf`, `unbound` | start, stop, restart, local CLI only |
+| `captiveportal` | `captiveportal` | start, stop, restart |
+| `netflow.aggregate` | `flowd_aggregate` | start, stop, restart |
+| `radvd` | `radvd` | start, stop, restart |
+| `syslog` | `syslog-ng` | start, stop, restart, reload |
+| `ipsec` | `strongswan` | start, stop, restart, reload |
+| `cron` | `/etc/rc.d/cron` | restart |
 
-Each operation needs its own matching action. Stock 26.7 lacks the
-reviewed group restriction on several stop definitions, including Kea,
-Dnsmasq and Unbound. Those actions are refused. The optional edit socket
+Each operation needs its own matching action. Several stock 26.7 stop
+definitions omit `allowed_groups`. For these older variants the whole
+source file must match the pinned 26.7 digest. An edited file does not
+gain permission by dropping the field. The last six rows are local only.
+IPsec reuses the existing strongSwan configuration. Regenerate files in the
+stock GUI after changing settings. The optional edit socket
 also denies all Unbound lifecycle requests. Its generated config tree
 is owned by the resolver account. Review that tree locally before invoking
 the CLI. Unbound uses the existing /var/unbound/unbound.conf. The adapter
@@ -300,6 +309,27 @@ Earlier quick rules can affect access to the appliance.
 Without the marker, snapshots are boot-local and an operator supplies
 the parent hooks. See the [reboot lab](../../../docs/opnsense-lab.md).
 
+### Configuration drift
+
+When the watchdog is enabled it samples every 30 seconds. Run
+`gaosense-gateway drift` for the latest report, or use the operator
+approval in **Changes**. `gaosense-gateway drift_refresh` requests an
+asynchronous check. A response of `checking` means read the report again
+after a few seconds. Each result has a Unix timestamp and gateway revision.
+
+- The network comparison covers enabled static IPv4 assignments, VLAN
+  tags, parents, protocols and priorities, bridge members, failover LAGG
+  ports and primary, IPv4 aliases, and named IPv4 static routes.
+- PF compares the reserved anchor with its confirmed rules and checks the
+  delegation hooks. Services compare the installed managed files against
+  their deployment journals, including the Unbound chroot copy. An
+  undeployed draft has no effect. These checks do not prove daemon health.
+- `drift` indicates a difference. `unknown` means the probe could not
+  establish a result. `pending` pauses checks during a trial or recovery.
+  At most 128 checks are shown, with changes first. Dynamic addresses,
+  transient routes, unrelated PF rules and unconfigured devices are outside
+  the comparison. No configuration is written by this sampler.
+
 ### Gateway bundles
 
 Use only an isolated appliance with a separate recovery console. Start the
@@ -354,10 +384,25 @@ starts no further operations and rolls back after the in-flight command returns.
   default selection flags off. Stock OPNsense may still select one as a
   fallback during a later routing reload.
 - Remove dependent routes before `gateway-delete`. The writer checks managed
-  ownership and references. On stock 26.7, `interface.route.del` differs
-  from the pinned contract, so `route-delete` is refused. Use the OPNsense
-  console for such removals. VLAN removal requires an idle, unassigned,
+  ownership and references. The exact 26.7 two-parameter `interface.route.del`
+  definition is accepted for managed IPv4 routes. The adapter never executes
+  the imported command. VLAN removal requires an idle, unassigned,
   down interface. OPNsense may bring it up during boot.
+- `bridge-add` and `bridge-delete` take a target such as `bridge13` and
+  an address field containing two comma-separated ports such as `igb2,igb3`.
+  Use enabled, unnumbered OPT assignments on isolated links. Keep the ports
+  disconnected from any path that could form a loop after reboot.
+- `lagg-add` and `lagg-delete` take a target such as `lagg13` and two
+  unassigned physical ports, with the primary first. Only failover is supported.
+  Both link types require idle 1500 MTU ports without IPv4 or IPv6 addresses.
+  Load the corresponding FreeBSD modules first. The trial leaves the clone
+  down. Removal requires an unchanged, marked clone, still down. Recheck
+  state after boot or a stock reload.
+- `vip-add` and `vip-delete` take a static interface such as `igb0` and an
+  IPv4 host alias such as `192.0.2.8/32` in the primary subnet. Only a
+  trailing alias can be removed. Admission checks stock DHCP configuration
+  and the deployed private DHCP pools and reservations. These three pairs
+  of operations use bundles, including for a single change.
 - The PF program targets the reserved anchor, using existing interface
   assignments. `gaosense-gateway policy_current` retrieves the last confirmed
   portable plan and its compiled digest. The editor requires a fresh review

@@ -23,11 +23,23 @@ created=""
 link=""
 renamed=no
 changed=no
+checking_bundles=no
 cleanup() {
+    if [ "$?" -ne 0 ] && [ "$checking_bundles" = yes ]; then
+        # Only synthetic addresses and policies exist in this disposable
+        # jail. Keep the original tabs and spaces visible for parser checks.
+        echo "Gateway lab: bundle failure, disposable VNET diagnostics" >&2
+        jexec "$gw" ifconfig -f inet:cidr -a | cat -vet || true
+        jexec "$gw" /sbin/pfctl -sr || true
+        guard status || true
+    fi
     if [ "$changed" = yes ]; then
         install -m 0600 opnsense-fixtures/src/etc/config.xml.sample /conf/config.xml
     fi
     if [ "$renamed" = yes ]; then
+        for dev in bridge13 lagg13 gsb0 gsb1 gsl2 gsl3; do
+            jexec "$gw" ifconfig "$dev" destroy 2>/dev/null || true
+        done
         jexec "$gw" ifconfig gsl0 destroy 2>/dev/null || true
     fi
     for name in $created; do jail -r "$name" || true; done
@@ -315,6 +327,7 @@ echo "Verified static route changes using peer TCP and all five confirmed XML tr
 
 # Give the peer a second on-link address distinct from the stock GW_TEST.
 # Pair an owned gateway with a static route and an unassigned VLAN.
+checking_bundles=yes
 jexec "$lan" ifconfig peer0 inet 192.168.50.3/32 alias
 baseline=$(sha256 -q "$xml")
 create='{"network":[
@@ -374,4 +387,65 @@ test "$(find /conf/.gaosense -name 'config-*.xml' | wc -l | tr -d ' ')" = 7
 jexec "$lan" ifconfig peer0 inet 192.168.50.3 -alias
 management 9
 echo "Verified coordinated VLAN, gateway and route commits, live TCP and exact XML restoration"
+
+# An isolated epair for each member, with no physical NIC or path to the
+# host. Neither link clone may activate an unnumbered port on its own.
+kldload -n if_bridge
+kldload -n if_lagg
+for dev in gsb0 gsb1 gsl2 gsl3; do
+    spare=$(ifconfig epair create)
+    ifconfig "$spare" vnet "$gw"
+    ifconfig "${spare%a}b" vnet "$lan"
+    jexec "$gw" ifconfig "$spare" name "$dev"
+done
+ports='<opt1><enable>1</enable><if>gsb0</if></opt1><opt2><enable>1</enable><if>gsb1</if></opt2>'
+models='<bridges version="1.0.0"></bridges><laggs version="1.0.0"></laggs><virtualip version="1.0.1"></virtualip>'
+sed -e "s|</interfaces>|$ports</interfaces>$models|" "$xml" > /conf/gs-links.xml
+cat /conf/gs-links.xml > "$xml"
+before_mac=$(jexec "$gw" ifconfig gsl3 | awk '$1 == "ether" { print $2 }')
+test -n "$before_mac"
+links='{"network":[
+    {"action":"bridge-add","target":"bridge13","address":"gsb0,gsb1"},
+    {"action":"lagg-add","target":"lagg13","address":"gsl2,gsl3"},
+    {"action":"vip-add","target":"gsl0","address":"192.168.50.8/32"}
+],"policy":null,"services":[]}'
+unlink=$(printf '%s\n' "$links" | sed 's/-add"/-delete"/g')
+check_links() {
+    for dev in gsb0 gsb1; do jexec "$gw" ifconfig bridge13 | grep -q "member: $dev "; done
+    jexec "$gw" ifconfig lagg13 | grep -q 'laggproto failover'
+    jexec "$gw" ifconfig lagg13 | grep -q 'laggport: gsl2 .*MASTER'
+    jexec "$gw" ifconfig lagg13 | grep -q 'laggport: gsl3 '
+    management 8
+    management 9
+}
+check_detached() {
+    if jexec "$gw" ifconfig bridge13 >/dev/null 2>&1 || jexec "$gw" ifconfig lagg13 >/dev/null 2>&1; then exit 1; fi
+    test "$before_mac" = "$(jexec "$gw" ifconfig gsl3 | awk '$1 == "ether" { print $2 }')"
+    if jexec "$gw" ifconfig gsl0 | grep -qF 'inet 192.168.50.8 '; then exit 1; fi
+    management 9
+}
+bundle 11 "$links"
+check_links
+guard cancel "$ticket"
+check_detached
+cmp /conf/gs-links.xml "$xml"
+bundle 11 "$links"
+check_links
+guard confirm "$ticket"
+grep -qF '<members>opt1,opt2</members>' "$xml"
+grep -qF '<members>gsl2,gsl3</members>' "$xml"
+grep -qF '<mode>ipalias</mode><subnet>192.168.50.8</subnet>' "$xml"
+bundle 12 "$unlink"
+check_detached
+guard cancel "$ticket"
+check_links
+bundle 12 "$unlink"
+check_detached
+guard confirm "$ticket"
+guard status | grep -qF '"revision":13'
+cmp /conf/gs-links.xml "$xml"
+rm /conf/gs-links.xml
+test "$(find /conf/.gaosense -name 'config-*.xml' | wc -l | tr -d ' ')" = 9
+echo "Verified bridge members, failover LAGG, alias TCP, rollback, MAC recovery and exact XML restoration"
+checking_bundles=no
 jexec "$gw" "$rc" onestop

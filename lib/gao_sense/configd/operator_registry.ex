@@ -63,7 +63,7 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "parameters" => "-u changelog text %s",
          "type" => "script_output"
        }},
-      {"firmware.details", :local, :filter,
+      {"firmware.details", :native, :firmware_public,
        %{
          "command" => "/usr/local/opnsense/scripts/firmware/launcher.sh -u details",
          "parameters" => "%s",
@@ -81,7 +81,7 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"firmware.plugin", :local, :filter,
+      {"firmware.plugin", :native, :firmware_public,
        %{
          "command" => "/usr/local/opnsense/scripts/firmware/plugin.sh",
          "parameters" => "%s",
@@ -93,7 +93,7 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"firmware.remote", :local, :filter,
+      {"firmware.remote", :native, :firmware_public,
        %{
          "command" => "/usr/local/opnsense/scripts/firmware/launcher.sh -u query remote",
          "parameters" => "",
@@ -105,7 +105,7 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"firmware.tiers", :local, :filter,
+      {"firmware.tiers", :native, :firmware_public,
        %{
          "command" => "/usr/local/opnsense/scripts/firmware/launcher.sh -u query tiers",
          "parameters" => "",
@@ -117,7 +117,7 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "parameters" => "%s",
          "type" => "script_output"
        }},
-      {"health.list", :local, :filter,
+      {"health.list", :native, :system_public,
        %{
          "command" => "/usr/local/opnsense/scripts/health/listReports.py",
          "parameters" => "",

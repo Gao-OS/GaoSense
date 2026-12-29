@@ -203,6 +203,8 @@ defmodule GaoSense.Configd.Inspection do
     formats: ~w(/sbin/sysctl -aF),
     syslog: ~w(/usr/local/sbin/syslog-ng-ctl stats),
     rootfs: ~w(/bin/df -T /),
+    pools_zfs: ~w(/sbin/zpool list -H -p -o name,health,size,free),
+    arp_cache: ~w(/usr/sbin/arp -an --libxo json),
     boot_environments: ~w(/sbin/bectl list -H),
     transfers: ~w(/usr/bin/wg show all transfer),
     handshakes: ~w(/usr/bin/wg show all latest-handshakes),
@@ -228,6 +230,7 @@ defmodule GaoSense.Configd.Inspection do
     end
   end
 
+  def read(:upgrade_plan), do: regular("/tmp/pkg_upgrade.json", true)
   def read(:resolvers), do: regular("/etc/resolv.conf", false)
   def read(:kea4), do: GaoSense.Configd.ResolverRead.request(:inet)
   def read(:kea6), do: GaoSense.Configd.ResolverRead.request(:inet6)

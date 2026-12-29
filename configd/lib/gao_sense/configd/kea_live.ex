@@ -134,6 +134,17 @@ defmodule GaoSense.Configd.KeaLive do
     end
   end
 
+  @doc false
+  def observed(sub, bytes) do
+    expected = runtime(bytes)
+
+    case installed(sub) do
+      {:ok, ^expected} -> :ok
+      {:ok, _} -> :drift
+      _ -> :unknown
+    end
+  end
+
   defp installed(sub) do
     case PrivateFiles.read(Path.join(sub.dir, "active.conf"), sub.uid, 32_768) do
       :missing -> {:ok, ""}

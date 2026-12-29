@@ -320,6 +320,57 @@ print(json.dumps(dict(network=network, policy=json.load(sys.stdin), services=["u
     echo 'gaosense_kea_enable="YES"' > /etc/rc.conf.d/gaosense_kea
     sysctl -n kern.boottime > "$first"
 }
+# Exercise the actual two-parameter 26.7 route.del definition. The guest
+# has no external connectivity. No default route is changed.
+route_cycle() {
+    step "Checking 26.7 route creation with a named LAN gateway"
+    add='{"network":[{"action":"gateway-add","target":"GS_NANO","address":"192.168.1.88"},{"action":"route-add","target":"203.0.113.0/24","address":"192.168.1.88"}],"policy":null,"services":[]}'
+    del='{"network":[{"action":"route-delete","target":"203.0.113.0/24","address":"192.168.1.88"},{"action":"gateway-delete","target":"GS_NANO","address":"192.168.1.88"}],"policy":null,"services":[]}'
+    for json in "$add" "$del"; do
+        state=$(gaosense-gateway status)
+        rev=$(printf '%s\n' "$state" | sed -n 's/.*"revision":\([0-9]*\).*/\1/p')
+        if [ "$json" = "$del" ]; then step "Checking 26.7 managed route deletion"; fi
+        review=$(printf '%s\n' "$json" | gaosense-gateway bundle_plan "$rev")
+        sha=$(printf '%s\n' "$review" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
+        test "${#sha}" = 64
+        printf '%s\n' "$json" > /root/gs-route.json
+        trial bundle_trial "$rev" "$sha" < /root/gs-route.json
+        gaosense-gateway confirm "$ticket"
+        if [ "$json" = "$add" ]; then
+            grep -qF '<gateway>GS_NANO</gateway>' "$xml"
+            route -n get 203.0.113.5 | grep -qF 'gateway: 192.168.1.88'
+        else
+            if grep -qF 'GS_NANO' "$xml" || route -n get 203.0.113.5 2>/dev/null | grep -qF 'gateway: 192.168.1.88'; then exit 1; fi
+        fi
+    done
+    rm /root/gs-route.json
+    step "Verified managed route removal on the installed 26.7 definitions"
+}
+
+drift_check() {
+    want=$1
+    gaosense-gateway drift_refresh | grep -qF '"status":"checking"'
+    tries=0
+    while :; do
+        report=$(gaosense-gateway drift)
+        case "$report" in
+            *'"status":"checking"'*) tries=$((tries + 1)); test "$tries" -lt "$attempts"; sleep 1 ;;
+            *) break ;;
+        esac
+    done
+    printf '%s\n' "$report" | /usr/local/bin/python3 -I -B -c '
+import sys,json
+report=json.load(sys.stdin)
+checks={(i["kind"], i["target"]):i["state"] for i in report["items"]}
+for kind,dev,want in (("vlan","vlan0.43",sys.argv[1]),("interface",sys.argv[2],"ok"),
+                      ("firewall","gaosense","ok"),("service","unbound","ok"),("service","kea","ok")):
+    if checks.get((kind,dev)) != want:
+        print("\nGS-STEP Unexpected observation for "+kind+" "+dev+" "+checks.get((kind,dev),"missing"),flush=True)
+        sys.exit(1)
+if sys.argv[1]=="drift" and report["status"]!="drift":
+    sys.exit(1)
+' "$want" "$nic"
+}
 stage_policy() {
     step "Planning the isolated TCP block rule"
     summary=$(gaosense-pf plan < "$media/policy.json")
@@ -437,6 +488,7 @@ first)
     test "$(sha256 -q "$backups"/config-*.xml)" = "$before"
     grep -qF '<ipaddr>192.168.1.9</ipaddr>' "$xml"
     stage_policy
+    route_cycle
     deploy_dhcp
     step "Reloading the stock parent and checking the single delegation"
     reload
@@ -503,6 +555,14 @@ third)
     gaosense-gateway policy_current | grep -qF '"port":"12345"'
     step "Verified coordinated VLAN XML editable PF policy and DNS after reboot"
     dhcp_client kea reboot
+    step "Observing saved and live settings after boot"
+    drift_check ok
+    before=$(sha256 -q "$xml")
+    ifconfig vlan0.43 destroy
+    drift_check drift
+    test "$(sha256 -q "$xml")" = "$before"
+    if ifconfig vlan0.43 >/dev/null 2>&1; then exit 1; fi
+    step "Verified drift detection without configuration or kernel repair"
     step "Stopping independent DHCP before restoring factory service settings"
     /usr/local/etc/rc.d/gaosense_kea stop
     rm /etc/rc.conf.d/gaosense_kea

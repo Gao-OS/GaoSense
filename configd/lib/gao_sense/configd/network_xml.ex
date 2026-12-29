@@ -1,7 +1,7 @@
 defmodule GaoSense.Configd.NetworkXML do
   @moduledoc """
   Project validated network edits onto an OPNsense config.xml in memory.
-  Each step changes one static address or one owned VLAN, gateway or route.
+  Each step changes a static address or one owned network model row.
   The caller handles the runtime trial and conditional file commit.
   """
   alias GaoSense.Configd.{Config, NetworkAdapter}
@@ -52,6 +52,103 @@ defmodule GaoSense.Configd.NetworkXML do
     path = ["interfaces", nic.tag, "ipaddr"]
     expected = update(tree, path, &%{&1 | content: [new]})
     {path, 0, {:replace, old, new}, expected}
+  end
+
+  defp plan(tree, %{"action" => action} = op)
+       when action in ["bridge-add", "bridge-delete"] do
+    %{"target" => name, "address" => pair} = op
+    ports = String.split(pair, ",")
+
+    # BridgeMemberField uses logical IDs. Never implicitly assign a port,
+    # bridge WAN/LAN, move a numbered interface or share a member.
+    members =
+      Enum.map(ports, fn port ->
+        nic = assigned(tree, port)
+        true = Regex.match?(~r/\Aopt[1-9][0-9]{0,5}\z/, nic.tag)
+
+        true =
+          Enum.all?(
+            ~w(ipaddr ipaddrv6 gateway gatewayv6 spoofmac),
+            &(field(nic, &1) in [nil, "", "none"])
+          )
+
+        nic.tag
+      end)
+
+    fields = [
+      {"bridgeif", name},
+      {"members", Enum.join(members, ",")},
+      {"linklocal", "0"},
+      {"enablestp", "0"},
+      {"proto", "rstp"},
+      {"descr", "GaoSense"}
+    ]
+
+    conflict = fn item ->
+      field(item, "bridgeif") == name or
+        Enum.any?(String.split(field(item, "members"), ","), &(&1 in members)) or
+        field(item, "span") in members
+    end
+
+    result = change_row(tree, op, {"bridges", "1.0.0", "bridged"}, fields, conflict, [name])
+    # Only the member definitions themselves may refer to either port.
+    # Check the tree without our row, also on deletion.
+    without = if action == "bridge-add", do: tree, else: elem(result, 3)
+
+    bare =
+      update(without, ["interfaces"], fn section ->
+        Enum.reduce(ports, section, fn port, node -> remove(node, assigned(tree, port)) end)
+      end)
+
+    unused!(bare, ports ++ members)
+    result
+  end
+
+  defp plan(tree, %{"action" => action} = op)
+       when action in ["lagg-add", "lagg-delete"] do
+    %{"target" => name, "address" => pair} = op
+    [primary, _] = ports = String.split(pair, ",")
+
+    fields = [
+      {"laggif", name},
+      {"members", pair},
+      {"primary_member", primary},
+      {"proto", "failover"},
+      {"lacp_fast_timeout", "0"},
+      {"descr", "GaoSense"}
+    ]
+
+    # LaggInterfaceField, unlike BridgeMemberField, accepts only unassigned
+    # physical names. Check the complete document for prior uses.
+    change_row(tree, op, {"laggs", "1.0.0", "lagg"}, fields, &(field(&1, "laggif") == name), [
+      name | ports
+    ])
+  end
+
+  defp plan(tree, %{"action" => action} = op)
+       when action in ["vip-add", "vip-delete"] do
+    %{"target" => dev, "address" => addr, "previous" => primary} = op
+    [ip, "32"] = String.split(addr, "/")
+    nic = assigned(tree, dev)
+    ^primary = field(nic, "ipaddr") <> "/" <> field(nic, "subnet")
+    false = directly_connected?(tree, range(primary), nic)
+    false = in_pool?(tree, ip) or in_kea_pool?(tree, ip)
+    [] = Config.select(tree, ["dhcpd", nic.tag, "range"])
+
+    fields = [
+      {"interface", nic.tag},
+      {"mode", "ipalias"},
+      {"subnet", ip},
+      {"subnet_bits", "32"},
+      {"noexpand", "0"},
+      {"nobind", "0"},
+      {"advbase", "1"},
+      {"advskew", "0"},
+      {"nosync", "0"},
+      {"descr", "GaoSense"}
+    ]
+
+    change_row(tree, op, {"virtualip", "1.0.1", "vip"}, fields, &(field(&1, "subnet") == ip), [ip])
   end
 
   defp plan(tree, %{"action" => action} = op)
@@ -218,7 +315,32 @@ defmodule GaoSense.Configd.NetworkXML do
     Enum.any?(Config.select(tree, ["dnsmasq", "dhcp_ranges"]), fn pool ->
       first = field(pool, "start_addr")
       last = field(pool, "end_addr")
-      not String.contains?(first, ":") and ipv4(first) <= value and value <= ipv4(last)
+
+      if String.contains?(first, ":") do
+        false
+      else
+        left = ipv4(first)
+        right = if last in [nil, ""], do: left, else: ipv4(last)
+        true = left <= right
+        value in left..right
+      end
+    end)
+  end
+
+  defp in_kea_pool?(tree, ip) do
+    value = ipv4(ip)
+
+    Enum.any?(Config.select(tree, ~w(OPNsense Kea dhcp4 subnets subnet4 pools)), fn node ->
+      Enum.any?(String.split(Config.text(node), "\n", trim: true), fn line ->
+        {lo, hi} =
+          case String.split(line, "-") do
+            [left, right] -> {ipv4(String.trim(left)), ipv4(String.trim(right))}
+            [cidr] -> range(String.trim(cidr))
+          end
+
+        true = lo <= hi
+        value in lo..hi
+      end)
     end)
   end
 
@@ -312,7 +434,7 @@ defmodule GaoSense.Configd.NetworkXML do
 
     content =
       for {key, value} <- fields do
-        true = Regex.match?(~r/\A[A-Za-z0-9_.\/-]+\z/, value)
+        true = Regex.match?(~r/\A[A-Za-z0-9_.\/-]+(?:,[A-Za-z0-9_.-]+)?\z/, value)
         %Config{tag: key, attrs: %{}, content: [value]}
       end
 

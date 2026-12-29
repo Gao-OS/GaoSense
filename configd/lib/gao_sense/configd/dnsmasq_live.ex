@@ -99,6 +99,15 @@ defmodule GaoSense.Configd.DnsmasqLive do
     PrivateFiles.temporary(sub.dir, combined, &sub.check.("dnsmasq", &1))
   end
 
+  @doc false
+  def observed(sub, bytes) do
+    case installed(sub) do
+      {:ok, ^bytes} -> :ok
+      {:ok, _} -> :drift
+      _ -> :unknown
+    end
+  end
+
   defp installed(%{uid: uid, live: %{dir: dir}}) do
     with {:ok, %{type: :directory, uid: ^uid, mode: m}} when band(m, 0o022) == 0 <-
            File.lstat(dir),

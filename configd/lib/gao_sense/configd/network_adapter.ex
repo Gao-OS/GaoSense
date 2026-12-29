@@ -10,12 +10,14 @@ defmodule GaoSense.Configd.NetworkAdapter do
   states can be rolled back after a lost acknowledgement or VM restart.
   """
 
-  alias GaoSense.Configd.NetworkAdapter.Probe
+  alias GaoSense.Configd.NetworkAdapter.{Link, Probe}
   import Bitwise, only: [bsl: 2]
 
   @vlans ~w(vlan-add vlan-delete)
   @routes ~w(route-add route-delete)
-  @add ~w(vlan-add route-add)
+  @links ~w(bridge-add bridge-delete lagg-add lagg-delete)
+  @vips ~w(vip-add vip-delete)
+  @add ~w(vlan-add route-add bridge-add lagg-add vip-add)
   @ifconfig "/sbin/ifconfig"
   @route "/sbin/route"
   @invalid {:error, :invalid_parameters}
@@ -29,7 +31,8 @@ defmodule GaoSense.Configd.NetworkAdapter do
   @doc false
   def for_batch(ops, runner \\ &run/2) do
     prefixes = for %{"action" => action, "target" => net} <- ops, action in @routes, do: net
-    ctx = %{run: runner, prefixes: prefixes}
+    vips = for %{"action" => action, "address" => addr} <- ops, action in @vips, do: addr
+    ctx = %{run: runner, prefixes: prefixes, vips: vips}
 
     %{
       prepare: &prepare(&1, ctx),
@@ -42,10 +45,18 @@ defmodule GaoSense.Configd.NetworkAdapter do
   defp command(%{run: runner}), do: runner
   defp command(runner), do: runner
 
-  defp unaffected(rows, %{prefixes: prefixes}),
-    do: Enum.reject(rows, &(&1.destination in prefixes))
+  defp unaffected(rows, %{prefixes: prefixes, vips: vips}) do
+    Enum.reject(rows, fn row ->
+      row.destination in prefixes or
+        (row.destination in vips and row.flags == "UHS" and row.netif == "lo0" and
+           String.starts_with?(row.gateway, "link#") and not row.special)
+    end)
+  end
 
   defp unaffected(rows, _), do: rows
+
+  defp stable_addresses(rows, %{vips: vips}), do: Enum.reject(rows, &(&1 in vips))
+  defp stable_addresses(rows, _), do: rows
 
   @doc false
   def valid_gateway?(%{"action" => action, "target" => name, "address" => ip} = op)
@@ -59,7 +70,7 @@ defmodule GaoSense.Configd.NetworkAdapter do
   @doc false
   def valid_member?(%{"action" => action} = op)
       when map_size(op) == 3 and
-             (action in @routes or action in @vlans),
+             (action in @routes or action in @vlans or action in @links or action in @vips),
       do: check(op) == :ok
 
   def valid_member?(op), do: valid_gateway?(op)
@@ -93,6 +104,21 @@ defmodule GaoSense.Configd.NetworkAdapter do
 
   def validate(_), do: @invalid
 
+  defp check(%{"action" => action, "target" => target, "address" => ports})
+       when action in @links and is_binary(target) and byte_size(target) <= 9 and
+              is_binary(ports) and byte_size(ports) <= 31 do
+    pattern =
+      if action in ~w(bridge-add bridge-delete),
+        do: ~r/\Abridge(?:0|[1-9][0-9]{0,2})\z/,
+        else: ~r/\Alagg(?:0|[1-9][0-9]{0,2})\z/
+
+    with true <- Regex.match?(pattern, target),
+         [a, b] <- String.split(ports, ","),
+         true <- a != b and nic?(a) and nic?(b),
+         do: :ok,
+         else: (_ -> @invalid)
+  end
+
   defp check(%{"action" => action, "target" => target, "address" => address})
        when is_binary(target) and is_binary(address) and byte_size(target) <= 18 and
               byte_size(address) <= 18 do
@@ -100,6 +126,10 @@ defmodule GaoSense.Configd.NetworkAdapter do
       cond do
         action == "address-set" ->
           nic?(target) and usable?(address)
+
+        action in @vips ->
+          nic?(target) and String.ends_with?(address, "/32") and host?(ip(address)) and
+            network(address) != nil
 
         action in @vlans ->
           nic?(target) and byte_size(target) + byte_size(address) < 15 and
@@ -125,6 +155,16 @@ defmodule GaoSense.Configd.NetworkAdapter do
   defp valid_context?(%{"action" => "address-set", "previous" => old, "address" => new}) do
     usable?(old) and old != new and subnet(old) == subnet(new)
   end
+
+  defp valid_context?(%{"action" => action, "previous" => primary, "address" => addr})
+       when action in @vips do
+    usable?(primary) and ip(primary) != ip(addr) and contains?(primary, ip(addr)) and
+      usable?(ip(addr) <> "/" <> prefix(primary))
+  end
+
+  defp valid_context?(%{"action" => action, "device" => device, "target" => device})
+       when action in @links,
+       do: true
 
   defp valid_context?(%{"action" => action, "device" => device, "address" => tag})
        when action in @vlans,
@@ -196,6 +236,28 @@ defmodule GaoSense.Configd.NetworkAdapter do
     configure(op, goal, argv, runner)
   end
 
+  defp write(%{"action" => action, "target" => dev, "address" => addr} = op, _, goal, runner)
+       when action in @vips do
+    args = if adding?(action, goal), do: [addr, "alias"], else: [ip(addr), "-alias"]
+    configure(op, goal, [dev, "inet" | args], runner)
+  end
+
+  defp write(%{"action" => action} = op, status, goal, runner) when action in @links do
+    # An interrupted re-creation during compensation can leave our marked
+    # clone with only its first member. Start from a verified absence.
+    case {status, adding?(action, goal)} do
+      {:partial, true} ->
+        with :ok <- configure(op, :after, [op["device"], "destroy"], runner),
+             do: change(op, goal, runner)
+
+      {_, true} ->
+        configure(op, goal, Link.create(op), runner)
+
+      {_, false} ->
+        configure(op, goal, [op["device"], "destroy"], runner)
+    end
+  end
+
   defp write(op, _, goal, runner) do
     verb = if adding?(op["action"], goal), do: "add", else: "delete"
     verify(op, goal, @route, ["-n", verb, "-net", op["target"], op["address"]], runner)
@@ -263,14 +325,41 @@ defmodule GaoSense.Configd.NetworkAdapter do
     end
   end
 
-  defp observe(%{"action" => action, "target" => dev, "address" => tag} = op, interfaces, _)
+  defp observe(%{"action" => action, "target" => dev, "address" => addr} = op, interfaces, _)
+       when action in @vips do
+    with {:ok, nic} <- Probe.ethernet(interfaces, dev),
+         [primary | aliases] <- Probe.plain_addresses(nic) |> Enum.reverse(),
+         true <- Enum.all?(aliases, &(is_binary(&1) and String.ends_with?(&1, "/32"))),
+         true <- Enum.uniq(aliases) == aliases,
+         true <- addr not in aliases or List.last(aliases) == addr,
+         false <- other_subnet_owner?(interfaces, dev, addr),
+         observed = Map.put(op, "previous", primary),
+         true <- valid_context?(observed) do
+      status = membership(action, addr in aliases)
+      {:ok, observed, status, [Probe.identity(nic), List.delete(aliases, addr)]}
+    else
+      _ -> @drift
+    end
+  end
+
+  defp observe(%{"action" => action, "target" => dev} = op, interfaces, _)
+       when action in @links do
+    with {:ok, where, context} <- Link.observe(op, interfaces) do
+      status = if where == :partial, do: :partial, else: membership(action, where == :present)
+      {:ok, Map.put(op, "device", dev), status, context}
+    end
+  end
+
+  defp observe(%{"action" => action, "target" => dev, "address" => tag} = op, interfaces, runner)
        when action in @vlans do
     name = "vlan0." <> tag
 
     with {:ok, nic} <- Probe.ethernet(interfaces, dev),
          {:ok, where} <- Probe.vlan(interfaces, nic, tag, name, temporary(op)) do
       status = if where == :partial, do: :partial, else: membership(action, where == :present)
-      {:ok, Map.put(op, "device", name), status, [Probe.identity(nic), nic.addresses]}
+
+      {:ok, Map.put(op, "device", name), status,
+       [Probe.identity(nic), stable_addresses(nic.addresses, runner)]}
     end
   end
 
@@ -283,7 +372,7 @@ defmodule GaoSense.Configd.NetworkAdapter do
          true <- usable?(gw <> "/" <> prefix(cidr)),
          false <- Enum.any?(addresses, fn {_, addr} -> overlaps?(addr, net) end),
          {:ok, nic} <- Probe.ethernet(interfaces, dev),
-         [^cidr] <- Probe.plain_addresses(nic),
+         [^cidr] <- stable_addresses(Probe.plain_addresses(nic), runner),
          {:ok, rows} <- Probe.routes(command(runner)),
          {target, others} = Enum.split_with(rows, &(&1.destination == net)),
          true <- valid_target?(target, gw, nic),

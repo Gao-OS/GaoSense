@@ -1,8 +1,8 @@
 defmodule GaoSense.Configd.NetworkBatch do
   @moduledoc """
   Ordered network changes for one XML compare-and-swap. Gateways name
-  directly connected next hops. Only VLANs and routes change kernel state
-  during the trial. An explicit gateway addition precedes dependent route
+  directly connected next hops. Link pairs, IP aliases, VLANs and routes
+  change kernel state. An explicit gateway addition precedes dependent route
   additions, and the last dependent route is removed before its gateway.
 
   The caller persists the attempted prefix before each action. On failure
@@ -16,6 +16,8 @@ defmodule GaoSense.Configd.NetworkBatch do
   @vlans ~w(vlan-add vlan-delete)
   @routes ~w(route-add route-delete)
   @gateways ~w(gateway-add gateway-delete)
+  @links ~w(bridge-add bridge-delete lagg-add lagg-delete)
+  @vips ~w(vip-add vip-delete)
   @invalid {:error, :invalid_parameters}
 
   def prepare(adapter, inputs, xml) do
@@ -50,8 +52,10 @@ defmodule GaoSense.Configd.NetworkBatch do
 
   def validate(ops), do: check(ops, &valid_op?/1)
 
-  defp valid_op?(%{"action" => action} = op) when action in @vlans or action in @routes,
-    do: NetworkAdapter.validate(op) == :ok
+  defp valid_op?(%{"action" => action} = op)
+       when action in @vlans or action in @routes or
+              action in @links or action in @vips,
+       do: NetworkAdapter.validate(op) == :ok
 
   defp valid_op?(op), do: NetworkAdapter.valid_gateway?(op)
 
@@ -67,8 +71,17 @@ defmodule GaoSense.Configd.NetworkBatch do
     tags = for op <- ops, op["action"] in @vlans, do: op["address"]
     gateways = for op <- ops, op["action"] in @gateways, do: op
     prefixes = for op <- ops, op["action"] in @routes, do: NetworkAdapter.network(op["target"])
+    links = for op <- ops, op["action"] in @links, do: op
+    ports = Enum.flat_map(links, &String.split(&1["address"], ","))
+    vips = for op <- ops, op["action"] in @vips, do: op
+    aliases = Enum.map(vips, &String.trim_trailing(&1["address"], "/32"))
+    hops = for op <- ops, op["action"] in @gateways or op["action"] in @routes, do: op["address"]
+    parents = for op <- ops, op["action"] in @vlans or op["action"] in @vips, do: op["target"]
 
-    unique?(tags) and unique?(Enum.map(gateways, & &1["target"])) and
+    unique?(ports) and Enum.all?(ports, &(&1 not in parents)) and
+      unique?(Enum.map(links, & &1["target"])) and unique?(Enum.map(vips, & &1["target"])) and
+      unique?(aliases) and Enum.all?(aliases, &(&1 not in hops)) and
+      unique?(tags) and unique?(Enum.map(gateways, & &1["target"])) and
       unique?(Enum.map(gateways, & &1["address"])) and
       prefixes
       |> Enum.sort()

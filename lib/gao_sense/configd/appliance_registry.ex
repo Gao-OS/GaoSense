@@ -94,7 +94,7 @@ defmodule GaoSense.Configd.ApplianceRegistry do
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"system.list.nameservers", :local, :filter,
+      {"system.list.nameservers", :native, :system_public,
        %{
          "command" => "/usr/local/opnsense/scripts/system/nameservers.php",
          "parameters" => "%s",

@@ -5,6 +5,7 @@ defmodule GaoSense.Configd.NetworkBatchTest do
 
   @gateway %{"action" => "gateway-add", "target" => "GS_LAN", "address" => "192.0.2.254"}
   @vlan %{"action" => "vlan-add", "target" => "em0", "address" => "120"}
+  @vip %{"action" => "vip-add", "target" => "em0", "address" => "192.0.2.8/32"}
   @route %{"action" => "route-add", "target" => "198.51.100.0/24", "address" => "192.0.2.254"}
   @second %{@route | "target" => "203.0.113.0/24"}
   @inputs [@vlan, @gateway, @route, @second]
@@ -43,7 +44,18 @@ defmodule GaoSense.Configd.NetworkBatchTest do
 
   defp route(net, ip), do: %{@local | "destination" => net, "flags" => "UGS", "gateway" => ip}
 
-  defp run("/sbin/ifconfig", ~w(-f inet:cidr -a)), do: {:ok, @em0 <> Process.get(:vlan, "")}
+  defp run("/sbin/ifconfig", ~w(-f inet:cidr -a)),
+    do: {:ok, @em0 <> Process.get(:vip, "") <> Process.get(:vlan, "")}
+
+  defp run("/sbin/ifconfig", ~w(-n em0 inet 192.0.2.8/32 alias)) do
+    Process.put(:vip, "\tinet 192.0.2.8/32 broadcast 192.0.2.8\n")
+    {:ok, ""}
+  end
+
+  defp run("/sbin/ifconfig", ~w(-n em0 inet 192.0.2.8 -alias)) do
+    Process.delete(:vip)
+    {:ok, ""}
+  end
 
   defp run("/sbin/ifconfig", ~w(-n em0.120 create name vlan0.120)) do
     send(self(), :add_vlan)
@@ -58,7 +70,9 @@ defmodule GaoSense.Configd.NetworkBatchTest do
   end
 
   defp run("/usr/bin/netstat", ~w(-rWn -f inet --libxo json)) do
-    rows = [@local | Process.get(:routes, [])]
+    host = %{@local | "destination" => "192.0.2.8", "flags" => "UHS", "interface-name" => "lo0"}
+    hosts = if Process.get(:vip), do: [host], else: []
+    rows = [@local | hosts ++ Process.get(:routes, [])]
     family = %{"address-family" => "Internet", "rt-entry" => rows}
 
     {:ok,
@@ -155,6 +169,21 @@ defmodule GaoSense.Configd.NetworkBatchTest do
     assert_received :delete_vlan
     refute_received _
     assert [^external] = Process.get(:routes)
+  end
+
+  test "sibling VIP route and alias changes do not mask other FIB or VLAN drift" do
+    for rows <- [[@vip, @vlan, @gateway, @route], [@gateway, @route, @vlan, @vip]] do
+      device = device(rows)
+      assert {:ok, ops, _} = NetworkBatch.prepare(device, rows, @xml)
+      assert :ok = NetworkBatch.apply(device, ops)
+      assert :after = NetworkBatch.state(device, ops)
+      routes = Process.get(:routes)
+      Process.put(:routes, [route("192.0.2.8/32", "192.0.2.42") | routes])
+      assert :drift = NetworkBatch.state(device, ops)
+      Process.put(:routes, routes)
+      assert :ok = NetworkBatch.rollback(device, ops)
+      assert :before = NetworkBatch.state(device, ops)
+    end
   end
 
   test "a late external edit cannot put an unattempted target on the undo stack" do

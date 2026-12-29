@@ -26,6 +26,23 @@ defmodule GaoSenseWeb.NetworkBundle do
 
   def options(_, _), do: :error
 
+  @links ~w(bridge-add bridge-delete lagg-add lagg-delete)
+  @vips ~w(vip-add vip-delete)
+  @queue_only @links ++ @vips ++ ~w(gateway-add gateway-delete)
+
+  def queue_only?(op), do: op in @queue_only
+
+  def item(ctx, op, fields) when op in @links do
+    [kind, _] = String.split(op, "-")
+
+    with {:ok, link, ports} <- NetworkPlan.link(ctx, kind, fields),
+         do: {:ok, entry(op, link, ports)}
+  end
+
+  def item(ctx, op, fields) when op in @vips do
+    with {:ok, nic, ip} <- NetworkPlan.vip(ctx, op, fields), do: {:ok, entry(op, nic, ip)}
+  end
+
   def item(ctx, op, fields) when op in ~w(gateway-add gateway-delete) do
     with {:ok, name, ip} <- NetworkPlan.gateway(ctx, fields), do: {:ok, entry(op, name, ip)}
   end
@@ -40,12 +57,8 @@ defmodule GaoSenseWeb.NetworkBundle do
   def item(_, _, _), do: {:error, "IPv4 address changes require an individual trial."}
   defp entry(op, target, address), do: %{"action" => op, "target" => target, "address" => address}
 
-  defp conflict?(%{"action" => "vlan-" <> _, "address" => a}, %{
-         "action" => "vlan-" <> _,
-         "address" => b
-       }),
-       do: a == b
-
+  # Keep validation independent of insertion order. A named gateway and
+  # its route share a next hop, while an alias may never be that next hop.
   defp conflict?(%{"action" => "route-" <> _, "target" => a}, %{
          "action" => "route-" <> _,
          "target" => b
@@ -55,7 +68,37 @@ defmodule GaoSenseWeb.NetworkBundle do
   defp conflict?(%{"action" => "gateway-" <> _} = a, %{"action" => "gateway-" <> _} = b),
     do: a["address"] == b["address"] or a["target"] == b["target"]
 
+  defp conflict?(%{"action" => "vlan-" <> _} = a, %{"action" => "vlan-" <> _} = b),
+    do: a["address"] == b["address"]
+
+  defp conflict?(%{"action" => op} = link, other) when op in @links,
+    do:
+      link["target"] == other["target"] or
+        Enum.any?(String.split(link["address"], ","), &(&1 in ports(other)))
+
+  defp conflict?(other, %{"action" => op} = link) when op in @links,
+    do: conflict?(link, other)
+
+  defp conflict?(%{"action" => op} = a, %{"action" => other} = b) when op in @vips do
+    cond do
+      other in @vips ->
+        a["address"] == b["address"] or a["target"] == b["target"]
+
+      other in ~w(gateway-add gateway-delete route-add route-delete) ->
+        a["address"] == b["address"] <> "/32"
+
+      true ->
+        false
+    end
+  end
+
+  defp conflict?(other, %{"action" => op} = vip) when op in @vips, do: conflict?(vip, other)
   defp conflict?(_, _), do: false
+
+  defp ports(%{"action" => op, "address" => ports}) when op in @links,
+    do: String.split(ports, ",")
+
+  defp ports(row), do: [row["target"]]
 
   def append(%{queue: queue} = bundle, row) do
     cond do
@@ -64,7 +107,7 @@ defmodule GaoSenseWeb.NetworkBundle do
 
       Enum.any?(queue, &conflict?(&1, row)) ->
         {:error,
-         "Check for a duplicate VLAN tag, an overlapping route or a gateway with the same name or IP."}
+         "Check for a duplicate tag, link, port, alias or gateway and for overlapping routes."}
 
       true ->
         {:ok, %{bundle | queue: queue ++ [row]}}
@@ -90,8 +133,14 @@ defmodule GaoSenseWeb.NetworkBundle do
   # Revalidate the queue against the latest snapshot even if the browser
   # retains a draft while an interface is removed or an import changes.
   defp validate(%{"action" => action, "target" => target, "address" => value} = row, ctx) do
+    [first | rest] = String.split(value, ",")
+
     fields = %{
       "device" => target,
+      "link" => target,
+      "first" => first,
+      "second" => List.first(rest),
+      "alias" => value,
       "tag" => value,
       "prefix" => target,
       "name" => target,
@@ -122,7 +171,7 @@ defmodule GaoSenseWeb.NetworkBundle do
   end
 
   def export(%{queue: []}, _, _),
-    do: {:error, "Queue at least one VLAN, gateway or route on Network."}
+    do: {:error, "Queue at least one network operation on Network."}
 
   def export(bundle, plan, context) do
     with true <- Enum.all?(bundle.queue, &validate(&1, context)),

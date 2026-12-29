@@ -1,12 +1,28 @@
 defmodule GaoSenseWeb.NetworkTopology do
-  @moduledoc "Show observed interfaces separately from proposed links and next hops."
+  @moduledoc "Separate observed assignments from proposed links, interface aliases and next hops."
   use Phoenix.Component
 
   def diagram(assigns) do
     assigns =
       assign(assigns,
-        vlans: Enum.filter(assigns.rows, &String.starts_with?(&1["action"], "vlan-")),
-        routing: Enum.reject(assigns.rows, &String.starts_with?(&1["action"], "vlan-"))
+        attached:
+          Enum.group_by(
+            Enum.filter(
+              assigns.rows,
+              &(&1["action"] in ~w(vlan-add vlan-delete vip-add vip-delete))
+            ),
+            & &1["target"]
+          ),
+        links:
+          Enum.filter(
+            assigns.rows,
+            &(&1["action"] in ~w(bridge-add bridge-delete lagg-add lagg-delete))
+          ),
+        routing:
+          Enum.filter(
+            assigns.rows,
+            &(&1["action"] in ~w(gateway-add gateway-delete route-add route-delete))
+          )
       )
 
     ~H"""
@@ -39,8 +55,28 @@ defmodule GaoSenseWeb.NetworkTopology do
           <div :if={@address && @address.device == nic.device} class="draft-node">
             New address <code>{@address.value}</code>
           </div>
-          <div :for={vlan <- @vlans} :if={vlan["target"] == nic.device} class="draft-node">
-            {change(vlan)} VLAN <code>vlan0.{vlan["address"]}</code>
+          <div :for={row <- Map.get(@attached, nic.device, [])} class="draft-node">
+            <%= if String.starts_with?(row["action"], "vip-") do %>
+              {change(row)} VIP <code>{row["address"]}</code>
+            <% else %>
+              {change(row)} VLAN <code>vlan0.{row["address"]}</code>
+            <% end %>
+          </div>
+        </li>
+        <li :for={row <- @links}>
+          <div class="link-node">
+            <div class="route-edge">
+              <span>{change(row)} {if bridge?(row), do: "bridge", else: "failover LAGG"}</span>
+              <code>{row["target"]}</code>
+            </div>
+            <div class="link-members">
+              <span :for={{member, i} <- Enum.with_index(String.split(row["address"], ","))}>
+                <small>{if bridge?(row),
+                  do: "Member #{i + 1}",
+                  else: Enum.at(["Primary", "Standby"], i)}</small>
+                <code>{member}</code>
+              </span>
+            </div>
           </div>
         </li>
       </ul>
@@ -58,4 +94,5 @@ defmodule GaoSenseWeb.NetworkTopology do
 
   defp change(row), do: if(String.ends_with?(row["action"], "-add"), do: "Add", else: "Remove")
   defp gateway?(row), do: String.starts_with?(row["action"], "gateway-")
+  defp bridge?(row), do: String.starts_with?(row["action"], "bridge-")
 end

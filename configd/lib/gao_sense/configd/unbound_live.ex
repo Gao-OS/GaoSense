@@ -80,6 +80,25 @@ defmodule GaoSense.Configd.UnboundLive do
     end
   end
 
+  @doc false
+  def observed(sub, bytes) do
+    env = adapter(sub)
+
+    case persistent(env.dir, sub.uid) do
+      {:ok, ^bytes} ->
+        case env.run.({:unbound, "current"}) do
+          {:ok, hash} -> if hash == digest(bytes), do: :ok, else: :drift
+          _ -> :unknown
+        end
+
+      {:ok, _} ->
+        :drift
+
+      _ ->
+        :unknown
+    end
+  end
+
   defp persistent(dir, uid) do
     with {:ok, %{type: :directory, uid: ^uid, mode: mode}} when band(mode, 0o022) == 0 <-
            File.lstat(dir) do

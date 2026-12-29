@@ -44,7 +44,10 @@ defmodule GaoSenseWeb.Source do
         interfaces = [
           %{name: "igb0", description: "192.0.2.1, 2001:db8::1", status: :running},
           %{name: "igb1", description: "198.51.100.1", status: :running},
-          %{name: "igb2", description: "No addresses", status: :stopped}
+          %{name: "igb2", description: "No addresses", status: :stopped},
+          %{name: "igb3", description: "No addresses", status: :stopped},
+          %{name: "igb4", description: "No addresses", status: :stopped},
+          %{name: "igb5", description: "No addresses", status: :stopped}
         ]
 
         {:ok, %{version: "26.7 · sample", services: services, interfaces: interfaces}}

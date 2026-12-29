@@ -72,6 +72,16 @@ defmodule GaoSense.Configd.FirmwareRead do
     end
   end
 
+  # Limit large repositories to a single package when requested. No
+  # pkg pattern, path, remote host or update flag can be supplied.
+  def dispatch(name, [package], read) when name in ~w(firmware.remote firmware.tiers) do
+    package!(package)
+    result = dispatch(name, [], fn key -> read.({key, package}) end)
+    rows = if is_map(result), do: result.packages, else: result
+    true = Enum.all?(rows, &(&1.name == package))
+    result
+  end
+
   def dispatch("firmware.remote", [], read) do
     rows =
       for line <- lines(read.(:remote_packages)) do

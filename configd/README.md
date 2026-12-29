@@ -39,7 +39,7 @@ kernel data or legacy output compatibility.
 | `interface.show.sockets`, `interface.dump.sockstat` | Protocol counts limited to visible kernel sockets or descriptors. Peer addresses, ports and processes are omitted. |
 | `interface.settings.gen_duid` | Preview DUIDs for a local MAC or an IPv4 neighbor already in the ARP table. No client file is installed. |
 | `services.list` | Independent of import. Discover installed programs from the fixed registry. Operations describe capabilities, subject to definition checks. |
-| `*.status` for eight [registered names](../docs/action-migration.md#native-41) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
+| `*.status` for eight [registered names](../docs/action-migration.md#native-47) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
 | `interface.show.top [LIST]` | Rank up to 20 mapped interfaces by combined RX/TX byte deltas over one second. Optional comma-separated logical IDs or device names. No packet inspection or host rankings. |
 | `configd.environment` | Recognized locale values only (`LANG`, `LC_ALL`, `LC_CTYPE`) |
 | `system.ha.options`, `system.trust.ext_sources` | Nine core sync options shared by both baselines, or local certificate source IDs. No plugin evaluation or access to external locations. |
@@ -47,6 +47,9 @@ kernel data or legacy output compatibility.
 | `ids.list.installablerulesets` | Installable rule filenames, property names and source manifests in the installed IDS metadata. No download. |
 | `firmware.product`, `firmware.changelog.current`, `firmware.changelog.latest`, `firmware.changelog.list`, `firmware.changelog.date VERSION` | Public product and release metadata. Also available via the local CLI. |
 | `firmware.changelog.text VERSION`, `firmware.changelog.html VERSION` | Indexed installed release documents returned as data only. Escape HTML if displaying the result. |
+| `firmware.plugin NAME`, `firmware.details PACKAGE` | Presence of a version marker or cached name, version and summary from pkg |
+| `firmware.remote [PACKAGE]`, `firmware.tiers [PACKAGE]` | Cached package versions and origins or numeric tier annotations. Select one exact package on large repositories. No update or mirror access. |
+| `health.list`, `system.list.nameservers` | Installed RRD names and topics or numeric resolver addresses from resolv.conf. No report data, gateway mapping or search domains. |
 | `zfs.snapshot.supported`, `system.sensors` | Root filesystem ZFS support or sorted temperature sensor names. Also available through the operator CLI. |
 | `configd.lookup`, `configd.actions` | Look up a dotted or space-separated name, or list the sanitized catalog with no argument or `json` |
 | `dnsmasq.list.dhcp_options`, `dnsmasq.list.dhcp_options6`, `kea.list.dhcp_options`, `kea.list.dhcp_options6` | Installed IANA DHCP option catalogs for IPv4 and IPv6. Dnsmasq also merges its own help output. |
@@ -76,19 +79,28 @@ status. Operations take effect immediately. Check the actual service
 before retrying any unconfirmed request. Dnsmasq and Kea use their installed
 rc.d scripts. Unbound is limited to the local CLI and operates on the existing generated configuration
 and checks its syntax before startup or restart. Service commands do not
-install configuration previews. When a packaged definition has different
-access groups, the operation remains catalog-only. This includes the
-stock 26.7 stop actions for Dnsmasq, Kea and Unbound.
+install configuration previews. Re-run `gaosense-import` after upgrading.
 
-The [local-only service registry](../lib/gao_sense/configd/reconcile_registry.ex)
-adds the following operations to `gaosense-service SERVICE OPERATION`.
+The 26.7 release omits `allowed_groups` on several definitions. For 36
+otherwise identical signatures, GaoSense checks the SHA-256 digest of the
+entire source file against the stock 26.7 tag and compares every executable
+option. A modified or partial file loses this exception. The command text
+never supplies executable arguments. The root and web gates still apply.
+The 26.7 two-argument `interface.route.del` signature is matched separately.
+The watchdog only accepts its own typed IPv4 operation. The 26.7
+`filter.list.non_mvc_rules` query returns a labeled legacy XML subset
+without running PHP plugins.
+
+The [local-only](../lib/gao_sense/configd/reconcile_registry.ex) and
+[maintenance](../lib/gao_sense/configd/maintenance_registry.ex) registries add the following operations to `gaosense-service SERVICE OPERATION`.
 They use already generated service files. The watchdog denies these
-verbs to Web callers even with valid operator credentials. On the 26.7
-core tag the four stop definitions differ in access groups and remain
-unavailable. A successful restart can still interrupt clients.
+verbs to Web callers even with valid operator credentials. A successful restart
+can still interrupt clients.
 
 | Service | Local operations | Verification |
 | --- | --- | --- |
+| `cron` | restart | FreeBSD cron rc.d service using the already installed crontab |
+| `ipsec` | start, restart, stop, reload | Use the existing generated strongSwan configuration with rc.d. Verify stopped state before starting again on restart. |
 | `captiveportal` | start, restart, stop | Stock rc.d script and the lighttpd dispatcher PID. The rc.d script still runs upstream helpers. |
 | `netflow.aggregate` | start, restart, stop | `flowd_aggregate` rc.d status after allowing the aggregator to fork |
 | `syslog` | start, restart, reload, stop | `syslog-ng` rc.d status |
@@ -130,7 +142,7 @@ response may make a diagnostic unavailable.
 | `health.list`, `health.fetch NAME` | Installed RRD names and topics, or one hour of AVERAGE samples. Unknown values remain null. |
 | `ids.list.alertlogs`, `ids.query.alerts [N]` | Suricata file metadata, or recent event times, signature IDs, actions and severities |
 | `filter.read.log [N]`, `filter.stream.log [N]` | Recent filter decisions or one second of new decisions. Omits endpoints, ruleset labels and payloads. |
-| `system.diag.log [N]`, `system.diag.log_stream [N]`, `system.diag.log_live [N]` | Recent RFC 5424 headers, a tabular text projection or a one-second sample. The three names stay catalog-only on stock 26.7 because access groups differ. |
+| `system.diag.log [N]`, `system.diag.log_stream [N]`, `system.diag.log_live [N]` | Recent RFC 5424 headers, a tabular text projection or a one-second sample. |
 
 Log samples use the newest file and up to 512 KiB of complete lines.
 `N` defaults to 50 and may range from 1 to 200. The stream operations
@@ -156,8 +168,7 @@ take no caller input. Client and flow reports reject more than 2,000 rows.
 DNS reports require Unbound’s periodic DuckDB export at
 `/var/cache/unbound.duckdb/query.csv` (up to 2 MiB and 25,000 rows).
 They include the newest archived timestamp. For IDS and DNS reports, N defaults
-to 100 and ranges from 1 to 200. On stock 26.7, the five DNS reports, capture
-view and Monit fetch lack matching definitions and remain unavailable.
+to 100 and ranges from 1 to 200. Stock 26.7 lacks the Monit fetch definition.
 
 | Offline firmware read | Result |
 | --- | --- |
@@ -169,6 +180,32 @@ view and Monit fetch lack matching definitions and remain unavailable.
 | `firmware.running`, `firmware.health` | Open descriptors on the progress file as a busy indicator, or installed versus expected core version and package locks. No package audit or update. |
 | `firmware.status`, `firmware.log.show` | Up to 100 recognized events from the progress file or retained log. Excludes log lines, URLs and credentials. |
 
+### Maintenance previews
+
+Use `gaosense-filter ACTION [ARG]` locally as root. These 22 previews set
+`preview` to true. They take no locks, change no live state and never
+return an apply ticket. They cannot establish whether an operation will
+succeed. Recheck on the appliance before making any independent change.
+
+| Action | Input and impact |
+| --- | --- |
+| `firmware.install`, `firmware.reinstall`, `firmware.remove`, `firmware.lock`, `firmware.unlock` | One exact package. Compare installed versions and lock state with the local cache as applicable. No dependency solving. |
+| `firmware.update`, `firmware.upgrade` | Cached package changes with lock and version conflicts, or cached major release sets and reboot requirement. No new check. |
+| `zfs.scrub`, `zfs.trim` | One pool. Inspect pool health and byte counts. Does not verify device TRIM support. |
+| `zfs.snapshot.activate`, `zfs.snapshot.create`, `zfs.snapshot.destroy` | One boot environment name. Detect the running and next-boot environment, mounts and conflicting names. |
+| `zfs.snapshot.clone`, `zfs.snapshot.rename` | A single `SOURCE:TARGET` argument. Check for an existing source, target collisions and protected environments. |
+| `filter.flush.states`, `filter.flush.sources` | Count tracked PF states or source nodes independently. |
+| `filter.kill.state`, `filter.kill.table` | A hexadecimal `STATEID/CREATORID` pair (16 and 8 digits) or one table name. Return counters for the exact match. No PF flush, packet endpoints or alias-file changes. |
+| `interface.flush.arp`, `interface.remove.arp` | All complete entries or one numeric IPv4 address. Separate dynamic and permanent entries and flag ambiguous addresses. |
+| `wireguard.configure`, `openvpn.configure` | No argument. Compare configured MVC devices to kernel device presence and count unavailable WireGuard peer references. Never read key files or show peer identities. |
+
+Three more local reports use the version 2 `/tmp/pkg_upgrade.json` cache.
+`firmware.connection` shows the previous connection and repository result,
+`firmware.check` counts changes by category and `firmware.probe` compares
+the previous solver result against current installed versions and locks.
+All three include the last check time. Missing caches, failed repository
+checks or unknown fields needed by a plan can make a report unavailable.
+
 ### Network configuration previews
 
 Use `gaosense-filter ACTION` as root with no arguments for these 15
@@ -179,6 +216,20 @@ target, requested operation, dependencies and selected parameters.
 do not publish configuration, remove unlisted devices, generate shell
 commands, start services or reserve a ticket. They count as local CLI
 handlers with preview scope. The separate watchdog owns live changes.
+
+Three of these same definitions also authorize bounded operations through
+[coordinated trials](../opnsense/sysutils/gaosense#gateway-bundles). Each
+name counts once, even when both paths are available.
+
+| Required definition | Watchdog bundle operations |
+| --- | --- |
+| `interface.bridge.configure` | `bridge-add` and `bridge-delete` for a pair of eligible ports with existing logical assignments |
+| `interface.lagg.configure` | `lagg-add` and `lagg-delete` for two unused physical ports in failover mode, primary first |
+| `interface.vip.configure` | `vip-add` and `vip-delete` for a single on-link IPv4 /32 alias on a static interface |
+
+The watchdog rechecks the inventory and kernel state, stages the requested
+operations and publishes the XML only after confirmation. These operations
+do not import arbitrary CLI previews or reconfigure all existing devices.
 
 | Action | Preview |
 | --- | --- |
@@ -198,7 +249,7 @@ members or invalid fields fail the request.
 
 The [watchdog](lib/gao_sense/configd/gateway.ex) checks the exact installed
 definition at admission and again before publishing a persistent change.
-The four matches below are narrow local operations. They do not perform the
+The four standalone matches below are narrow local operations. They do not perform the
 full upstream reconfiguration sequence or accept stock configctl arguments.
 
 | Definition | Operation in `gaosense-gateway persist` |

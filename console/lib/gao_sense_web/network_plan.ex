@@ -12,6 +12,8 @@ defmodule GaoSenseWeb.NetworkPlan do
     "route-add" => "interface.routes.configure",
     "route-delete" => "interface.route.del"
   }
+  @links ~w(interface.bridge.configure interface.lagg.configure interface.vip.configure)
+  @definitions Enum.uniq(Map.values(@actions) ++ @links)
   @fields %{
     "aliases" => ~w(name type values),
     "rules" => ~w(action interface family protocol source destination port),
@@ -26,25 +28,62 @@ defmodule GaoSenseWeb.NetworkPlan do
   def context(:demo, %{interfaces: interfaces}) do
     local = [
       %{id: "lan", device: "igb0", enabled: true},
-      %{id: "wan", device: "igb1", enabled: true}
+      %{id: "wan", device: "igb1", enabled: true},
+      %{id: "opt1", device: "igb2", enabled: true},
+      %{id: "opt2", device: "igb3", enabled: true}
     ]
 
-    %{assignments: mapped(local, interfaces), actions: Map.values(@actions), imported: :demo}
+    context_for(local, interfaces, @definitions, :demo)
   end
 
   def context(:local, %{
         interfaces: interfaces,
         compat: %{config: config, actions: actions, imported_at: at}
       }) do
+    allowed =
+      for %{support: "local", name: name} <- actions, name in @definitions, do: name
+
+    context_for(config.interfaces, interfaces, allowed, at)
+  end
+
+  def context(_, _), do: context_for([], [], [], nil)
+
+  defp context_for(config, interfaces, actions, imported) do
     %{
-      assignments: mapped(config.interfaces, interfaces),
-      actions:
-        for(%{support: "local", name: name} <- actions, name in Map.values(@actions), do: name),
-      imported: at
+      assignments: mapped(config, interfaces),
+      members: members(config, interfaces),
+      actions: actions,
+      imported: imported
     }
   end
 
-  def context(_, _), do: %{assignments: [], actions: [], imported: nil}
+  # This is a shortlist only. The watchdog verifies MTU, VLAN children,
+  # existing membership, XML ownership and the live kernel before any write.
+  defp members(config, interfaces) do
+    assigned = Enum.group_by(config, & &1.device)
+    ids = Enum.frequencies_by(config, & &1.id)
+    counts = Enum.frequencies_by(interfaces, & &1.name)
+
+    for %{name: dev, description: "No addresses", status: status} <- interfaces,
+        status in [:running, :stopped],
+        counts[dev] == 1 and physical?(dev),
+        reduce: %{"bridge" => [], "lagg" => []} do
+      groups ->
+        case assigned[dev] do
+          [%{enabled: true, id: id}] when is_binary(id) ->
+            if ids[id] == 1 and Regex.match?(~r/\Aopt[1-9][0-9]*\z/, id),
+              do: Map.update!(groups, "bridge", &[{dev, String.upcase(id) <> " · " <> dev} | &1]),
+              else: groups
+
+          nil ->
+            Map.update!(groups, "lagg", &[{dev, dev} | &1])
+
+          _ ->
+            groups
+        end
+    end
+    |> Map.new(fn {kind, ports} -> {kind, Enum.sort(ports)} end)
+  end
 
   defp mapped(config, interfaces) do
     devices = Enum.frequencies_by(config, & &1.device)
@@ -61,15 +100,52 @@ defmodule GaoSenseWeb.NetworkPlan do
     end
   end
 
-  def physical(assignments) do
-    Enum.reject(assignments, fn %{device: name} ->
-      String.contains?(name, ".") or
-        String.starts_with?(
-          name,
-          ~w(lo vlan bridge lagg tap tun gif gre wg pflog pfsync enc carp)
-        )
-    end)
+  def physical(assignments), do: Enum.filter(assignments, &physical?(&1.device))
+
+  defp physical?(name) do
+    byte_size(name) in 2..15 and Regex.match?(~r/\A[a-z][a-z0-9]*[0-9][ab]?\z/, name) and
+      not String.starts_with?(
+        name,
+        ~w(lo vlan bridge lagg tap tun gif gre wg pflog pfsync enc carp)
+      )
   end
+
+  def link(ctx, kind, fields) when kind in ~w(bridge lagg) do
+    name = fields["link"]
+    primary = fields["first"]
+    secondary = fields["second"]
+    candidates = ctx.members[kind]
+
+    with true <- "interface.#{kind}.configure" in ctx.actions,
+         true <- is_binary(name) and String.starts_with?(name, kind),
+         true <- unsigned?(String.replace_prefix(name, kind, ""), 0..999),
+         true <- primary != secondary and List.keymember?(candidates, primary, 0),
+         true <- List.keymember?(candidates, secondary, 0) do
+      {:ok, name, primary <> "," <> secondary}
+    else
+      _ ->
+        {:error,
+         "Use #{kind}0–#{kind}999 and two distinct eligible ports. Import the local #{kind} action first."}
+    end
+  end
+
+  def vip(ctx, op, %{"device" => device, "alias" => address}) when is_binary(address) do
+    with true <- "interface.vip.configure" in ctx.actions,
+         %{addresses: addresses} <- Enum.find(physical(ctx.assignments), &(&1.device == device)),
+         [ip, "32"] <- String.split(address, "/"),
+         {:ok, _} <- ipv4(ip),
+         current = String.split(addresses, ", ", trim: true),
+         true <- Enum.any?(current, &(&1 != ip and match?({:ok, _}, ipv4(&1)))),
+         true <- if(op == "vip-add", do: ip not in current, else: ip in current) do
+      {:ok, device, address}
+    else
+      _ ->
+        {:error,
+         "Use a /32 alias on an active static IPv4 interface. Add an unused IP or remove a present alias. Import the local VIP action first."}
+    end
+  end
+
+  def vip(_, _, _), do: {:error, "Choose an interface and enter an IPv4 alias with /32."}
 
   def network(ctx, op, fields) do
     with {:ok, args} <- network_args(ctx, op, fields),

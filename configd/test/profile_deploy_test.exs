@@ -86,6 +86,28 @@ defmodule GaoSense.Configd.ProfileDeployTest do
     sha
   end
 
+  test "VIP admission checks the deployed pool even after a different draft is saved", ctx do
+    assert [] = ProfileDeploy.observed(ctx.store)
+    assert {:ok, _} = request(ctx, ["profile_deploy", preview(ctx)])
+    assert [{"dnsmasq", :ok}] = ProfileDeploy.observed(ctx.store)
+    publish(ctx, 220)
+
+    with_vip = fn endpoint ->
+      String.replace(
+        @xml,
+        "</opnsense>",
+        "<virtualip><vip><subnet>192.168.1.#{endpoint}</subnet></vip></virtualip></opnsense>"
+      )
+    end
+
+    refute ProfileDeploy.compatible_dhcp?(ctx.store, with_vip.(215))
+    assert ProfileDeploy.compatible_dhcp?(ctx.store, with_vip.(209))
+    File.write!(ctx.target, "edited by another manager")
+    assert [{"dnsmasq", :drift}] = ProfileDeploy.observed(ctx.store)
+    File.chmod!(ctx.target, 0o666)
+    assert [{"dnsmasq", :unknown}] = ProfileDeploy.observed(ctx.store)
+  end
+
   test "a separate digest protects the full parent, live predecessor, saved bytes and XML", ctx do
     assert {:ok, %{deployable: true}} = request(ctx, ["profile_history"])
     assert {:ok, %{previous: "", content: body, sha256: sha}} = request(ctx, ["profile_preview"])

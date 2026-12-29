@@ -11,7 +11,7 @@ alias GaoSense.Configd.{ActionRegistry, Client}
 137 = Enum.count(actions, & &1.parameterized)
 
 counts = Enum.frequencies_by(actions, &ActionRegistry.support/1)
-%{native: 41, partial: 34, local: 155, catalog: 136} = counts
+%{native: 47, partial: 34, local: 179, catalog: 106} = counts
 IO.inspect(counts, label: "Pinned 366-action baseline")
 
 for a <- actions do
@@ -56,6 +56,12 @@ checks =
     {"system.trust.ext_sources", [], &("lab" in &1)},
     {"syslog.list.applications", [], &Enum.any?(&1, fn app -> app["program"] == "filterlog" end)},
     {"ids.list.installablerulesets", [], &(&1["count"] == 1)},
+    {"health.list", [], &Enum.any?(&1, fn row -> row["name"] == "gs13-traffic" end)},
+    {"system.list.nameservers", [], &is_list/1},
+    {"firmware.plugin", ["core"], &(&1["installed"] == true)},
+    {"firmware.remote", ["pkg"], &match?(%{"packages" => [%{"name" => "pkg"} | _]}, &1)},
+    {"firmware.details", ["pkg"], &match?([%{"name" => "pkg"} | _], &1)},
+    {"firmware.tiers", ["pkg"], &is_list/1},
     {"firmware.product", [], &(&1["product_version"] == "26.7.1_2")},
     {"firmware.changelog.current", [], &(&1 == "26.7.1")},
     {"firmware.changelog.html", ["26.7.2"], &(&1["content"] == "<p>release</p>")},

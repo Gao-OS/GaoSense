@@ -16,6 +16,7 @@ defmodule GaoSense.Configd.GatewayCLI do
       {Gateway,
        path: @root <> "/journal",
        name: Gateway,
+       drift_ms: 30_000,
        checkpoint: PFCheckpoint.config(),
        audit: ChangeAudit.store(),
        profiles: ProfileStore.store()},

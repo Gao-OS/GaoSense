@@ -46,6 +46,11 @@ defmodule GaoSense.Configd.OperatorProbe do
     command.(["/usr/sbin/flowctl", node <> ":", "show"])
   end
 
+  def read({key, name}, command, _) when key in [:remote_packages, :annotations] do
+    true = Regex.match?(@package, name)
+    command.(Map.fetch!(@commands, key) ++ [name])
+  end
+
   def read({:pkg_info, name}, command, _) do
     true = Regex.match?(@package, name)
     command.(["/usr/local/sbin/pkg", "rquery", "-U", "%n %v %c", name])

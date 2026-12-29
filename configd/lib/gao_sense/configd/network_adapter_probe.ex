@@ -81,7 +81,16 @@ defmodule GaoSense.Configd.NetworkAdapter.Probe do
     [nic.name, nic.mac, nic.flags, nic.metric, nic.mtu, options]
   end
 
-  defp member?(interfaces, name) do
+  # FreeBSD prints bridge members and LAGG ports on separate lines. Preserve
+  # display order, which is not necessarily the failover priority order.
+  def members(nic) do
+    for row <- Enum.reverse(nic.lines),
+        [role, name | _] <- [String.split(row, " ", parts: 3)],
+        role in ["member:", "laggport:"],
+        do: name
+  end
+
+  def member?(interfaces, name) do
     Enum.any?(interfaces, fn {_, nic} ->
       Enum.any?(nic.lines, fn row ->
         case String.split(row, " ", parts: 3) do
@@ -94,12 +103,20 @@ defmodule GaoSense.Configd.NetworkAdapter.Probe do
 
   def plain_addresses(nic) do
     for "inet " <> row <- nic.lines do
-      with [cidr, "broadcast", broadcast] <- String.split(row, " "),
-           {_, last, _, _} <- NetworkAdapter.network(cidr),
-           {_, _, ^last, _} <- NetworkAdapter.network(broadcast <> "/32") do
-        cidr
-      else
-        _ -> nil
+      case String.split(row, " ") do
+        [cidr] ->
+          if String.ends_with?(cidr, "/32"), do: cidr
+
+        [cidr, "broadcast", broadcast] ->
+          with {_, last, _, _} <- NetworkAdapter.network(cidr),
+               {_, _, ^last, _} <- NetworkAdapter.network(broadcast <> "/32") do
+            cidr
+          else
+            _ -> nil
+          end
+
+        _ ->
+          nil
       end
     end
   end
@@ -133,7 +150,7 @@ defmodule GaoSense.Configd.NetworkAdapter.Probe do
     end
   end
 
-  defp parent?(interfaces, dev) do
+  def parent?(interfaces, dev) do
     Enum.any?(interfaces, fn {_, nic} ->
       Enum.any?(nic.lines, &String.ends_with?(&1, " parent interface: " <> dev))
     end)

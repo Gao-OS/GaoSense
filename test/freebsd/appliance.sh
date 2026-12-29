@@ -226,6 +226,9 @@ test "$(wc -l < /var/run/gaosense-test-events | tr -d ' ')" = 2
            /usr/local/opnsense/scripts/suricata/metadata/rules; do
     [ ! -e "$p" ] && [ ! -L "$p" ] || exit 1
   done
+  mkdir -p /var/db/rrd
+  test ! -e /var/db/rrd/gs13-traffic.rrd
+  echo fixture >/var/db/rrd/gs13-traffic.rrd
   mkdir -p /usr/local/share/GeoIP /usr/local/opnsense/contrib/iana /usr/local/opnsense/contrib/ieee
   echo '{"file_count":2,"address_count":30,"private":"omit"}' > /usr/local/share/GeoIP/alias.stats
   chmod 0644 /usr/local/opnsense/version/core
@@ -318,7 +321,7 @@ for program in monit suricata netflow flowd hostwatch kea dnsmasq syslog-ng flow
   printf '%s\n' "$program" "$program"
 done | cmp - /var/run/gaosense-test-events
 sh test/freebsd/operator_services.sh --ephemeral-ci
-echo "Verified 38 lifecycle actions on twelve disposable service fixtures"
+echo "Verified 42 lifecycle actions on thirteen disposable service fixtures"
 
 # Exercise the separate edit socket on the same fixtures. Do not expose
 # credentials to argv, the service accounts' filesystem or the job log.

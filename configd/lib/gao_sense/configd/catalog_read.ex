@@ -26,7 +26,8 @@ defmodule GaoSense.Configd.CatalogRead do
   }
   @public ~w(firmware.product firmware.changelog.current firmware.changelog.list
              firmware.changelog.latest firmware.changelog.date
-             firmware.changelog.html firmware.changelog.text)
+             firmware.changelog.html firmware.changelog.text
+             firmware.details firmware.remote firmware.plugin firmware.tiers)
 
   def invoke(name, args, read \\ &read/1) do
     value = dispatch(name, args, read)
@@ -40,8 +41,9 @@ defmodule GaoSense.Configd.CatalogRead do
   defp dispatch(name, args, read) when name in @public,
     do: FirmwareRead.dispatch(name, args, read)
 
-  defp dispatch(name, [], read) when name in ~w(system.sensors zfs.snapshot.supported),
-    do: GaoSense.Configd.ApplianceInspection.dispatch(name, [], read)
+  defp dispatch(name, [], read)
+       when name in ~w(system.sensors zfs.snapshot.supported system.list.nameservers health.list),
+       do: GaoSense.Configd.ApplianceInspection.dispatch(name, [], read)
 
   defp dispatch("system.ha.options", [], _), do: @core
 
@@ -121,10 +123,25 @@ defmodule GaoSense.Configd.CatalogRead do
   end
 
   defp read({:locale, name}), do: System.get_env(name)
+
+  defp read({kind, _} = key) when kind in [:pkg_info, :remote_packages, :annotations],
+    do: Inspection.read(key)
+
   defp read({:changelog, _, _} = key), do: Inspection.read(key)
 
-  defp read(key) when key in [:product, :changelog_index, :formats, :rootfs],
-    do: Inspection.read(key)
+  defp read(key)
+       when key in [
+              :product,
+              :changelog_index,
+              :formats,
+              :rootfs,
+              :resolvers,
+              :reports,
+              :versions,
+              :remote_packages,
+              :annotations
+            ],
+       do: Inspection.read(key)
 
   defp read(key) do
     dir = Map.fetch!(@directories, key)

@@ -13,20 +13,39 @@ rows = Actions.summary(definitions)
 true = Enum.all?(rows, &ActionRegistry.valid?/1)
 
 counts = Enum.frequencies_by(rows, &ActionRegistry.support/1)
-%{native: 38, partial: 34, local: 124, catalog: 163} = counts
+%{native: 44, partial: 34, local: 174, catalog: 107} = counts
 IO.inspect(counts, label: "OPNsense 26.7 core release (359 actions)")
 
-# Missing definitions, different CLI arguments and changes to allowed_groups
-# must not silently gain a handler when the migration registry expands.
+# Every registered name present in stock core must match its reviewed contract.
 unavailable = ~w(
-  captiveportal.stop dnsmasq.stop filter.add.table filter.delete.table filter.list.automatic_destination_nat
-  filter.list.automatic_source_nat filter.list.non_mvc_rules hostwatch.stop ids.stop
-  interface.capture.view interface.list.media-opts interface.list.wlan-adapters interface.route.del
-  interface.tap.configure interface.wlan.configure interface.wlan.regdomain kea.stop monit.fetch monit.stop
-  netflow.aggregate.stop netflow.collect.stop netflow.stop radvd.stop syslog.stop
-  system.diag.activity system.diag.log system.diag.log_live system.diag.log_stream
-  unbound.qstats.clients unbound.qstats.details unbound.qstats.query unbound.qstats.rolling
-  unbound.qstats.totals unbound.stop
+  filter.list.automatic_destination_nat filter.list.automatic_source_nat
+  interface.list.media-opts interface.list.wlan-adapters
+  interface.tap.configure interface.wlan.configure interface.wlan.regdomain monit.fetch
 )
 supported = for row <- rows, ActionRegistry.support(row) != :catalog, do: row.name
 ^unavailable = ActionRegistry.names() -- supported
+true = Enum.all?(unavailable, &(not Map.has_key?(definitions, &1)))
+
+# Prove that removing allowed_groups alone cannot opt a custom file into
+# the reviewed 26.7 release. The fixture on disk is never modified.
+guarded =
+  for name <- supported,
+      %{mode: :local, options: %{"allowed_groups" => _}} = entry <- [ActionRegistry.lookup(name)],
+      not Map.has_key?(definitions[name].options, "allowed_groups"),
+      name != "interface.route.del" do
+    row = definitions[name]
+    :catalog = Actions.mode(name, %{row | stock_267: false})
+
+    :catalog =
+      Actions.mode(name, %{row | options: Map.put(row.options, "allowed_groups", "wheel")})
+
+    entry.source
+  end
+
+36 = length(guarded)
+
+for file <- Enum.uniq(guarded) do
+  data = File.read!(Path.join([directory, "actions.d", file]))
+  {:ok, changed} = Actions.parse(file, data <> "\n# local override\n")
+  true = Enum.all?(changed, fn {_, row} -> not row.stock_267 end)
+end

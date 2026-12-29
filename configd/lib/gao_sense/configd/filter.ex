@@ -43,16 +43,48 @@ defmodule GaoSense.Configd.Filter do
                 :firmware_public,
                 :system_public,
                 :network_preview,
+                :storage_plan,
+                :package_plan,
+                :impact,
+                :vpn_plan,
                 :dnsbl
               ] <-
            ActionRegistry.lookup(name),
          ^mode <- Actions.mode(name, definitions[name]) do
       value =
         case handler do
-          :report -> GaoSense.Configd.ReportRead.dispatch(name, args, probe)
-          :network_preview -> GaoSense.Configd.NetworkPreview.dispatch(name, args, probe)
-          :dnsbl -> GaoSense.Configd.DNSBlocklist.test(args, probe)
-          _ -> dispatch(name, args, probe)
+          :filter when name == "filter.list.non_mvc_rules" and args == [] ->
+            if definitions[name].options["cache_ttl"] == "60" do
+              # Stock 26.7 runs PHP plugins at query time and has no
+              # rules_internal.json. Only return the static XML projection.
+              %{scope: :legacy_xml, rules: dispatch("filter.list.legacy_rules", [], probe)}
+            else
+              dispatch(name, args, probe)
+            end
+
+          :report ->
+            GaoSense.Configd.ReportRead.dispatch(name, args, probe)
+
+          :storage_plan ->
+            GaoSense.Configd.StoragePlan.dispatch(name, args, probe)
+
+          :package_plan ->
+            GaoSense.Configd.PackagePlan.dispatch(name, args, probe)
+
+          :impact ->
+            GaoSense.Configd.NetworkImpact.dispatch(name, args, probe)
+
+          :vpn_plan ->
+            GaoSense.Configd.VPNPlan.dispatch(name, args, probe)
+
+          :network_preview ->
+            GaoSense.Configd.NetworkPreview.dispatch(name, args, probe)
+
+          :dnsbl ->
+            GaoSense.Configd.DNSBlocklist.test(args, probe)
+
+          _ ->
+            dispatch(name, args, probe)
         end
 
       if byte_size(JSON.encode!(value)) > 1_048_576, do: {:error, :too_large}, else: {:ok, value}

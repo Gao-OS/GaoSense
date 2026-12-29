@@ -131,6 +131,9 @@ defmodule GaoSenseWeb.EditClient do
     _ -> {:error, :unknown}
   end
 
+  defp decode(verb, report) when verb in ~w(drift drift_refresh),
+    do: GaoSenseWeb.DriftReport.decode(report)
+
   defp decode("status", %{
          "revision" => rev,
          "pending" => pending,

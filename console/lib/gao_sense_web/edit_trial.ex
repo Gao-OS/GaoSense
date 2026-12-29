@@ -6,7 +6,7 @@ defmodule GaoSenseWeb.EditTrial do
 
   alias GaoSenseWeb.{EditClient, NetworkBundle, NetworkPlan, Source}
 
-  @derive {Inspect, except: [:ticket, :bundle]}
+  @derive {Inspect, except: [:ticket, :bundle, :drift]}
   defstruct [
     :nonce,
     :revision,
@@ -14,6 +14,7 @@ defmodule GaoSenseWeb.EditTrial do
     :digest,
     :ticket,
     :bundle,
+    :drift,
     :deadline,
     :working,
     :feedback,
@@ -23,7 +24,13 @@ defmodule GaoSenseWeb.EditTrial do
   def new(feedback \\ nil), do: invalidate(%__MODULE__{feedback: feedback})
 
   def invalidate(s) do
-    %{s | nonce: Base.url_encode64(:crypto.strong_rand_bytes(16)), digest: nil, bundle: nil}
+    %{
+      s
+      | nonce: Base.url_encode64(:crypto.strong_rand_bytes(16)),
+        digest: nil,
+        bundle: nil,
+        drift: nil
+    }
   end
 
   def prepare(%{gate: s} = a, %{
@@ -52,6 +59,11 @@ defmodule GaoSenseWeb.EditTrial do
   end
 
   defp request(_, %{error: err}) when not is_nil(err), do: :ignore
+
+  defp request(verb, %{section: "drift"}) when verb in ~w(drift drift_refresh),
+    do: {:ok, [verb], nil}
+
+  defp request(_, %{section: "drift"}), do: :ignore
   defp request(_, %{context: %{assignments: []}}), do: :ignore
 
   defp request("status", _), do: {:ok, ["status"], nil}
@@ -114,6 +126,13 @@ defmodule GaoSenseWeb.EditTrial do
   end
 
   defp request(_, _), do: :ignore
+
+  def finish(%{working: verb}, {:ok, %{"items" => _} = report})
+      when verb in ~w(drift drift_refresh),
+      do: %{new() | drift: report}
+
+  def finish(%{working: verb}, {:error, :unknown}) when verb in ~w(drift drift_refresh),
+    do: new("Cannot validate the drift report. Read a new snapshot.")
 
   def finish(%{working: "status"}, {:ok, %{revision: rev, durable: durable}}),
     do: %{new() | revision: rev, durable: durable}

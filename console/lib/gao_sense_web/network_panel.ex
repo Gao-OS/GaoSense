@@ -8,10 +8,12 @@ defmodule GaoSenseWeb.NetworkPanel do
   alias GaoSenseWeb.NetworkPlan, as: Plan
 
   alias GaoSenseWeb.{
+    DriftReport,
     EditTrial,
     NetworkBundle,
     NetworkTopology,
     PolicyDraft,
+    PolicyFlow,
     ServiceRecords,
     Source
   }
@@ -20,11 +22,18 @@ defmodule GaoSenseWeb.NetworkPanel do
     {"address-set", "Change IPv4 address"},
     {"vlan-add", "Create VLAN"},
     {"vlan-delete", "Remove VLAN"},
+    {"vip-add", "Add IPv4 alias (VIP)"},
+    {"vip-delete", "Remove IPv4 alias (VIP)"},
+    {"bridge-add", "Create bridge"},
+    {"bridge-delete", "Remove bridge"},
+    {"lagg-add", "Create failover LAGG"},
+    {"lagg-delete", "Remove failover LAGG"},
     {"gateway-add", "Add IPv4 gateway"},
     {"gateway-delete", "Remove IPv4 gateway"},
     {"route-add", "Add static route"},
     {"route-delete", "Remove static route"}
   ]
+  @operation_ids Enum.map(@operations, &elem(&1, 0))
   @groups [
     {"rules", "Filter rules"},
     {"aliases", "Aliases"},
@@ -43,6 +52,7 @@ defmodule GaoSenseWeb.NetworkPanel do
     {:ok,
      assign(socket,
        section: "network",
+       drift_filter: "all",
        gate: EditTrial.new(),
        live: false,
        op: "address-set",
@@ -59,8 +69,7 @@ defmodule GaoSenseWeb.NetworkPanel do
        review: nil,
        notice: nil,
        operations: @operations,
-       groups: @groups,
-       sections: @sections
+       groups: @groups
      )}
   end
 
@@ -93,10 +102,20 @@ defmodule GaoSenseWeb.NetworkPanel do
     socket =
       assign(socket,
         active: assigns.active,
+        sections:
+          if(live or assigns.mode == :demo,
+            do: @sections ++ [{"drift", "Drift"}],
+            else: @sections
+          ),
+        section:
+          if(socket.assigns.section == "drift" and not live and assigns.mode != :demo,
+            do: "network",
+            else: socket.assigns.section
+          ),
         candidate: if(assigns.active, do: socket.assigns.candidate),
         live: live,
         obsolete:
-          gate.working in ["policy_current", "plan", "bundle_plan", "status"] and
+          gate.working in ~w(policy_current plan bundle_plan status drift drift_refresh) and
             (socket.assigns.obsolete or changed or not assigns.active),
         gate: gate,
         trial: if(live, do: "restore", else: socket.assigns.trial),
@@ -118,15 +137,25 @@ defmodule GaoSenseWeb.NetworkPanel do
     fields =
       case a.section do
         "network" ->
+          kind = a.op |> String.split("-") |> hd()
+          members = Map.get(a.context.members, kind, [])
+
           %{
             "revision" => rev,
             "device" => (List.first(a.nics) || %{})[:device] || "",
             "address" => if(demo, do: "192.0.2.9/24", else: ""),
             "tag" => if(demo, do: "37", else: ""),
+            "alias" => if(demo, do: "192.0.2.5/32", else: ""),
+            "link" => kind <> if(demo, do: "0", else: ""),
+            "first" => elem(Enum.at(members, 0, {"", ""}), 0),
+            "second" => elem(Enum.at(members, 1, {"", ""}), 0),
             "name" => if(demo, do: "GS_LAN", else: "GS_"),
             "prefix" => if(demo, do: "203.0.113.0/24", else: ""),
             "gateway" => if(demo, do: "192.0.2.2", else: "")
           }
+
+        "drift" ->
+          %{}
 
         "deployment" ->
           %{
@@ -145,6 +174,7 @@ defmodule GaoSenseWeb.NetworkPanel do
     assign(socket,
       gate: EditTrial.invalidate(a.gate),
       fields: fields,
+      drift_filter: "all",
       editing: nil,
       candidate: nil,
       command: nil,
@@ -220,6 +250,19 @@ defmodule GaoSenseWeb.NetworkPanel do
   def handle_event(_, _, %{assigns: %{gate: %{ticket: id}}} = socket) when is_binary(id),
     do: {:noreply, socket}
 
+  def handle_event("section", %{"section" => "drift"}, %{assigns: a} = socket)
+      when a.live or a.mode == :demo do
+    {:noreply, socket |> assign(section: "drift", gate: EditTrial.new()) |> reset()}
+  end
+
+  def handle_event(
+        "drift-filter",
+        %{"filter" => filter},
+        %{assigns: %{section: "drift"}} = socket
+      )
+      when filter in ~w(all drift unknown ok),
+      do: {:noreply, assign(socket, :drift_filter, filter)}
+
   def handle_event("section", %{"section" => section}, socket)
       when section in ~w(network policy deployment trial),
       do: {:noreply, socket |> assign(:section, section) |> reset()}
@@ -229,7 +272,7 @@ defmodule GaoSenseWeb.NetworkPanel do
       do: {:noreply, socket |> assign(:kind, kind) |> reset()}
 
   def handle_event("operation", %{"operation" => op}, %{assigns: %{section: "network"}} = socket)
-      when op in ~w(address-set vlan-add vlan-delete route-add route-delete gateway-add gateway-delete),
+      when op in @operation_ids,
       do: {:noreply, socket |> assign(:op, op) |> reset()}
 
   def handle_event(
@@ -239,6 +282,8 @@ defmodule GaoSenseWeb.NetworkPanel do
       )
       when op in ~w(firewall restore),
       do: {:noreply, socket |> assign(:trial, op) |> reset()}
+
+  def handle_event(_, _, %{assigns: %{section: "drift"}} = socket), do: {:noreply, socket}
 
   def handle_event("reset", _, socket), do: {:noreply, reset(socket)}
 
@@ -376,6 +421,9 @@ defmodule GaoSenseWeb.NetworkPanel do
     socket = assign(socket, :gate, gate)
 
     cond do
+      previous.working in ~w(drift drift_refresh) ->
+        {:noreply, assign(socket, drift_filter: "all")}
+
       is_binary(gate.ticket) ->
         ms = max(gate.deadline - EditTrial.now(), 0)
 
@@ -450,7 +498,7 @@ defmodule GaoSenseWeb.NetworkPanel do
   end
 
   defp submit(%{assigns: %{section: "network", op: op}} = socket)
-       when op in ~w(gateway-add gateway-delete),
+       when op in ~w(gateway-add gateway-delete bridge-add bridge-delete lagg-add lagg-delete vip-add vip-delete),
        do: queue(socket)
 
   defp submit(
@@ -516,19 +564,6 @@ defmodule GaoSenseWeb.NetworkPanel do
   defp message(:interface), do: "Use only active interfaces from the current snapshot."
   defp message(_), do: "Check the draft fields and referenced aliases."
 
-  defp item("rules", r),
-    do:
-      "#{String.upcase(r["interface"])} · #{if r["family"] == "inet", do: "IPv4", else: "IPv6"} · #{String.upcase(r["protocol"])} · #{r["source"]} → #{r["destination"]} · port #{r["port"]}"
-
-  defp item("aliases", r), do: "#{r["name"]} · #{r["type"]} · #{Enum.join(r["values"], ", ")}"
-
-  defp item("nat", r),
-    do: "#{r["interface"]} · #{r["source"]} → #{r["destination"]} · via #{r["target"]}"
-
-  defp item("forwards", r),
-    do:
-      "#{r["interface"]} · #{r["protocol"]} · #{r["source"]} → port #{r["port"]} → #{r["target"]}:#{r["target_port"]}"
-
   defp hint("rules"),
     do: "Inbound quick rules run in order. Use an IP, CIDR, interface, alias or any."
 
@@ -572,7 +607,11 @@ defmodule GaoSenseWeb.NetworkPanel do
           </span>
         </div>
 
-        <div :if={@context.assignments == [] and is_nil(@error)} class="problem" role="status">
+        <div
+          :if={@section != "drift" and @context.assignments == [] and is_nil(@error)}
+          class="problem"
+          role="status"
+        >
           No enabled assignments match an active interface. Run <code>gaosense-import</code>
           locally and refresh.
         </div>
@@ -597,7 +636,10 @@ defmodule GaoSenseWeb.NetworkPanel do
             />
           </div>
           <section
-            :if={!@gate.working and !@gate.revision and is_nil(@error) and @context.assignments != []}
+            :if={
+              @section != "drift" and !@gate.working and !@gate.revision and is_nil(@error) and
+                @context.assignments != []
+            }
             class="panel edit-active"
           >
             <h2>Check gateway status</h2>
@@ -612,9 +654,17 @@ defmodule GaoSenseWeb.NetworkPanel do
               else: "Firewall changes last until reboot."}
           </p>
         </div>
+        <DriftReport.panel
+          :if={@section == "drift" and is_nil(@error)}
+          gate={@gate}
+          live={@live}
+          target={@myself}
+          filter={@drift_filter}
+          report={if @live, do: @gate.drift, else: DriftReport.sample()}
+        />
         <div
           :if={
-            is_nil(@error) and @context.assignments != [] and
+            @section != "drift" and is_nil(@error) and @context.assignments != [] and
               (!@live or (!!@gate.revision and !@gate.ticket and !@gate.working))
           }
           class="plan-grid"
@@ -673,10 +723,12 @@ defmodule GaoSenseWeb.NetworkPanel do
             >
               <%= case @section do %>
                 <% "network" -> %>
-                  <div :if={@op in ["address-set", "vlan-add", "vlan-delete"]}>
+                  <div :if={@op in ~w(address-set vlan-add vlan-delete vip-add vip-delete)}>
                     <.choice
                       name="fields[device]"
-                      title={if @op == "address-set", do: "Interface", else: "Parent interface"}
+                      title={
+                        if @op in ~w(vlan-add vlan-delete), do: "Parent interface", else: "Interface"
+                      }
                       options={for n <- @nics, do: {n.device, "#{String.upcase(n.id)} · #{n.device}"}}
                       value={@fields["device"]}
                     />
@@ -697,6 +749,23 @@ defmodule GaoSenseWeb.NetworkPanel do
                     title="VLAN tag"
                     example="1–4094"
                     values={@fields}
+                  />
+                  <div :if={@op in ~w(vip-add vip-delete)}>
+                    <.field
+                      name="alias"
+                      title="IPv4 alias /32"
+                      example="192.0.2.5/32"
+                      values={@fields}
+                    />
+                    <p>
+                      Use the static subnet of the selected interface. The watchdog checks alias ownership before removal.
+                    </p>
+                  </div>
+                  <.link_fields
+                    :if={@op in ~w(bridge-add bridge-delete lagg-add lagg-delete)}
+                    kind={hd(String.split(@op, "-"))}
+                    fields={@fields}
+                    members={@context.members}
                   />
                   <div :if={@op in ["gateway-add", "gateway-delete"]}>
                     <div class="plan-pair">
@@ -746,6 +815,7 @@ defmodule GaoSenseWeb.NetworkPanel do
                   />
                   <.choice
                     name="fields[services]"
+                    required={false}
                     title="Saved profiles"
                     value={@fields["services"]}
                     options={NetworkBundle.choices()}
@@ -772,7 +842,7 @@ defmodule GaoSenseWeb.NetworkPanel do
               <% end %>
               <div :if={
                 @section != "policy" and !@live and
-                  !(@section == "network" and @op in ~w(gateway-add gateway-delete))
+                  !(@section == "network" and NetworkBundle.queue_only?(@op))
               }>
                 <.field
                   name="revision"
@@ -787,7 +857,7 @@ defmodule GaoSenseWeb.NetworkPanel do
                 <.dm_btn type="submit" variant="primary" id="plan-submit">
                   {cond do
                     @section == "deployment" -> "Review deployment"
-                    @section == "network" and @op in ~w(gateway-add gateway-delete) -> "Queue change"
+                    @section == "network" and NetworkBundle.queue_only?(@op) -> "Queue change"
                     @section != "policy" -> "Review change"
                     is_nil(@editing) -> "Add to draft"
                     true -> "Save entry"
@@ -847,6 +917,7 @@ defmodule GaoSenseWeb.NetworkPanel do
           <.deployment
             :if={@section == "deployment"}
             queue={@bundle.queue}
+            policy={if @bundle.include_policy, do: @plan}
             interfaces={@context.assignments}
             gate={@gate}
             target={@myself}
@@ -874,9 +945,7 @@ defmodule GaoSenseWeb.NetworkPanel do
             >
               Open deployment · {length(@bundle.queue)} queued →
             </button>
-            <p :if={
-              is_nil(@command) and !(@section == "network" and @op in ~w(gateway-add gateway-delete))
-            }>
+            <p :if={is_nil(@command) and !(@section == "network" and NetworkBundle.queue_only?(@op))}>
               {if @live,
                 do: "Review the change before starting a timed trial.",
                 else: "Review the change to prepare a command for the local root console."}
@@ -886,7 +955,7 @@ defmodule GaoSenseWeb.NetworkPanel do
               <.copy id="trial-command" text={@command} />
             </div>
             <div
-              :if={@section == "trial" or @op not in ~w(gateway-add gateway-delete)}
+              :if={@section == "trial" or not NetworkBundle.queue_only?(@op)}
               class="plan-steps"
             >
               <h3>Before confirming</h3>
@@ -936,19 +1005,24 @@ defmodule GaoSenseWeb.NetworkPanel do
                 <button type="button" phx-click="reset" phx-target={@myself}>Discard import</button>
               </div>
             </div>
+            <PolicyFlow.summary plan={@plan} interfaces={@context.assignments} />
             <div class="plan-list">
               <div :for={{k, title} <- @groups} :if={@plan[k] != []}>
                 <h3>{title}</h3>
                 <div :for={{r, i} <- Enum.with_index(@plan[k])} class="plan-row">
-                  <div class="rule-title">
+                  <div :if={k == "aliases"} class="rule-title">
                     <span class="rule-index">{i + 1}</span>
-                    <span :if={k == "rules"} class={"rule-action " <> r["action"]}>{r["action"]}</span>
-                    <span>{item(k, r)}</span>
-                    <small :if={k == "aliases"} class="rule-refs">References · {PolicyDraft.references(
-                      @plan,
-                      r["name"]
-                    )}</small>
+                    <strong>{r["name"]}</strong> <span>{r["type"]}</span>
+                    <code>{Enum.join(r["values"], ", ")}</code>
+                    <small class="rule-refs">References · {PolicyDraft.references(@plan, r["name"])}</small>
                   </div>
+                  <PolicyFlow.entry
+                    :if={k != "aliases"}
+                    kind={k}
+                    row={r}
+                    index={i}
+                    aliases={@plan["aliases"]}
+                  />
                   <.coverage :if={k == "rules"} prior={PolicyDraft.shadowed_by(@plan["rules"], i)} />
                   <div class="plan-row-actions">
                     <button
@@ -1079,8 +1153,14 @@ defmodule GaoSenseWeb.NetworkPanel do
         <.dm_badge variant="success" soft pill>60s rollback</.dm_badge>
       </div>
       <NetworkTopology.diagram interfaces={@interfaces} rows={@queue} address={nil} />
-      <p>
+      <PolicyFlow.summary :if={@policy} plan={@policy} interfaces={@interfaces} />
+      <p :if={
+        Enum.any?(@queue, &(&1["action"] in ~w(route-add route-delete gateway-add gateway-delete)))
+      }>
         Queue new gateways before their routes. Remove dependent routes before deleting a gateway.
+      </p>
+      <p :if={Enum.any?(@queue, &(&1["action"] in ~w(bridge-add bridge-delete lagg-add lagg-delete)))}>
+        Check port membership and failover order. A reload can bring the new device up.
       </p>
       <div :if={@review} class="plan-steps" id="deployment-review">
         <h3>Network and policy · revision {@revision}</h3>
@@ -1120,6 +1200,46 @@ defmodule GaoSenseWeb.NetworkPanel do
         />
       </div>
     </section>
+    """
+  end
+
+  defp link_fields(assigns) do
+    assigns =
+      assign(assigns, choices: assigns.members[assigns.kind], bridge: assigns.kind == "bridge")
+
+    ~H"""
+    <div>
+      <.field
+        name="link"
+        title={if @bridge, do: "Bridge name", else: "LAGG name"}
+        example={@kind <> "0"}
+        values={@fields}
+      />
+      <p :if={@bridge}>Choose two unnumbered OPT ports. Keep management links off this bridge.</p>
+      <p :if={!@bridge}>
+        Choose two unassigned ports without addresses. The first is the primary failover member.
+      </p>
+    </div>
+    <div :if={length(@choices) >= 2} class="plan-pair">
+      <.choice
+        name="fields[first]"
+        title={if @bridge, do: "First member", else: "Primary"}
+        options={@choices}
+        value={@fields["first"]}
+      />
+      <.choice
+        name="fields[second]"
+        title={if @bridge, do: "Second member", else: "Standby"}
+        options={@choices}
+        value={@fields["second"]}
+      />
+    </div>
+    <p :if={length(@choices) < 2} class="plan-error">
+      The snapshot has fewer than two eligible ports.
+    </p>
+    <p>
+      Use isolated links. The watchdog checks both ports and keeps the new device down during the trial. A later reload may bring it up.
+    </p>
     """
   end
 
@@ -1250,7 +1370,7 @@ defmodule GaoSenseWeb.NetworkPanel do
     ~H"""
     <label>
       {@title}
-      <select name={@name} required>
+      <select name={@name} required={Map.get(assigns, :required, true)}>
         <option :for={{v, name} <- @options} value={v} selected={v == @value}>{name}</option>
       </select>
     </label>

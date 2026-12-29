@@ -157,6 +157,21 @@ defmodule GaoSense.Configd.PFAnchor do
     end
   end
 
+  # Parent rules may legitimately change at boot. Compare the delegation
+  # hooks and the owned anchor, independent of unrelated parent changes.
+  @doc false
+  def observed(op, run) do
+    ctx = %{run: run}
+
+    with :ok <- validate(op),
+         {:ok, _} <- hooks(ctx),
+         {:ok, actual} <- live(ctx) do
+      if actual == op["expected"], do: :ok, else: :drift
+    else
+      _ -> :unknown
+    end
+  end
+
   def state(op), do: state(op, context())
   @doc false
   def state(op, ctx) do

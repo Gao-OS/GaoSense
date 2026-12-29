@@ -392,6 +392,43 @@ defmodule GaoSense.Configd.ProfileDeploy do
     _ -> {:error, :storage}
   end
 
+  @doc false
+  def compatible_dhcp?(store, xml) do
+    Enum.all?(~w(dnsmasq kea), fn name ->
+      sub = member(store, name)
+
+      case journal(sub) do
+        {:ok, "", nil} -> true
+        {:ok, active, nil} -> GaoSense.Configd.ProfileStore.reproducible?(sub, xml, active)
+        _ -> false
+      end
+    end)
+  rescue
+    _ -> false
+  end
+
+  # Compare only deployed profiles. A saved draft is not live intent.
+  @doc false
+  def observed(nil), do: []
+
+  def observed(store) do
+    for name <- ~w(unbound dnsmasq kea),
+        sub = member(store, name),
+        observed = observe(sub),
+        observed != :absent,
+        do: {name, observed}
+  end
+
+  defp observe(sub) do
+    case journal(sub) do
+      {:ok, "", nil} -> :absent
+      {:ok, bytes, nil} -> driver(sub).observed(sub, bytes)
+      _ -> :unknown
+    end
+  catch
+    _, _ -> :unknown
+  end
+
   defp save(sub, active) do
     PrivateFiles.replace(
       Path.join(sub.dir, "deployment.json"),
