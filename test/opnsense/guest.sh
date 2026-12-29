@@ -244,7 +244,7 @@ check_links() {
         END {exit !(n==2 && addr[1]=="198.18.0.1/24" && addr[2]=="198.18.0.77/32")}'
 }
 check_ipv6_profiles() {
-    step "Checking Kea DHCPv6, delegated prefixes and router advertisements on OPT3"
+    step "Checking Kea DHCPv6 with delegated prefixes and router advertisements on OPT3"
     test -x /usr/local/sbin/kea-dhcp6
     test -x /usr/local/sbin/radvd
     cat > /root/gs-kea6.json <<'KEA6'
@@ -679,6 +679,7 @@ second)
     gaosense-gateway confirm "$ticket"
     grep -qF '<ipaddrv6>2001:db8:6::1</ipaddrv6>' "$xml"
     check_ipv6_profiles
+    step "Verified private Kea DHCPv6 and radvd profiles without activation"
     ownership
     sync
     ;;

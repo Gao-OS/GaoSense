@@ -82,11 +82,11 @@ defmodule GaoSense.Configd.NetworkConfig do
           {source[:stage] && stat.uid, stat.gid},
           band(stat.mode, 0o777),
           fn tmp ->
-            with :ok <- check_source(source, xml, stat),
+            with {:ok, checked} <- check_source(source, xml, stat),
                  true <- valid.() and held.(),
                  :ok <- prepare_commit.() do
               cond do
-                read(source) != {:ok, xml, stat} ->
+                read(source) != {:ok, xml, checked} ->
                   :unpublished
 
                 not held.() or not valid.() ->
@@ -123,14 +123,20 @@ defmodule GaoSense.Configd.NetworkConfig do
   defp check_source(source, xml, stat) do
     case read(source) do
       {:ok, ^xml, ^stat} ->
-        :ok
+        {:ok, stat}
 
       {:ok, ^xml, current}
       when current.inode != stat.inode or current.major_device != stat.major_device ->
         {:error, :identity_changed}
 
-      {:ok, ^xml, _} ->
-        {:error, :metadata_changed}
+      {:ok, ^xml, current} ->
+        # On FreeBSD UFS, the deferred unlink of a renamed file can
+        # advance ctime when soft updates finish the link count change.
+        # Re-observe once, only before intent. The post-intent check
+        # still requires exact equality with the verified snapshot.
+        if delayed_ctime?(stat, current) and read(source) == {:ok, xml, current},
+          do: {:ok, current},
+          else: {:error, :metadata_changed}
 
       {:ok, _, _} ->
         {:error, :config_changed}
@@ -169,7 +175,7 @@ defmodule GaoSense.Configd.NetworkConfig do
 
   defp staging(source, _), do: {:ok, source.path}
 
-  defp read(%{path: path, uid: uid} = source, modes \\ [0o600, 0o640]) do
+  defp read(%{path: path, uid: uid} = source, modes \\ [0o600, 0o640], recheck \\ true) do
     with {:ok, %{type: :directory, uid: ^uid, mode: parent} = dir} <-
            File.lstat(Path.dirname(path)),
          true <- is_nil(source[:gid]) or dir.gid == source.gid,
@@ -187,11 +193,27 @@ defmodule GaoSense.Configd.NetworkConfig do
                   do: :file.read(fd, size + 1)
            end),
          true <- byte_size(xml) == size,
-         {:ok, ^stat} <- metadata(path, stat) do
-      {:ok, xml, %{stat | atime: nil}}
+         {:ok, current} <- metadata(path, stat) do
+      result = {:ok, xml, %{current | atime: nil}}
+
+      cond do
+        current == stat ->
+          result
+
+        recheck and delayed_ctime?(stat, current) and read(source, modes, false) == result ->
+          result
+
+        true ->
+          {:error, :unsafe_config}
+      end
     else
       _ -> {:error, :unsafe_config}
     end
+  end
+
+  defp delayed_ctime?(stat, current) do
+    :os.type() == {:unix, :freebsd} and current.ctime > stat.ctime and
+      %{stat | ctime: current.ctime} == current
   end
 
   # Reading can update the access time on an otherwise unchanged inode.

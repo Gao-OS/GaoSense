@@ -235,6 +235,11 @@ private temporary file on the same filesystem, verifies the kernel and
 definition again, then journals publication intent. Rename is the commit point. After
 syncing the directory it finalizes the boot-local revision.
 
+On FreeBSD a rename can be followed by a delayed change to the inode's
+status timestamp. When only `ctime` advances before intent, the writer
+requires a second stable read of the same inode, bytes and metadata.
+After intent even a `ctime` change stops publication.
+
 If intent fails or a deadline expires after backup, an identical retry
 can reuse the newest private preimage. This requires a single-link file
 owned by the expected UID, mode 0600 and byte-for-byte equality. A

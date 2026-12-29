@@ -303,6 +303,48 @@ defmodule GaoSense.Configd.NetworkTransactionTest do
     assert Enum.map(files, &File.read!/1) == Enum.map((rounds - 15)..rounds, version)
   end
 
+  test "a lone ctime tick can settle before intent on FreeBSD, never after it", ctx do
+    {:ok, op} = Device.prepare(Enum.drop(@args, 2))
+    {:ok, trial} = NetworkConfig.prepare(ctx.source, op)
+
+    tick = fn ->
+      before = File.stat!(ctx.xml, time: :posix)
+      # Change only ctime at the second granularity used by File.Stat.
+      Process.sleep(1_100)
+      :ok = File.touch(ctx.xml, before.mtime)
+      after_tick = File.stat!(ctx.xml, time: :posix)
+      assert after_tick.ctime > before.ctime
+      assert %{before | ctime: after_tick.ctime, atime: after_tick.atime} == after_tick
+      :ok
+    end
+
+    assert :unpublished = NetworkConfig.publish(ctx.source, trial, tick, fn -> true end)
+    assert File.read!(ctx.xml) == @xml
+
+    valid = fn ->
+      if Process.put(:checked, true) == nil, do: tick.()
+      true
+    end
+
+    intent = fn ->
+      send(self(), :intent)
+      :ok
+    end
+
+    result = NetworkConfig.publish(ctx.source, trial, intent, valid)
+
+    if :os.type() == {:unix, :freebsd} do
+      assert :published = result
+      assert_received :intent
+      refute_received :intent
+      assert File.read!(ctx.xml) == @expected
+    else
+      assert {:error, :metadata_changed} = result
+      refute_received :intent
+      assert File.read!(ctx.xml) == @xml
+    end
+  end
+
   test "a failed intent cannot publish or leak a staged file", ctx do
     {:ok, op} = Device.prepare(Enum.drop(@args, 2))
     {:ok, trial} = NetworkConfig.prepare(ctx.source, op)
