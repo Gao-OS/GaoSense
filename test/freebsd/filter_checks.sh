@@ -49,7 +49,13 @@ deny filter.list.table '-T'
 deny filter.list.states 201
 deny filter.add.table gs_diag
 deny filter.delete.table gs_diag
-deny filter.flush.states
+# This action is now a fixed, read-only impact query. Reject every
+# argument, including anything resembling an execution flag.
+check '"preview":true' filter.flush.states
+check '"affected":0' filter.flush.states
+check '"addresses":1' filter.kill.table gs_diag
+deny filter.flush.states apply
+deny filter.kill.table '-T'
 deny monit.stop
 jexec "$name" /sbin/pfctl -t gs_diag -T show | grep -qF 192.0.2.0/24
 if [ "$failures" -ne 0 ]; then
@@ -58,4 +64,4 @@ if [ "$failures" -ne 0 ]; then
     jexec "$name" /sbin/pfctl -q -P -S -v -s rules
     exit 1
 fi
-echo "Verified 11 local PF diagnostics and mutation denials inside a disconnected VNET"
+echo "Verified local PF diagnostics, impact previews and mutation denials inside a disconnected VNET"

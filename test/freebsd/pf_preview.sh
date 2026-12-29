@@ -84,6 +84,26 @@ jexec "$gw" /sbin/pfctl -e
 connect_from 192.168.1.2
 if connect_from 192.0.2.2; then exit 1; fi
 connect_from 192.168.1.2
+# Hold one connection open across the preview. There is no other client
+# capable of opening an established session in this isolated network.
+jexec "$lan" nc -4 -d -n -w 15 -s 192.168.1.2 192.168.1.1 443 >/dev/null &
+peer_pid=$!
+established() {
+    jexec "$gw" /sbin/pfctl -s states | grep -F 'ESTABLISHED:ESTABLISHED'
+}
+tries=0
+until session=$(established); do
+    tries=$((tries + 1))
+    test "$tries" -lt 25
+    sleep 0.1
+done
+impact=$(jexec "$gw" /usr/local/sbin/gaosense-filter filter.flush.states)
+printf '%s\n' "$impact" | grep -qF '"preview":true'
+printf '%s\n' "$impact" | grep -Eq '"affected":[1-9][0-9]*'
+test "$session" = "$(established)"
+kill -TERM "$peer_pid"
+wait "$peer_pid" || true
+echo "Verified PF impact preview preserves the established TCP session"
 jexec "$gw" /sbin/pfctl -d
 connect_from 192.0.2.2
 cmp /conf/config.xml opnsense-fixtures/src/etc/config.xml.sample
