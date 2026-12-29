@@ -1,0 +1,14 @@
+#!/bin/sh
+# PROVIDE: gaosense_kea6
+# REQUIRE: NETWORKING LOGIN gaosense_gateway
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name=gaosense_kea6
+rcvar=gaosense_kea6_enable
+gs_service=kea6
+. /usr/local/libexec/gaosense-ipv6
+load_rc_config "$name"
+: "${gaosense_kea6_enable:=NO}"
+run_rc_command "$1"

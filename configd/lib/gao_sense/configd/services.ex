@@ -108,8 +108,10 @@ defmodule GaoSense.Configd.Services do
   end
 
   def manage(name, verb, directory, audit, origin) do
-    if (name == "kea" or (name == "dnsmasq" and verb in ~w(start restart reload))) and
-         not GaoSense.Configd.KeaLive.inactive?() do
+    stock_dhcp = name == "kea" or (name == "dnsmasq" and verb in ~w(start restart reload))
+
+    if (stock_dhcp and not GaoSense.Configd.KeaLive.inactive?()) or
+         GaoSense.Configd.IPv6Live.conflict?(name, verb) do
       {:error, :denied}
     else
       manage(name, verb, directory, audit, origin, &resolve/2, &run/2)

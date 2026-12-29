@@ -39,7 +39,7 @@ defmodule GaoSense.Configd.ProfileStore do
       do: deployment(store, ["unbound", dhcp], List.first(args), audit, origin)
 
   def request(store, [op, name | args], audit, origin)
-      when name in ~w(unbound dnsmasq kea) and
+      when name in @names and
              ((op == "profile_preview" and args == []) or
                 (op == "profile_deploy" and length(args) == 1 and byte_size(hd(args)) == 64)),
       do: deployment(store, [name], List.first(args), audit, origin)
@@ -274,9 +274,12 @@ defmodule GaoSense.Configd.ProfileStore do
   defp prune(sub, ids, body) do
     {keep, remove} = Enum.split(ids, @keep)
 
+    # Deployment may lag behind more than sixteen edits. Keep the typed
+    # source of the running daemon for boot validation and compensation.
     with {:ok, rows} <- revisions(sub, keep),
+         {:ok, active} <- ProfileDeploy.committed(sub),
          {:ok, files} <- File.ls(sub.dir) do
-      used = MapSet.new([digest(body) | Enum.map(rows, & &1.sha256)])
+      used = MapSet.new([digest(active), digest(body) | Enum.map(rows, & &1.sha256)])
 
       unused =
         for "source-" <> name <- files,

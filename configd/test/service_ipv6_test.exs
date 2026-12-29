@@ -154,9 +154,10 @@ defmodule GaoSense.Configd.ServiceIPv6Test do
   end
 
   @tag :tmp_dir
-  test "review, private publication and restore stay bound to the XML, with no live driver", %{
-    tmp_dir: dir
-  } do
+  test "review, private publication and restore stay bound to the XML, with deployment disabled by default",
+       %{
+         tmp_dir: dir
+       } do
     assert {"/usr/local/sbin/kea-dhcp6", ["-t", "/private"]} =
              ProfileStore.command("kea6", "/private")
 

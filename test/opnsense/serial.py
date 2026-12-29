@@ -2,12 +2,14 @@
 
 import os
 import re
+import socket
+import struct
 import sys
 import time
 
 import pexpect
 
-from dhcp import verify_lease
+from dhcp import read, verify_lease
 
 
 KVM = os.access("/dev/kvm", os.R_OK | os.W_OK)
@@ -25,17 +27,19 @@ def qemu_args():
         "-smbios", "type=1,product=GaoSense-Disposable-26.7",
         "-drive", "file=system.raw,format=raw,if=virtio",
         "-drive", "file=trial.iso,format=raw,if=ide,index=2,media=cdrom,readonly=on",
-        # Isolated hubs. Only the LAN's private Unix stream gets a test peer.
+        # Isolated hubs. The LAN and OPT3 receive private Unix test peers.
         "-netdev", "stream,id=client0,server=on,addr.type=unix,addr.path=nic0.sock",
         "-netdev", "hubport,id=probe0,hubid=1,netdev=client0",
         "-netdev", "stream,id=client1,server=on,addr.type=unix,addr.path=nic1.sock",
         "-netdev", "hubport,id=probe1,hubid=2,netdev=client1",
+        "-netdev", "stream,id=collector,server=on,addr.type=unix,addr.path=ra.sock",
+        "-netdev", "hubport,id=ra_probe,hubid=7,netdev=collector",
         "-netdev", "hubport,id=lan,hubid=1",
         "-device", "virtio-net-pci,netdev=lan,mac=52:54:00:12:00:01",
         "-netdev", "hubport,id=wan,hubid=2",
         "-device", "virtio-net-pci,netdev=wan,mac=52:54:00:12:00:02",
     ]
-    # Separate one-port hubs, without even a test peer. Keep the PCI order
+    # Separate hubs. Only vtnet6 has a passive listener. Keep the PCI order
     # and MACs fixed through both reboots. 26.7 never auto-assigns OPTs.
     for n in range(2, 7):
         args.extend([
@@ -57,6 +61,40 @@ def login(vm):
     vm.expect(r"#\s", timeout=30)
 
 
+def observe_ra(path):
+    """Receive a periodic advertisement without soliciting or injecting packets."""
+    prefix = socket.inet_pton(socket.AF_INET6, "2001:db8:6::")
+    dns = socket.inet_pton(socket.AF_INET6, "2001:db8:6::53")
+    deadline = time.monotonic() + (70 if KVM else 140)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        peer.connect(path)
+        while time.monotonic() < deadline:
+            size, = struct.unpack("!I", read(peer, 4, deadline))
+            if not 0 < size <= 65536:
+                raise RuntimeError("unexpected Ethernet frame size")
+            data = read(peer, size, deadline)
+            if (data[12:14] != b"\x86\xdd" or data[20:22] != b"\x3a\xff" or
+                    data[54:56] != b"\x86\0"):
+                continue
+            if (data[6:12] != bytes.fromhex("525400120007") or
+                    data[59] & 0xc0 != 0xc0 or data[60:62] != b"\x00\x5a"):
+                raise RuntimeError("unexpected router identity, flags or lifetime")
+            opts = data[70:54 + int.from_bytes(data[18:20], "big")]
+            on_link = resolver = False
+            while opts:
+                if len(opts) < 2 or not 0 < opts[1] * 8 <= len(opts):
+                    raise RuntimeError("invalid ICMPv6 option")
+                item, opts = opts[:opts[1] * 8], opts[opts[1] * 8:]
+                if item[0] == 3:
+                    on_link = (item[2] == 64 and item[3] & 0xc0 == 0x80 and item[16:] == prefix)
+                elif item[0] == 25:
+                    resolver = item[4:8] == struct.pack("!I", 90) and item[8:] == dns
+            if on_link and resolver:
+                return
+            raise RuntimeError("unexpected on-link prefix or advertised DNS")
+    raise RuntimeError("missing router advertisement")
+
+
 def guest(vm, phase, directory):
     print(f"OPNsense {phase} boot reached the local console", flush=True)
     vm.send("/bin/sh -c 'mkdir -p /tmp/gslab && "
@@ -71,6 +109,10 @@ def guest(vm, phase, directory):
             label = vm.match.group(1)
             print("   ", label, flush=True)
             client = re.fullmatch(r"DHCP client on vtnet([01])(?: remaining ([0-9]+))?", label)
+            if label == "Observe managed router advertisement":
+                observe_ra(os.path.join(directory, "ra.sock"))
+                print("    Verified managed RA, on-link /64, RDNSS and lifetimes", flush=True)
+                vm.send("GS-ADVERTISED\r")
             if client:
                 remaining = int(client[2] or 0)
                 if remaining and (phase != "third" or remaining > 3600):

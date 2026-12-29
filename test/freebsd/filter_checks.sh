@@ -33,7 +33,6 @@ deny() {
     if jexec "$name" "$operator" "$@"; then exit 1; else test "$?" = 64; fi
 }
 
-check '"published":7' publish pf
 check '"enabled":true' filter.diag.info
 check '"used":0' filter.diag.state_size
 check '"gs_diag":1' filter.diag.table_size
@@ -59,6 +58,7 @@ deny filter.flush.states apply
 deny filter.kill.table '-T'
 deny monit.stop
 jexec "$name" /sbin/pfctl -t gs_diag -T show | grep -qF 192.0.2.0/24
+check '"published":7' publish pf
 if [ "$failures" -ne 0 ]; then
     # These tables and rules were created above in a fresh isolated VNET.
     jexec "$name" /sbin/pfctl -q -P -S -vv -s Tables

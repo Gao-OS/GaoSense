@@ -1,0 +1,31 @@
+defmodule GaoSense.Configd.ReportGroups do
+  @moduledoc "Publication membership and maximum sample age shared by Configd and Phoenix."
+  @groups %{
+    "pf" =>
+      ~w(filter.diag.info filter.diag.state_size filter.diag.table_size filter.list.tables filter.list.pfsync filter.list.rule_ids filter.rule.stats),
+    "policy" =>
+      ~w(filter.list.legacy_rules filter.list.legacy_outbound_nat interface.gateways.list),
+    "unbound" =>
+      ~w(unbound.stats unbound.check unbound.dumpinfra unbound.dumpcache unbound.listinsecure unbound.listlocaldata unbound.listlocalzones),
+    "gateways" => ~w(interface.gateways.status),
+    "bpf" => ~w(interface.show.bpf),
+    "ipsec" => ~w(ipsec.list.status ipsec.list.sad),
+    "pools" => ~w(ipsec.list.pools ipsec.list.leases),
+    "spd" => ~w(ipsec.list.spd),
+    "tunnels" => ~w(ipsec.list.legacy_vti ipsec.get.swanctl),
+    "wireguard" => ~w(wireguard.show wireguard.showconf wireguard.showhandshake),
+    "openvpn" => ~w(openvpn.connections),
+    "monit" => ~w(monit.check),
+    "monitor" => ~w(monit.fetch),
+    "netflow" => ~w(netflow.cache.stats),
+    "shaper" => ~w(shaper.stats),
+    "syslog" => ~w(syslog.stats),
+    "zfs" => ~w(zfs.snapshot.list)
+  }
+
+  @by_action for {group, names} <- @groups, name <- names, into: %{}, do: {name, group}
+  def groups, do: @groups
+  def group(name), do: Map.fetch!(@by_action, name)
+  def age_limit("policy"), do: 300
+  def age_limit(group) when is_map_key(@groups, group), do: 30
+end

@@ -16,6 +16,12 @@ defmodule GaoSense.Configd.PublishedTest do
   @xml """
   <opnsense>
     <system><password>private</password></system>
+    <ipsec>
+      <phase1><ikeid>7</ikeid><interface>wan</interface><remote-gateway>private</remote-gateway></phase1>
+      <phase2><ikeid>7</ikeid><reqid>12</reqid><mode>route-based</mode>
+        <tunnel_local>192.0.2.10</tunnel_local><tunnel_remote>192.0.2.18</tunnel_remote>
+      </phase2>
+    </ipsec>
     <filter><rule><interface>lan</interface><descr>private</descr><type>pass</type></rule></filter>
     <nat><outbound><rule><target>wanip</target></rule></outbound></nat>
     <OPNsense><Gateways><gateway_item><name>GW</name><monitor>private</monitor></gateway_item></Gateways></OPNsense>
@@ -41,9 +47,9 @@ defmodule GaoSense.Configd.PublishedTest do
     %{defs: defs, path: Path.join(dir, "compatibility.json")}
   end
 
-  test "all 20 additions need exact signatures and never authorize publication or service operations",
+  test "all cache and report actions need exact signatures and never authorize publication or service operations",
        ctx do
-    assert map_size(ctx.defs) == 20
+    assert map_size(ctx.defs) == 39
     assert {:ok, projection} = Import.publish(@xml, ctx.tmp_dir, ctx.path)
     assert {:ok, ^projection} = Import.load(ctx.path)
     assert {:ok, ^projection, identity} = Import.load_for_dispatch(ctx.path)
@@ -142,9 +148,120 @@ defmodule GaoSense.Configd.PublishedTest do
            } = report("unbound", ctx)
   end
 
+  test "all new groups publish bounded projections, identify the sampler and expire after 30 seconds",
+       ctx do
+    key = Base.encode64(<<42::256>>)
+
+    read = fn
+      :xml ->
+        @xml
+
+      :bpf ->
+        {:ok, ""}
+
+      :dpingers ->
+        ["WAN"]
+
+      {:dpinger, "WAN"} ->
+        "WAN 5 0 2\n"
+
+      :sas ->
+        "test: #41, ESTABLISHED, IKEv2, private\n child: #7, reqid 5, INSTALLED, TUNNEL, ESP\n"
+
+      :policies ->
+        "192.0.2.1[any] 192.0.2.2[any] any\n\tout ipsec\n\tesp/tunnel/private\n"
+
+      :pools ->
+        "v4 192.0.2.0 1 / 1 / 254"
+
+      :pool_leases ->
+        "v4 192.0.2.0 1 / 1 / 254\n   192.0.2.18 online 'private'"
+
+      {:reporting, :swan} ->
+        "connections {\n  private {\n  }\n}\n"
+
+      :wg_ports ->
+        "wg0 51820\n"
+
+      :wg_marks ->
+        "wg0 off\n"
+
+      :transfers ->
+        "wg0\t#{key}\t12\t34"
+
+      :handshakes ->
+        "wg0\t#{key}\t0"
+
+      {:reporting, :vpn} ->
+        [{"server1", "HEADER\tCLIENT_LIST\nCLIENT_LIST\tprivate\n"}]
+
+      :monit_check ->
+        :ok
+
+      {:reporting, :monit} ->
+        "System 'box'\n status OK\n address private"
+
+      :netgraph ->
+        "Name: netflow_igb0 Type: netflow ID: 00000012"
+
+      {:flowctl, "netflow_igb0"} ->
+        "SrcIf SrcIPaddress DstIf DstIPaddress Pr SrcP DstP Pkts\n2 192.0.2.18 3 192.0.2.11 6 22 31 10"
+
+      :shaper ->
+        "00010 1012 4141 8765432 queue 42 ip from private"
+
+      :syslog ->
+        "Source;SourceId;SourceInstance;State;Type;Number\nsource;private;private;a;processed;55\n"
+
+      :boot_environments ->
+        "default\tNR\t/\t3G\t2026-01-01 00:00\n"
+    end
+
+    groups = Map.drop(Published.groups(), ~w(pf policy unbound))
+
+    results =
+      for {group, names} <- groups, reduce: %{} do
+        acc ->
+          assert {:ok, body, size} =
+                   Published.collect(group, ctx.defs, read, fn -> @generation end, "sampler")
+
+          assert length(names) == size
+          refute String.contains?(body, ["192.0.2.18", "private", key])
+          [2, "sampler", ^group, at, @generation, id, rows] = JSON.decode!(body)
+
+          for name <- names do
+            assert {:ok, %{origin: "sampler", sampled_at: ^at}} =
+                     Published.decode(body, name, 0, id, @generation, at + 30_000)
+
+            assert {:error, :unavailable} =
+                     Published.decode(body, name, 0, id, @generation, at + 30_001)
+          end
+
+          Map.merge(acc, rows)
+      end
+
+    assert map_size(results) == 19
+
+    assert results["ipsec.list.spd"] == [
+             %{"direction" => "out", "protocol" => "any", "type" => "ipsec"}
+           ]
+
+    assert results["ipsec.list.legacy_vti"] == [
+             %{"interface" => "wan", "ikeid" => 7, "reqid" => 12}
+           ]
+
+    assert results["wireguard.show"]["wg0"] == %{"peers" => 1, "rx" => 12, "tx" => 34}
+    assert results["wireguard.showhandshake"]["wg0"]["never"] == 1
+    assert results["ipsec.list.leases"]["v4"] == %{"total" => 1, "online" => 1}
+
+    assert results["openvpn.connections"] == [
+             %{"clients" => 1, "name" => "server1", "role" => "server"}
+           ]
+  end
+
   test "stale and partial reports, changed XML and generation races fail closed", ctx do
     assert {:ok, body, 3} = Published.collect("policy", ctx.defs, &probe/1, fn -> @generation end)
-    [1, group, at, gen, id, rows] = JSON.decode!(body)
+    [2, "operator", group, at, gen, id, rows] = JSON.decode!(body)
     name = "interface.gateways.list"
 
     for {bytes, imported, digest, generation, now} <- [
@@ -154,8 +271,15 @@ defmodule GaoSense.Configd.PublishedTest do
           {body, 0, Import.xml_id("<opnsense/>"), gen, at},
           {body, 0, id, [99], at},
           {"broken", 0, id, gen, at},
-          {JSON.encode!([1, group, at, gen, id, Map.delete(rows, "filter.list.legacy_rules")]), 0,
-           id, gen, at}
+          {JSON.encode!([
+             2,
+             "operator",
+             group,
+             at,
+             gen,
+             id,
+             Map.delete(rows, "filter.list.legacy_rules")
+           ]), 0, id, gen, at}
         ] do
       assert {:error, :unavailable} =
                Published.decode(bytes, name, imported, digest, generation, now)
@@ -202,11 +326,18 @@ defmodule GaoSense.Configd.PublishedTest do
     assert {:ok, body, size} = Published.collect(group, ctx.defs, &probe/1, fn -> @generation end)
     assert length(names) == size
     refute body =~ "private"
-    [1, ^group, at, @generation, id, _] = JSON.decode!(body)
+    [2, "operator", ^group, at, @generation, id, _] = JSON.decode!(body)
 
     for name <- names, into: %{} do
       assert {:ok, %{sampled_at: ^at, value: value}} =
-               Published.decode(body, name, at, id, @generation, at + 300_000)
+               Published.decode(
+                 body,
+                 name,
+                 at,
+                 id,
+                 @generation,
+                 at + GaoSense.Configd.ReportGroups.age_limit(group) * 1000
+               )
 
       {name, value}
     end

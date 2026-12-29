@@ -146,6 +146,20 @@ reboot independently of the boot-local gateway journal. They omit command
 output, addresses, raw configuration, credentials and tickets. The persistent
 history is separate from the records needed to complete a rollback.
 
+### Downstream IPv6 and policy history
+
+[IPv6 service deployment](service-ipv6.md) uses separate opt-ins for Kea6
+and radvd. The same gateway writer reconciles [delegated routes](delegated-prefixes.md)
+only outside pending trials and recovery. The committed profile fixes the
+interface and aggregate. Local bindings select the next hop and Kea supplies
+the prefix and lifetime. FreeBSD bounds each forwarding entry's lifetime
+even during a watchdog outage. A separate supervised sampler can publish
+[short-lived reports](action-migration.md) without holding the gateway writer.
+
+The [managed policy checkpoint](policy-history.md) stores up to eight full
+programs in GPF2 format. Reads support GPF1. A historical policy goes through
+current compilation, drift checks and a timed trial before confirmation.
+
 ### Coordinated gateway trials
 
 The [bundle coordinator](../configd/lib/gao_sense/configd/gateway_bundle.ex)

@@ -11,6 +11,11 @@ preview=$dir/filter.preview
 operator=/usr/local/sbin/gaosense-pf
 test -x "$operator"
 [ ! -e "$dir" ] && [ ! -L "$dir" ] || exit 64
+marker=/usr/local/etc/gaosense-persist
+archive=/usr/local/etc/gaosense-policy
+for owned in "$marker" "$archive"; do
+    [ ! -e "$owned" ] && [ ! -L "$owned" ] || exit 64
+done
 cmp /conf/config.xml opnsense-fixtures/src/etc/config.xml.sample
 gw="gs_preview_$$"
 lan="gs_preview_peer_$$"
@@ -177,6 +182,7 @@ sha=$(printf '%s\n' "$summary" | sed -n 's/.*"sha256":"\([0-9a-f]*\)".*/\1/p')
 test "$sha" = "$(sha256 -q "$preview")"
 if printf '%s\n' '{"rules":[]}' | jexec "$gw" "$operator" plan; then exit 1; fi
 test "$sha" = "$(sha256 -q "$preview")"
+install -m 0600 -o root -g wheel /dev/null "$marker"
 jexec "$gw" "$rc" onestart
 tries=0
 until control status >/dev/null; do
@@ -241,12 +247,37 @@ trial restore 3
 control confirm "$ticket"
 original
 echo "Verified alias-based SNAT, rdr, linked filter reload, stale approval and restore"
+# At revision 4, the old plain plan is older than the single undo slot.
+# Its port mapping must work even after removing the CLI preview.
+control status | grep -qF '"revision":4'
+control status | grep -qF '"policy_persistent":true'
+rm "$preview"
+history=$(control policy_history)
+checkpoint_hash=$(sha256 -q "$archive/confirmed")
+printf '%s\n' "$history" | grep -qF "$sha"
+printf '%s\n' "$history" | grep -qF "$first"
+if printf '%s\n' "$history" | grep -qF "$second"; then exit 1; fi
+control policy_version "$first" | grep -qF '"target":"client"'
+if control policy_trial 4 "$second"; then exit 1; fi
+trial policy_trial 4 "$sha"
+active
+control cancel "$ticket"
+original
+test "$(sha256 -q "$archive/confirmed")" = "$checkpoint_hash"
+trial policy_trial 4 "$sha"
+control confirm "$ticket"
+active
+control policy_current | grep -qF "$sha"
+trial restore 5
+control confirm "$ticket"
+original
+echo "Verified managed PF history, re-trial without a CLI preview, cancellation and undo"
 test "$parent" = "$(pf -P -sr; pf -P -sn)"
 test -z "$(pf -P -a gaosense -sr; pf -P -a gaosense -sn)"
-control status | grep -qF '"revision":4'
+control status | grep -qF '"revision":6'
 jexec "$gw" "$rc" onestop
 mv "$run" "$run.completed-pf-$$"
 cmp /conf/config.xml opnsense-fixtures/src/etc/config.xml.sample
-rm "$preview"
-rmdir "$dir"
+rm "$archive/confirmed" "$marker"
+rmdir "$archive" "$dir"
 echo "Verified PF filter, outbound NAT, port forward, cancellation and snapshot restore"

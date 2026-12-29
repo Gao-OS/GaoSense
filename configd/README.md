@@ -39,7 +39,7 @@ kernel data or legacy output compatibility.
 | `interface.show.sockets`, `interface.dump.sockstat` | Protocol counts limited to visible kernel sockets or descriptors. Peer addresses, ports and processes are omitted. |
 | `interface.settings.gen_duid` | Preview DUIDs for a local MAC or an IPv4 neighbor already in the ARP table. No client file is installed. |
 | `services.list` | Independent of import. Discover installed programs from the fixed registry. Operations describe capabilities, subject to definition checks. |
-| `*.status` for eight [registered names](../docs/action-migration.md#native-100) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
+| `*.status` for eight [registered names](../docs/action-migration.md#native-120) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
 | `captiveportal.status`, `ipsec.status`, `netflow.aggregate.status`, `radvd.status`, `unbound.status` | Check the service PID and kernel process name. Missing processes under restricted visibility return unknown. The listener never opens Unbound's control channel. |
 | `ntpd.status`, `health.fetch NAME`, `ids.list.alertlogs` | Numeric NTP peer view, an hour of RRD averages for one exact report name, or file sizes and timestamps for Suricata alert logs. No alert contents. |
 | `firmware.local`, `firmware.health` | Local package metadata, or installed core version comparison and package locks. No update or integrity scan. |
@@ -52,9 +52,10 @@ kernel data or legacy output compatibility.
 | `firmware.product`, `firmware.changelog.current`, `firmware.changelog.latest`, `firmware.changelog.list`, `firmware.changelog.date VERSION` | Public product and release metadata. Also available via the local CLI. |
 | `firmware.changelog.text VERSION`, `firmware.changelog.html VERSION` | Indexed installed release documents returned as data only. Escape HTML if displaying the result. |
 | `firmware.plugin NAME`, `firmware.details PACKAGE` | Presence of a version marker or cached name, version and summary from pkg |
+| `firmware.license PACKAGE` | Up to 16 readable installed license files from the package metadata. No online lookups. |
 | `firmware.remote [PACKAGE]`, `firmware.tiers [PACKAGE]` | Cached package versions and origins or numeric tier annotations. Select one exact package on large repositories. No update or mirror access. |
 | `firmware.check`, `firmware.connection`, `firmware.probe` | Use retained firmware state. No network check or mirror access. |
-| [Published reports](lib/gao_sense/configd/published.ex) | 17 PF, configuration and Unbound reports from a local root export. Check `sampled_at` (Unix milliseconds). No automatic collection. Samples expire after five minutes. See [operator instructions](../opnsense/sysutils/gaosense#operator-published-reports). |
+| [Published reports](lib/gao_sense/configd/published.ex) | 36 [report actions](../docs/action-migration.md#optional-report-snapshots) from a root export or the [optional gateway sampler](#report-sampler). Check `sampled_at` (Unix milliseconds) and `origin`. Samples expire after 30 seconds, except `policy` at five minutes. See [operator instructions](../opnsense/sysutils/gaosense#operator-published-reports). |
 | [Passive reports](lib/gao_sense/configd/passive.ex) | Twenty local reads also run under Configd. Kea uses readable memfile CSVs, never the control socket. Dnsmasq returns only expiry and address. Job, NAT, PF, IDS, portal and NetFlow summaries require access under the daemon UID. A private or missing source returns unavailable. Keep the original permissions. |
 | `health.list`, `system.list.nameservers` | Installed RRD names and topics or numeric resolver addresses from resolv.conf. No report data, gateway mapping or search domains. |
 | `zfs.snapshot.supported`, `system.sensors` | Root filesystem ZFS support or sorted temperature sensor names. Also available through the operator CLI. |
@@ -188,15 +189,46 @@ to 100 and ranges from 1 to 200. Stock 26.7 lacks the Monit fetch definition.
 | `firmware.running`, `firmware.health` | Open descriptors on the progress file as a busy indicator, or installed versus expected core version and package locks. No package audit or update. |
 | `firmware.status`, `firmware.log.show` | Up to 100 recognized events from the progress file or retained log. Excludes log lines, URLs and credentials. |
 
+### Report sampler
+
+The gateway can refresh up to four report groups without polling from the
+web process. Enable this only where both service accounts may see the selected
+fields. Import the appliance configuration first. Create a regular file at
+`/usr/local/etc/gaosense-reports.conf` owned by `root:wheel`, mode 0600, with one
+[group name](../docs/action-migration.md#optional-report-snapshots) per line,
+for example `gateways` and `bpf` on separate lines. Start or restart the gateway.
+The parent directory must be root-owned and only writable by root. Invalid,
+duplicate or unknown groups, links and unsafe permissions disable sampling.
+
+The sampler reads the marker before each cycle and before replacing a file.
+It runs every ten seconds with at most two concurrent group collections and
+a four-second collection deadline per group. Failures leave the last completed
+group in place until expiry. Removing the marker stops subsequent publications.
+Restart the gateway after enabling the sampler if it started without a valid
+marker. The socket cannot select groups, request a refresh or bypass expiry.
+Responses carry `origin` as `sampler` or `operator`. No group is enabled by default.
+WireGuard reports contain per-device aggregates and interface settings only.
+IPsec leases expose per-pool counts. SPD and VTI rows omit tunnel and selector
+addresses. Configured names and XML policy fields may still identify networks. Review group membership before enabling publication.
+
 ### Maintenance previews
 
-Use `gaosense-filter ACTION [ARG]` locally as root. These 82 previews set
+Use `gaosense-filter ACTION [ARG]` locally as root. These 97 previews set
 `preview` to true. They take no locks, change no live state and never
 return an apply ticket. They cannot establish whether an operation will
 succeed. Recheck on the appliance before making any independent change.
 
 | Action | Input and impact |
 | --- | --- |
+| `interface.carp`, `interface.carp_set_status` | One `VHID@DEVICE:MASTER`, `:BACKUP` or `:INIT` event for matching VIPs and hook count. For status use `enable`, `disable` or `maintenance` to preview VIP and demotion changes. |
+| `interface.update.carp.service_status`, `interface.invoke.registration` | Count checks and calculate demotion deltas for failure and recovery, or compare enabled assignments with devices. |
+| `interface.routes.alarm` | Comma-separated gateway names. Match dpinger observations and count direct route and rule references. |
+| `filter.sync`, `system.ha_reconfigure_backup` | Count selected routes and VIPs, list selected core sections, flag required master checks and service restarts. Never contact the backup. |
+| `firmware.configure`, `firmware.reload` | Count local executable repository scripts. The full configuration preview also counts users and authorities. |
+| `ipsec.connect`, `ipsec.disconnect` | A connection name selects matching CHILD definitions or active IKE associations. |
+| `wireguard.renew` | Count configured endpoint bindings with missing handshakes or handshakes older than 135 seconds. No peer keys, DNS lookups or allowed-IP changes. |
+| `webgui.restart` | Optional delay from 0 to 300 seconds or `renew`. Show protocol, port, binding count and certificate renewal intent. |
+| `unbound.cache`, `unbound.dnsblquick` | For `dump`, `load` or `flush`, inspect archive metadata and count records on dump. For quick changes use `UUID:allow:DOMAIN` or `UUID:block:DOMAIN`. Compare exact literal entries only and never evaluate policy regexes. |
 | `firmware.install`, `firmware.reinstall`, `firmware.remove`, `firmware.lock`, `firmware.unlock` | One exact package. Compare installed versions and lock state with the local cache as applicable. No dependency solving. |
 | `firmware.update`, `firmware.upgrade` | Cached package changes with lock and version conflicts, or cached major release sets and reboot requirement. No new check. |
 | `zfs.scrub`, `zfs.trim` | One pool. Inspect pool health and byte counts. Does not verify device TRIM support. |
@@ -362,8 +394,8 @@ publish an operator-controlled snapshot without changing OPNsense files.
 Importing is optional. Neither the socket nor the web application accepts
 uploads, input paths, XML queries or command strings.
 
-After upgrading from 0.15, run `gaosense-import` again if using imported
-actions. Three firmware cache reads and 17 [operator-published reports](../opnsense/sysutils/gaosense#operator-published-reports) now have native support. A snapshot
+After upgrading from 0.16, run `gaosense-import` again if using imported
+actions. Republish any selected reports after importing. The report format now records the sample origin. A snapshot
 with the old support flags fails validation until a fresh import succeeds.
 
 | Layer | Support | Boundaries |

@@ -82,6 +82,14 @@ defmodule GaoSenseWeb.EditClient do
          :ok <- :gen_tcp.send(socket, data),
          {:ok, raw} <- :gen_tcp.recv(socket, 0, timeout) do
       case JSON.decode!(raw) do
+        [1, "ok", result] when verb == "policy_version" ->
+          with {:ok, %{digest: sha} = entry} <- decode("policy_current", result),
+               [^verb, ^sha] <- args do
+            {:ok, entry}
+          else
+            _ -> {:error, :unknown}
+          end
+
         [1, "ok", result] when verb == "repair_plan" ->
           GaoSenseWeb.DriftReport.plan(args, result)
 
@@ -154,6 +162,22 @@ defmodule GaoSenseWeb.EditClient do
        do: {:ok, %{revision: Integer.to_string(rev), durable: durable}}
 
   defp decode("status", _), do: {:error, :busy}
+
+  defp decode("policy_history", rows) when is_list(rows) and length(rows) <= 8 do
+    entries =
+      for %{"sha256" => sha, "kind" => kind, "counts" => values} = row <- rows,
+          map_size(row) == 3,
+          {:ok, ^sha} <- [decode("plan", row)],
+          (kind in ~w(empty generated) and values == []) or
+            (kind == "portable" and is_list(values) and length(values) == 4 and
+               Enum.at(values, 1) in 1..64 and Enum.all?(values, &(&1 in 0..64))) do
+        %{sha: sha, kind: kind, counts: values}
+      end
+
+    if length(Enum.uniq_by(entries, & &1.sha)) == length(rows),
+      do: {:ok, entries},
+      else: {:error, :unknown}
+  end
 
   defp decode("policy_current", %{"policy" => plan, "sha256" => sha} = data)
        when map_size(data) == 2 and is_binary(sha) do

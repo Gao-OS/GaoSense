@@ -243,6 +243,45 @@ check_links() {
         $1=="inet" {addr[++n]=$2}
         END {exit !(n==2 && addr[1]=="198.18.0.1/24" && addr[2]=="198.18.0.77/32")}'
 }
+# Fixed synthetic lease in this disconnected test VM. The installed
+# gateway only uses the read-only lease6-get-by-duid command for PD.
+lease_pd() {
+    /usr/local/bin/python3 -I -B - "$1" <<'PY'
+import json, socket, sys
+cmd = sys.argv[1]
+args = {"type": "IA_PD", "ip-address": "2001:db8:7:2::"}
+if cmd == "lease6-add":
+    args.update({"subnet-id": 1, "prefix-len": 64, "duid": "00:03:00:01:02:00:00:01:02:03",
+                 "iaid": 17, "valid-lft": 600, "preferred-lft": 300})
+else:
+    assert cmd == "lease6-del"
+with socket.socket(socket.AF_UNIX) as sock:
+    sock.settimeout(10)
+    sock.connect("/var/run/kea/kea6-ctrl-socket")
+    sock.sendall(json.dumps({"command": cmd, "arguments": args}).encode() + b"\n")
+    result = json.load(sock.makefile("rb"))
+    if result["result"] != 0:
+        raise RuntimeError("test lease command failed")
+PY
+}
+check_pd_routes() {
+    step "Testing live Kea prefix delegation on the isolated OPT3 subnet"
+    pins=/usr/local/etc/gaosense-pd.json
+    test ! -e "$pins"
+    gaosense-gateway pd_status >/dev/null
+    gaosense-gateway pd_drain >/dev/null
+    lease_pd lease6-add
+    echo '{"version":1,"device":"vtnet6","routers":[{"duid":"00:03:00:01:02:00:00:01:02:03","iaid":17,"via":"2001:db8:6::2"}]}' > "$pins"
+    chmod 0600 "$pins"
+    gaosense-gateway pd_refresh | grep -qF '"prefix":"2001:db8:7:2::/64"'
+    netstat -rnW -f inet6 | awk '$1=="2001:db8:7:2::/64" && $2=="2001:db8:6::2" && $3=="UGS2" {ok=1} END {exit !ok}'
+    lease_pd lease6-del
+    gaosense-gateway pd_refresh | grep -qF '"routes":[]'
+    rm "$pins"
+    gaosense-gateway pd_refresh | grep -qF '"status":"disabled"'
+    if netstat -rnW -f inet6 | grep -qF '2001:db8:7:2::/64'; then exit 1; fi
+    step "Verified Kea prefix delegation route creation and withdrawal"
+}
 check_ipv6_profiles() {
     step "Checking Kea DHCPv6 with delegated prefixes and router advertisements on OPT3"
     test -x /usr/local/sbin/kea-dhcp6
@@ -274,7 +313,65 @@ print(review["sha256"])' "$name")
         gaosense-gateway profile_history "$name" | grep -qF '"deployable":false'
         test ! -e "/usr/local/etc/gaosense-services/$name/active.conf"
     done
-    rm /root/gs-kea6.json /root/gs-radvd.json
+}
+
+verify_ipv6_services() {
+    for name in kea6 radvd; do
+        /usr/local/etc/rc.d/gaosense_"$name" status
+        test "$(stat -f '%u/%Lp/%l' "/usr/local/etc/gaosense-services/$name/active.conf")" = 0/600/1
+    done
+    test "$(cat /var/run/gaosense-radvd-service.pid)" = "$(cat /var/run/gaosense-radvd-child.pid)"
+    test -S /var/run/kea/kea6-ctrl-socket
+    sockstat -6 -l -P udp -p 547 | awk -v pid="$(cat /var/run/gaosense-kea6-child.pid)" '
+        $5=="udp6" {n++; if ($3!=pid) bad=1} END {exit !(n>0 && !bad)}'
+}
+deploy_ipv6_profiles() {
+    root=/usr/local/etc/gaosense-services
+    if ! ifconfig vtnet6 | grep -qF 'inet6 fe80:'; then
+        ifconfig vtnet6 inet6 fe80::6 prefixlen 64 alias
+        sleep 3
+    fi
+    for name in kea6 radvd; do
+        step "Reviewing exclusive $name control on OPT3"
+        printf '%s\n' "$name-v1" > "$root/$name/enable-live"
+        review=$(gaosense-gateway profile_preview "$name")
+        sha=$(printf '%s\n' "$review" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
+        test "$(printf '%s' "$sha" | wc -c | tr -d ' ')" = 64
+        step "Starting independent $name and checking live process ownership"
+        gaosense-gateway profile_deploy "$name" "$sha" | grep -qF '"status":"running"'
+        printf 'gaosense_%s_enable="YES"\n' "$name" > "/etc/rc.conf.d/gaosense_$name"
+    done
+    verify_ipv6_services
+    step "Injecting one failed radvd start and checking live rollback"
+    sed -i '' 's/"managed"/"assisted"/' /root/gs-radvd.json
+    review=$(gaosense-gateway profile_plan radvd < /root/gs-radvd.json)
+    sha=$(printf '%s\n' "$review" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
+    gaosense-gateway profile_publish radvd "$sha" < /root/gs-radvd.json >/dev/null
+    rc=/usr/local/etc/rc.d/gaosense_radvd
+    cp -p "$rc" "$rc.gs-original"
+    cat > "$rc" <<'FAIL'
+#!/bin/sh
+if [ "$1" = onestart ]; then
+    /bin/mv "$0.gs-original" "$0"
+    exit 1
+fi
+exec "$0.gs-original" "$@"
+FAIL
+    review=$(gaosense-gateway profile_preview radvd)
+    sha=$(printf '%s\n' "$review" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
+    if result=$(gaosense-gateway profile_deploy radvd "$sha" 2>&1); then exit 1; fi
+    case "$result" in *rolled_back*) ;; *) echo "$result"; exit 1 ;; esac
+    test ! -e "$rc.gs-original"
+    test ! -e "$root/transaction.json"
+    review=$(gaosense-gateway profile_compare radvd 1)
+    sha=$(printf '%s\n' "$review" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
+    gaosense-gateway profile_restore radvd 1 "$sha" > /dev/null
+    cmp "$root/radvd/current.conf" "$root/radvd/active.conf"
+    rm "$root/kea6/enable-live" "$root/radvd/enable-live" /root/gs-kea6.json /root/gs-radvd.json
+    verify_ipv6_services
+    step "Observe managed router advertisement"
+    read -r ack
+    test "$ack" = GS-ADVERTISED
 }
 check_link_xml() {
     step "Checking saved bridge LAGG and VIP definitions"
@@ -469,7 +566,8 @@ checks={(i["kind"], i["target"]):i["state"] for i in report["items"]}
 for kind,dev,want in (("vlan","vlan0.43",sys.argv[1]),("interface",sys.argv[2],"ok"),
                       ("bridge","bridge13","ok"),("lagg","lagg13","ok"),
                       ("interface","vtnet6","ok"),("interface6","vtnet6","ok"),("vip","vtnet6","ok"),
-                      ("firewall","gaosense","ok"),("service","unbound","ok"),("service","kea","ok")):
+                      ("firewall","gaosense","ok"),("service","unbound","ok"),("service","kea","ok"),
+                      ("service","kea6","ok"),("service","radvd","ok")):
     if checks.get((kind,dev)) != want:
         print("\nGS-STEP Unexpected observation for "+kind+" "+dev+" "+checks.get((kind,dev),"missing"),flush=True)
         sys.exit(1)
@@ -559,7 +657,12 @@ first)
     step "Installing the FreeBSD build"
     ASSUME_ALWAYS_YES=yes pkg add "$media/gaosense.pkg"
     check_pkg
-    if "$web" enabled || "$backend" enabled || "$watchdog" enabled || /usr/local/etc/rc.d/gaosense_kea enabled; then exit 1; fi
+    if "$web" enabled || "$backend" enabled || "$watchdog" enabled; then exit 1; fi
+    test -x /usr/local/libexec/gaosense-ipv6
+    for svc in gaosense_kea gaosense_kea6 gaosense_radvd; do
+        test -x "/usr/local/etc/rc.d/$svc"
+        if "/usr/local/etc/rc.d/$svc" enabled; then exit 1; fi
+    done
     files=$(find /usr/local/opnsense/service/conf -name 'actions_*.conf' | wc -l | tr -d ' ')
     step "Importing stock config.xml and $files installed definition files"
     summary=$(gaosense-import)
@@ -659,6 +762,14 @@ second)
     step "Verified persistent Unbound response after reboot"
     step "Verifying disabled edit listener after reboot"
     client _gaosense disabled
+    step "Checking the confirmed portable policy index after reboot"
+    saved_pf=$(gaosense-gateway policy_history | /usr/local/bin/python3 -I -B -c '
+import sys, json
+live, previous = json.load(sys.stdin)
+if live["kind"] != "portable" or previous["kind"] != "empty":
+    raise RuntimeError("invalid PF version history")
+print(live["sha256"])')
+    test "${#saved_pf}" -eq 64
     step "Restoring the previous empty policy after reboot"
     state=$(gaosense-gateway status)
     rev=$(printf '%s\n' "$state" | sed -n 's/.*"revision":\([0-9]*\).*/\1/p')
@@ -668,6 +779,12 @@ second)
     gaosense-gateway confirm "$ticket"
     empty_anchor
     check_hooks 1
+    gaosense-gateway policy_version "$saved_pf" | grep -qF '"port":"12345"'
+    trial policy_trial "$((rev + 1))" "$saved_pf"
+    same_policy
+    gaosense-gateway cancel "$ticket"
+    empty_anchor
+    step "Verified historical PF version trial and cancellation after reboot"
     deploy_kea
     step "Testing static IPv6 confirmation on OPT3 outside the DHCP LAN"
     ifconfig vtnet6 inet6 -accept_rtadv -no_dad -ifdisabled
@@ -680,6 +797,8 @@ second)
     grep -qF '<ipaddrv6>2001:db8:6::1</ipaddrv6>' "$xml"
     check_ipv6_profiles
     step "Verified private Kea DHCPv6 and radvd profiles without activation"
+    deploy_ipv6_profiles
+    check_pd_routes
     ownership
     sync
     ;;
@@ -698,6 +817,8 @@ third)
     check_links up
     ifconfig vtnet6 | grep -qF 'inet6 2001:db8:6::1 prefixlen 64'
     step "Verified static IPv6 address on OPT3 after reboot"
+    verify_ipv6_services
+    step "Verified independent Kea DHCPv6 and radvd after reboot"
     gaosense-gateway audit | grep -qF '"action":"bundle.confirm"'
     gaosense-gateway policy_current | grep -qF '"port":"12345"'
     step "Verified coordinated VLAN XML editable PF policy and DNS after reboot"
@@ -712,6 +833,9 @@ third)
     step "Verified drift detection without configuration or kernel repair"
     repair_vlan
     step "Stopping independent DHCP before restoring factory service settings"
+    /usr/local/etc/rc.d/gaosense_radvd stop
+    /usr/local/etc/rc.d/gaosense_kea6 stop
+    rm /etc/rc.conf.d/gaosense_radvd /etc/rc.conf.d/gaosense_kea6
     /usr/local/etc/rc.d/gaosense_kea stop
     rm /etc/rc.conf.d/gaosense_kea
     "$watchdog" onestop
@@ -741,6 +865,9 @@ third)
     test ! -e "$hook"
     test ! -e "$watchdog"
     test ! -e /usr/local/etc/rc.d/gaosense_kea
+    test ! -e /usr/local/etc/rc.d/gaosense_kea6
+    test ! -e /usr/local/etc/rc.d/gaosense_radvd
+    test ! -e /usr/local/libexec/gaosense-ipv6
     test ! -e /usr/local/libexec/gaosense-unbound
     test ! -e /var/run/gaosense.pid
     test ! -e /var/run/gaosense-configd.pid

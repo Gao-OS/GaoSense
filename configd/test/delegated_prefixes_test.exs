@@ -1,0 +1,350 @@
+defmodule GaoSense.Configd.DelegatedPrefixesTest do
+  use ExUnit.Case, async: true
+
+  alias GaoSense.Configd.{
+    DelegatedPrefixes,
+    DelegatedRoutes,
+    Gateway,
+    PrivateFiles,
+    ServiceProfile
+  }
+
+  @moduletag :tmp_dir
+  @xml """
+  <opnsense><interfaces><lan><if>em0</if><enable>1</enable>
+  <ipaddr>192.0.2.1</ipaddr><subnet>24</subnet>
+  <ipaddrv6>2001:db8:1::1</ipaddrv6><subnetv6>64</subnetv6></lan></interfaces></opnsense>
+  """
+  @draft %{
+    "interface" => "lan",
+    "lease" => "3600",
+    "dhcp6" => [
+      %{"start" => "2001:db8:1::100", "end" => "2001:db8:1::1ff", "dns" => "2001:db8:1::53"}
+    ],
+    "delegation" => [%{"prefix" => "2001:db8:7::", "length" => "56", "size" => "64"}]
+  }
+  @now 1_798_000_000
+  @via "2001:db8:1::2"
+  @duid "00:03:00:01:02:00:00:01:02:03"
+  @pin %{"duid" => @duid, "iaid" => 17, "via" => @via}
+  @cfg %{"version" => 1, "device" => "em0", "routers" => [@pin]}
+  @prefix "2001:db8:7:2::/64"
+  @lease %{
+    "type" => "IA_PD",
+    "ip-address" => "2001:db8:7:2::",
+    "prefix-len" => 64,
+    "subnet-id" => 1,
+    "state" => 0,
+    "cltt" => @now,
+    "valid-lft" => 3600,
+    "duid" => @duid,
+    "iaid" => 17
+  }
+  @desired %{"prefix" => @prefix, "via" => @via, "device" => "em0", "expires" => @now + 3600}
+  @initial %{@desired | "expires" => @now + 180}
+
+  defp leases(rows), do: JSON.encode!(%{"result" => 0, "arguments" => %{"leases" => rows}})
+
+  defp plan(ctx, pins, rows),
+    do: DelegatedPrefixes.plan(JSON.encode!(pins), ctx.profile, fn _ -> leases(rows) end, @now)
+
+  setup %{tmp_dir: dir} do
+    File.chmod!(dir, 0o700)
+    {:ok, %{content: active}} = ServiceProfile.render("kea6", JSON.encode!(@draft), @xml)
+
+    fixture =
+      start_supervised!(
+        {Agent, fn -> %{now: @now, leases: [@lease], routes: [], commands: [], fault: nil} end}
+      )
+
+    run = fn path, args -> Agent.get_and_update(fixture, &command(&1, path, args)) end
+    config = Path.join(dir, "bindings.json")
+    :ok = PrivateFiles.replace(config, JSON.encode!(@cfg))
+
+    store = %{
+      file: Path.join(dir, "journal"),
+      config: config,
+      uid: File.stat!(dir).uid,
+      audit: nil,
+      clock: fn -> Agent.get(fixture, & &1.now) end,
+      run: run,
+      active: fn -> {:ok, active} end,
+      leases: fn _ -> leases(Agent.get(fixture, & &1.leases)) end
+    }
+
+    %{store: store, env: fixture, profile: active}
+  end
+
+  defp row(prefix, next, flags),
+    do: %{
+      "destination" => prefix,
+      "gateway" => next,
+      "flags" => flags,
+      "mtu" => 1500,
+      "weight" => 1,
+      "interface-name" => "em0"
+    }
+
+  defp command(s, "/sbin/ifconfig", ~w(-f inet:cidr -a)) do
+    nic = """
+    em0: flags=8843<UP,BROADCAST> metric 0 mtu 1500
+    \tether 02:01:02:03:04:05
+    \tinet 192.0.2.1/24 broadcast 192.0.2.255
+    \tinet6 fe80::1%em0 prefixlen 64 scopeid 0x2
+    \tinet6 2001:db8:1::1 prefixlen 64
+    """
+
+    {{:ok, nic}, s}
+  end
+
+  defp command(s, "/usr/bin/netstat", ~w(-rWn -f inet6 --libxo json)) do
+    entries =
+      for r <- s.routes do
+        if r["expire-time"], do: Map.update!(r, "expire-time", &(&1 - s.now)), else: r
+      end
+
+    family = %{
+      "address-family" => "Internet6",
+      "rt-entry" => [row("2001:db8:1::/64", "link#2", "U") | entries]
+    }
+
+    result =
+      JSON.encode!(%{
+        "statistics" => %{"route-information" => %{"route-table" => %{"rt-family" => [family]}}}
+      })
+
+    {{:ok, result}, s}
+  end
+
+  defp command(s, "/sbin/route", ["-n", verb, "-inet6", dest, via | rest]) do
+    left = Enum.reject(s.routes, &(&1["destination"] == dest))
+
+    routes =
+      case {verb, rest} do
+        {"delete", []} ->
+          left
+
+        {op, ["-proto2", "-expire", ttl]} when op in ~w(add change) ->
+          [Map.put(row(dest, via, "UGS2"), "expire-time", String.to_integer(ttl)) | left]
+      end
+
+    response = if s.fault, do: {:error, :unavailable}, else: {:ok, ""}
+
+    {response,
+     %{
+       s
+       | routes: if(s.fault == :no_write, do: s.routes, else: routes),
+         commands: [verb | s.commands]
+     }}
+  end
+
+  test "only live bound IA_PD assignments leave the planner", ctx do
+    assert {:ok, [@desired]} = plan(ctx, @cfg, [@lease, %{"type" => "IA_NA"}])
+
+    assert {:ok, []} =
+             DelegatedPrefixes.plan(
+               JSON.encode!(@cfg),
+               ctx.profile,
+               fn _ -> ~s({"result":3}) end,
+               @now
+             )
+
+    assert {:error, :unavailable} =
+             DelegatedPrefixes.plan(
+               JSON.encode!(@cfg),
+               ctx.profile,
+               fn _ -> ~s({"result":3,"arguments":{"leases":[{}]}}) end,
+               @now
+             )
+
+    for attrs <- [
+          %{"duid" => "00:01:02:03"},
+          %{"iaid" => 99},
+          %{"state" => 1},
+          %{"state" => 2},
+          %{"valid-lft" => 0},
+          %{"cltt" => @now - 3600},
+          %{"subnet-id" => 2}
+        ] do
+      assert {:ok, []} = plan(ctx, @cfg, [Map.merge(@lease, attrs)])
+    end
+  end
+
+  test "each router is queried once, even when multiple IAIDs are pinned", ctx do
+    cfg = %{@cfg | "routers" => [@pin, %{@pin | "iaid" => 18}]}
+
+    query = fn duid ->
+      send(self(), {:lookup, duid})
+      leases([@lease])
+    end
+
+    assert {:ok, [@desired]} = DelegatedPrefixes.plan(JSON.encode!(cfg), ctx.profile, query, @now)
+    assert_received {:lookup, @duid}
+    refute_received {:lookup, _}
+
+    assert {:error, :unavailable} =
+             DelegatedPrefixes.plan(
+               JSON.encode!(cfg),
+               ctx.profile,
+               fn _ -> String.duplicate(" ", 131_073) end,
+               @now
+             )
+  end
+
+  test "reject shifted prefixes, unknown shapes, duplicate grants and future clocks", ctx do
+    for attrs <- [
+          %{"ip-address" => "2001:db8:8::"},
+          %{"ip-address" => "2001:db8:7::1"},
+          %{"prefix-len" => 63},
+          %{"cltt" => @now + 1},
+          %{"type" => "other"},
+          %{"valid-lft" => 4_294_967_295}
+        ] do
+      assert {:error, _} = plan(ctx, @cfg, [Map.merge(@lease, attrs)])
+    end
+
+    assert {:error, _} = plan(ctx, @cfg, [@lease, @lease])
+
+    assert {:error, _} =
+             DelegatedPrefixes.plan(
+               JSON.encode!(@cfg),
+               ctx.profile,
+               fn _ -> ~s({"result":1}) end,
+               @now
+             )
+
+    assert {:error, _} =
+             DelegatedPrefixes.plan(
+               ~s({"version":1,"version":1}),
+               ctx.profile,
+               fn _ -> leases([]) end,
+               @now
+             )
+  end
+
+  test "a pin cannot supply a command, dynamic-pool address, different NIC or another link",
+       ctx do
+    for via <- [
+          "2001:db8:1::100",
+          "2001:db8:1::1ff",
+          "2001:db8:2::1",
+          "fe80::1%em0",
+          "-iface",
+          "::"
+        ] do
+      assert {:error, _} = plan(ctx, %{@cfg | "routers" => [%{@pin | "via" => via}]}, [@lease])
+    end
+
+    assert {:error, _} = plan(ctx, %{@cfg | "device" => "em1"}, [@lease])
+    assert {:error, _} = plan(ctx, %{@cfg | "routers" => [@pin, @pin]}, [@lease])
+    assert {:error, _} = plan(ctx, Map.put(@cfg, "command", "ignored"), [@lease])
+  end
+
+  test "a renewal, changed next hop and release change only the recorded kernel row", ctx do
+    s = ctx.store
+    assert {:ok, %{changes: 1, routes: [@initial]}} = DelegatedPrefixes.run(s, :refresh)
+    refute File.read!(s.file) =~ @duid
+    assert {:ok, %{changes: 0}} = DelegatedPrefixes.run(s, :refresh)
+    Agent.update(ctx.env, &%{&1 | now: @now + 100})
+    assert {:ok, %{changes: 1, routes: [%{"expires" => t}]}} = DelegatedPrefixes.run(s, :refresh)
+    assert t == @now + 280
+
+    :ok =
+      PrivateFiles.replace(
+        s.config,
+        JSON.encode!(%{@cfg | "routers" => [%{@pin | "via" => "2001:db8:1::3"}]})
+      )
+
+    assert {:ok, %{changes: 2, routes: [%{"via" => "2001:db8:1::3"}]}} =
+             DelegatedPrefixes.run(s, :refresh)
+
+    Agent.update(ctx.env, &%{&1 | leases: []})
+    assert {:ok, %{changes: 1, routes: []}} = DelegatedPrefixes.run(s, :refresh)
+    assert ~w(delete add delete change add) == Agent.get(ctx.env, & &1.commands)
+  end
+
+  test "unavailable source, unsafe files and changed policy do not extend a route", ctx do
+    s = ctx.store
+    assert {:ok, _} = DelegatedPrefixes.run(s, :refresh)
+
+    assert {:error, _} =
+             DelegatedPrefixes.run(%{s | active: fn -> {:error, :unavailable} end}, :refresh)
+
+    assert {:error, _} =
+             DelegatedPrefixes.run(%{s | leases: fn _ -> throw(:unavailable) end}, :refresh)
+
+    swap = fn _ ->
+      File.write!(s.config, "{}")
+      leases([@lease])
+    end
+
+    assert {:error, _} = DelegatedPrefixes.run(%{s | leases: swap}, :refresh)
+    File.chmod!(Path.dirname(s.config), 0o770)
+    assert {:error, :storage} = DelegatedPrefixes.run(s, :refresh)
+    File.chmod!(Path.dirname(s.config), 0o700)
+    File.chmod!(s.config, 0o644)
+    assert {:error, :storage} = DelegatedPrefixes.run(s, :refresh)
+    assert ["add"] == Agent.get(ctx.env, & &1.commands)
+    File.rm!(s.config)
+    assert {:ok, %{status: :disabled, changes: 1}} = DelegatedPrefixes.run(s, :refresh)
+    assert [] == Agent.get(ctx.env, & &1.routes)
+  end
+
+  test "unknown ownership, foreign replacements, overlap and multipath block writes", ctx do
+    s = ctx.store
+    own = Map.put(row(@prefix, @via, "UGS2"), "expire-time", @now + 180)
+
+    for routes <- [[row(@prefix, @via, "UGS")], [own], [row("2001:db8:7::/56", @via, "UGS")]] do
+      Agent.update(ctx.env, &%{&1 | routes: routes})
+      assert {:error, :pd_conflict} = DelegatedRoutes.sync(s, [@desired])
+    end
+
+    Agent.update(ctx.env, &%{&1 | routes: []})
+    assert {:ok, _} = DelegatedRoutes.sync(s, [@desired])
+
+    for routes <- [
+          [row(@prefix, @via, "UGS")],
+          [own, own],
+          [Map.put(own, "nhg-kidx", 1)],
+          [Map.put(own, "expire-time", @now + 900)],
+          [Map.put(own, "interface-name", "em3")]
+        ] do
+      Agent.update(ctx.env, &%{&1 | routes: routes})
+      assert {:error, :pd_conflict} = DelegatedRoutes.sync(s, [])
+    end
+
+    assert ["add"] == Agent.get(ctx.env, & &1.commands)
+  end
+
+  test "recover after intent with and without the route reaching the kernel", ctx do
+    s = ctx.store
+    Agent.update(ctx.env, &%{&1 | fault: :no_write})
+    assert {:error, :unconfirmed} = DelegatedRoutes.sync(s, [@desired])
+    Agent.update(ctx.env, &%{&1 | fault: :lost_ack})
+    assert {:ok, %{changes: 1}} = DelegatedRoutes.sync(s, [@desired])
+    assert {:ok, %{changes: 0}} = DelegatedRoutes.sync(s, [@desired])
+    Agent.update(ctx.env, &%{&1 | routes: [], now: @now + 200})
+    assert {:ok, %{changes: 0, routes: []}} = DelegatedRoutes.sync(s, [])
+    :ok = PrivateFiles.replace(s.file, ~s([1,[{"prefix":"default"}]]))
+    assert {:error, :pd_conflict} = DelegatedRoutes.sync(s, [@desired])
+    assert ~w(add add) == Agent.get(ctx.env, & &1.commands)
+  end
+
+  test "gateway serializes PD and honors pause, busy, resume and graceful drain", ctx do
+    path = Path.join(ctx.tmp_dir, "gateway")
+    pid = start_supervised!({Gateway, path: path, pd: ctx.store})
+    assert {:error, _} = Gateway.request(pid, ["pd_refresh"], :web)
+    send(pid, :pd_tick)
+    assert {:ok, %{status: :enabled, routes: [@initial]}} = Gateway.request(pid, ["pd_status"])
+    assert {:ok, %{status: :paused}} = Gateway.request(pid, ["pd_drain"])
+    send(pid, :pd_tick)
+    assert {:ok, %{status: :paused}} = Gateway.request(pid, ["pd_status"])
+    :sys.replace_state(pid, &put_in(&1, [:record, :pending], %{}))
+    assert {:error, :busy} = Gateway.request(pid, ["pd_refresh"])
+    :sys.replace_state(pid, &put_in(&1, [:record, :pending], nil))
+    assert {:ok, %{status: :enabled}} = Gateway.request(pid, ["pd_refresh"])
+    assert {:ok, :draining} = Gateway.request(pid, ["drain"])
+    assert {:error, :draining} = Gateway.request(pid, ["pd_refresh"])
+    assert [] == Agent.get(ctx.env, & &1.routes)
+  end
+end

@@ -76,7 +76,10 @@ defmodule GaoSenseWeb.ServiceRecords do
               >Edit as draft</button>
               <button :if={@history.deployable} type="button" phx-click="deploy" phx-target={@target}>Review deployment</button>
             </div>
-            <div :if={@history.deployable} class="joint-actions">
+            <div
+              :if={@history.deployable and @profile in ~w(unbound dnsmasq kea)}
+              class="joint-actions"
+            >
               <h3>Joint deployment</h3>
               <p>Both saved profiles must have changes and local deployment permission.</p>
               <div class="plan-buttons">
@@ -172,6 +175,12 @@ defmodule GaoSenseWeb.ServiceRecords do
       </p>
       <p :if={"kea" in @services}>
         Kea takes over DHCPv4 in exclusive lab mode. It uses a separate lease database and checks leases through its required control socket and hook.
+      </p>
+      <p :if={"kea6" in @services}>
+        Kea takes exclusive control of DHCPv6 on UDP/547. Check the IPv6 pool, advertised DNS and any delegation bindings before proceeding.
+      </p>
+      <p :if={"radvd" in @services}>
+        Router advertisements change the default router and DNS on this link. Clients may retain earlier advertisements until expiry.
       </p>
       <p :if={"dnsmasq" in @services}>
         The watchdog replaces the managed include and restarts Dnsmasq.

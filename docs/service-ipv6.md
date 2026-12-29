@@ -1,11 +1,11 @@
 # IPv6 service profiles
 
-GaoSense 0.16 adds standalone Kea DHCPv6 and router advertisement profiles.
-The [packet trial](../test/profiles) runs both daemons in an isolated guest.
-On an appliance, these two profiles support review, native parser checks,
-private publication and version restore. **Saving either profile does not
-activate it on FreeBSD.** The existing dual-stack Dnsmasq deployment path
-and Unbound IPv6 forwarding remain available.
+GaoSense 0.17 supports independent, opt-in Kea DHCPv6 and router
+advertisement services on OPNsense. **Saving or restoring a private profile
+leaves the running service unchanged.** Live deployment needs a separate
+review and approval for each service. The [packet trial](../test/profiles)
+tests address and prefix leases and router advertisements in an isolated
+guest. The [Nano lab](opnsense-lab.md) exercises the FreeBSD deployment path.
 
 ## Kea DHCPv6 and downstream prefix delegation
 
@@ -44,11 +44,12 @@ disabled stock Dnsmasq can retain its default RA and LAN constructor.
 An enabled DHCPv6 server or conflicting Dnsmasq ranges prevent validation.
 Check the rest of the segment for other servers independently.
 
-The aggregate must already be routed to this gateway. GaoSense does
-not request a prefix on WAN, follow a changing upstream delegation,
-install routes to downstream clients, modify PF or manage the lease
-database of an existing Kea instance. Test return routing and reachability
-independently before using this design on a real segment.
+Arrange upstream routing of the aggregate to this gateway first. Downstream
+routes need a separate [gateway configuration](../opnsense/sysutils/gaosense).
+Enabling a pool alone leaves the route table unchanged. The profile does
+not request a prefix on WAN, follow a changing upstream delegation, edit
+PF rules or import existing leases. Check return routing and reachability
+independently before enabling the pool.
 
 ## Router advertisements
 
@@ -78,9 +79,80 @@ or the editor. `profile_plan` checks the generated file with
 review digest and parser before updating the private file. **Versions**
 exposes the previous 16 revisions. A revision whose saved fields no
 longer reproduce its exact configuration remains viewable but cannot
-be restored. Private drafts do not lock interface edits. The two new
-profiles have no live deployment, joint deployment or lease controls.
-The existing **Kea** profile handles DHCPv4.
+be restored. Private drafts do not lock interface edits. A committed
+deployment blocks incompatible changes to its assigned network. The
+existing **Kea** profile handles DHCPv4.
+
+## Deploying independent IPv6 services
+
+Use a console with a recovery path and verify the segment is free of
+competing servers. Keep Dnsmasq disabled. Stop the stock provider of the
+protocol being deployed and disable automatic configuration of that
+provider before proceeding. For DHCPv6, free UDP/547 and the stock Kea6
+control socket. For RA, disable existing Radvd entries and automatic
+tracked-interface advertisements. Enable IPv6 forwarding separately.
+Use a physical Ethernet interface with the configured /64 and a working
+link-local address. An interface accepting advertisements is ineligible.
+
+After saving the chosen profiles, enable only the desired deployments as
+root. The watchdog reads a regular, root-owned 0600 file in each private
+0700 service directory. Both markers are absent by default.
+
+```sh
+umask 077
+root=/usr/local/etc/gaosense-services
+printf '%s\n' kea6-v1 > "$root/kea6/enable-live"
+printf '%s\n' radvd-v1 > "$root/radvd/enable-live"
+```
+
+In **Versions**, review the live change and approve the selected service.
+For managed or assisted mode, verify DHCPv6 before enabling advertisements.
+At the root CLI, inspect each preview and use the digest returned by that
+preview for its own deployment. A publication digest is insufficient.
+
+```sh
+gaosense-gateway profile_preview kea6
+gaosense-gateway profile_deploy kea6 "$reviewed_kea6_sha256"
+gaosense-gateway profile_preview radvd
+gaosense-gateway profile_deploy radvd "$reviewed_radvd_sha256"
+```
+
+The watchdog checks the installed action definitions, live interface,
+daemon ownership, private predecessor and rendered runtime file. It saves
+the undo record before changing `active.conf`. Kea6 uses
+`/var/db/kea/gaosense-leases6.csv` and the exclusive Unix socket
+`/var/run/kea/kea6-ctrl-socket`. The verified Kea lease commands hook is
+loaded when installed. It is required for automated downstream routes.
+Startup checks UDP/547 and the process ID returned by `status-get`.
+Radvd runs in the foreground under its own supervisor. Its service PID must
+match the supervisor's child PID. Verify actual advertisements, DNS and
+lease acquisition on a client. Process checks cannot verify packet delivery.
+
+A failed activation attempts to restart the previous committed configuration
+or remove a failed first install. If ownership or the installed bytes are
+ambiguous, recovery retains `transaction.json`. Resolve the conflict
+locally and let the watchdog retry recovery. Never delete a pending undo
+record. A rollback cannot revoke leases or advertisements already
+received by a client. The two IPv6 services have no joint deployment or
+network bundle option.
+
+Remove each `enable-live` file to close the deployment window. To start
+a committed service at boot, set `gaosense_kea6_enable="YES"` in
+`/etc/rc.conf.d/gaosense_kea6` or `gaosense_radvd_enable="YES"` in
+`/etc/rc.conf.d/gaosense_radvd`. Each defaults to off. Boot verifies the
+committed typed source against the installed XML and refuses pending
+transactions, runtime drift and conflicting owners. A newer saved draft
+remains inactive until separately approved.
+
+To return ownership, drain any managed downstream routes, close the
+deployment window and disable boot for the affected services. With no
+pending trials or transactions, stop the watchdog, then use
+`service gaosense_radvd onestop` before `service gaosense_kea6 onestop`.
+Check that the private processes and socket have exited. Archive the
+affected service directories outside the profile root with their private
+permissions intact. Retain the lease database and account for outstanding
+leases before restarting the stock provider or reusing the address pool.
+Restart the watchdog after verifying the new service ownership.
 
 ## Dnsmasq dual-stack deployment
 

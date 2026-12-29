@@ -79,6 +79,7 @@ defmodule GaoSense.Configd.OperatorActionsTest do
         end
       else
         unless ActionRegistry.lookup(name).handler in [
+                 :published,
                  :firmware_public,
                  :system_public,
                  :observation,

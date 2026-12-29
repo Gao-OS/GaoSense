@@ -15,7 +15,7 @@ defmodule GaoSense.Configd.InterfaceRegistry do
     {"show.carp", :partial, @scripts <> "carp_global_status.php", ""},
     {"show.sockets", :partial, "/usr/bin/netstat -a -n -W -R -x --libxo json", ""},
     {"dump.sockstat", :partial, @scripts <> "list_sockstat.py", ""},
-    {"show.bpf", :local, "/usr/bin/netstat -B --libxo json", ""},
+    {"show.bpf", :native, "/usr/bin/netstat -B --libxo json", ""},
     {"show.netisr", :native, "/usr/bin/netstat -Q --libxo json", ""}
   ]
 
@@ -27,7 +27,8 @@ defmodule GaoSense.Configd.InterfaceRegistry do
       opts =
         if String.starts_with?(action, "list."), do: Map.put(opts, "cache_ttl", "60"), else: opts
 
-      {"interface." <> action, mode, :interface_extra, opts}
+      handler = if action == "show.bpf", do: :published, else: :interface_extra
+      {"interface." <> action, mode, handler, opts}
     end
   end
 end

@@ -6,7 +6,7 @@ defmodule GaoSenseWeb.EditTrial do
 
   alias GaoSenseWeb.{DriftReport, EditClient, NetworkBundle, NetworkPlan, Source}
 
-  @derive {Inspect, except: [:ticket, :bundle, :drift, :repair]}
+  @derive {Inspect, except: [:ticket, :bundle, :drift, :repair, :versions]}
   defstruct [
     :nonce,
     :revision,
@@ -15,6 +15,7 @@ defmodule GaoSenseWeb.EditTrial do
     :ticket,
     :bundle,
     :drift,
+    :versions,
     :repair,
     :deadline,
     :working,
@@ -31,19 +32,23 @@ defmodule GaoSenseWeb.EditTrial do
         digest: nil,
         bundle: nil,
         drift: nil,
+        versions: nil,
         repair: nil
     }
   end
 
-  def prepare(%{gate: s} = a, %{
-        "nonce" => nonce,
-        "decision" => decision,
-        "_operator_password" => password
-      }) do
+  def prepare(
+        %{gate: s} = a,
+        %{
+          "nonce" => nonce,
+          "decision" => decision,
+          "_operator_password" => password
+        } = form
+      ) do
     with true <- a.live and a.active and a.mode == :local and Source.edits?(),
          true <- is_nil(s.working) and s.nonce == nonce,
          true <- EditClient.valid_password?(password),
-         {:ok, args, summary} <- request(decision, a) do
+         {:ok, args, summary} <- request(decision, Map.put(a, :selected, form["version"])) do
       next = %{s | working: decision, feedback: nil, summary: summary}
       {:ok, next, fn -> EditClient.request(password, args) end}
     else
@@ -120,13 +125,27 @@ defmodule GaoSenseWeb.EditTrial do
     end
   end
 
-  defp request("policy_current", %{
+  defp request(verb, %{
          section: "policy",
          candidate: nil,
          review: nil,
          gate: %{durable: true}
-       }),
-       do: {:ok, ["policy_current"], nil}
+       })
+       when verb in ~w(policy_current policy_history),
+       do: {:ok, [verb], nil}
+
+  defp request("policy_version", %{
+         section: "policy",
+         candidate: nil,
+         review: nil,
+         selected: sha,
+         gate: %{durable: true, versions: entries}
+       })
+       when is_list(entries) and is_binary(sha) do
+    if Enum.any?(entries, &(&1.sha == sha and &1.kind == "portable")),
+      do: {:ok, ["policy_version", sha], sha},
+      else: :ignore
+  end
 
   defp request(action, %{section: "policy", review: json} = a) when is_binary(json) do
     with {:ok, ^json} <- NetworkPlan.export(a.plan, a.context.assignments) do
@@ -185,11 +204,18 @@ defmodule GaoSenseWeb.EditTrial do
   def finish(%{working: "status"}, {:ok, %{revision: rev, durable: durable}}),
     do: %{new() | revision: rev, durable: durable}
 
+  def finish(%{working: "policy_history"} = s, {:ok, entries}) when is_list(entries),
+    do: %{invalidate(s) | working: nil, versions: entries}
+
+  def finish(%{working: "policy_version", summary: sha} = s, {:ok, %{policy: _, digest: sha}}),
+    do: %{invalidate(s) | working: nil, summary: nil}
+
   def finish(%{working: "policy_current"} = s, {:ok, %{policy: _, digest: _}}),
     do: %{invalidate(s) | working: nil}
 
-  def finish(%{working: "policy_current"} = s, {:error, :snapshot}),
-    do: %{invalidate(s) | working: nil, feedback: "No editable confirmed policy is available."}
+  def finish(%{working: verb} = s, {:error, :snapshot})
+      when verb in ~w(policy_current policy_version policy_history),
+      do: %{invalidate(s) | working: nil, feedback: "No editable confirmed policy is available."}
 
   def finish(%{working: "bundle_plan"} = s, {:ok, %{digest: digest} = bundle})
       when is_binary(digest),

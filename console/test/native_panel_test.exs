@@ -167,10 +167,13 @@ defmodule GaoSenseWeb.NativePanelTest do
     socket: socket
   } do
     for {name, label} <- [
-          {"filter.diag.state_size", "Published · pf · 5 min"},
+          {"filter.diag.state_size", "Published · pf · 30 s"},
           {"interface.gateways.list", "Published · policy · 5 min"},
           {"filter.list.legacy_rules", "Published · policy · 5 min"},
-          {"unbound.stats", "Published · unbound · 5 min"},
+          {"unbound.stats", "Published · unbound · 30 s"},
+          {"wireguard.show", "Published · wireguard · 30 s"},
+          {"ipsec.list.status", "Published · ipsec · 30 s"},
+          {"monit.fetch", "Published · monitor · 30 s"},
           {"firmware.check", "Local firmware cache"}
         ] do
       %{options: opts} = GaoSense.Configd.ActionRegistry.lookup(name)
@@ -189,6 +192,13 @@ defmodule GaoSenseWeb.NativePanelTest do
       assert render(ready) =~ "Read #{name}"
       waiting = event(ready, "read", %{"name" => name, "args" => ["ignored"]})
       ref = waiting.assigns.pending.ref
+
+      for {origin, caption} <- [{"operator", "Operator export"}, {"sampler", "Gateway sampler"}],
+          name != "firmware.check" do
+        sample = %{value: [], sampled_at: @snapshot.imported_at, origin: origin}
+        {:noreply, done} = NativePanel.handle_async({:read, ref}, {:ok, {:ok, sample}}, waiting)
+        assert render(done) =~ caption
+      end
 
       {:noreply, failed} =
         NativePanel.handle_async({:read, ref}, {:ok, {:error, :unavailable}}, waiting)

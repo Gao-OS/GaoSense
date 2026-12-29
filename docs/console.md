@@ -119,9 +119,10 @@ Dnsmasq profile.
 
 Choose **Kea DHCPv6** or **Router advertisements** to prepare and save
 separate IPv6 profiles. Use **Versions** to review and restore their private
-revisions. These profiles have no live deployment option and cannot be
-included in a network deployment. Saving them leaves the running services
-unchanged.
+revisions. After a local operator [enables live deployment](service-ipv6.md#deploying-independent-ipv6-services),
+review and approve each service separately. Start DHCPv6 before advertising
+managed or assisted mode. Saving a draft leaves the running services
+unchanged. IPv6 profiles cannot be included in a network deployment.
 
 For Dnsmasq or Kea DHCPv4, set **DHCP domain name** to advertise a domain such as
 `lan.example.test` to clients. Leave it empty to omit the option. Review
@@ -175,6 +176,21 @@ verify the existing next hop on the appliance.
 ![IPv6 route queued before its gateway and direct LAN references](images/topology.png)
 
 [Mobile topology](images/topology-mobile.png) · [Bridge and LAGG membership](images/deployment.png)
+
+### Reopening a confirmed firewall policy
+
+Under **Changes → Firewall**, check gateway status with Web approvals enabled.
+[Persistent policy mode](policy-history.md) adds **Browse versions** beside
+**Read confirmed policy**. The newest entry is current. The list shows a
+digest prefix and counts for aliases, filters and both kinds of translation.
+An empty anchor or a policy generated from XML has no editable draft.
+
+Select a portable version, enter the operator password again and choose
+**Open selected version**. Inspect the full SHA-256, the JSON and any
+conflicting rules. **Replace draft** is local to this browser session.
+Review and check the draft again before starting a trial. Reopening a
+version never starts a firewall load. Changes to the imported interface
+assignments can invalidate an old preview.
 
 ### Reviewing firewall order
 

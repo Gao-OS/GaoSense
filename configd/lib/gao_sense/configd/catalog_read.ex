@@ -27,7 +27,7 @@ defmodule GaoSense.Configd.CatalogRead do
   @public ~w(firmware.product firmware.changelog.current firmware.changelog.list
              firmware.changelog.latest firmware.changelog.date
              firmware.changelog.html firmware.changelog.text
-             firmware.details firmware.remote firmware.plugin firmware.tiers)
+             firmware.license firmware.details firmware.remote firmware.plugin firmware.tiers)
 
   def invoke(name, args, read \\ &read/1) do
     value = dispatch(name, args, read)
@@ -130,6 +130,8 @@ defmodule GaoSense.Configd.CatalogRead do
   defp read({kind, _} = key) when kind in [:pkg_info, :remote_packages, :annotations],
     do: Inspection.read(key)
 
+  defp read({:license, _, _} = key), do: Inspection.read(key)
+  defp read(:licenses), do: Inspection.read(:licenses)
   defp read({:changelog, _, _} = key), do: Inspection.read(key)
 
   defp read(key)

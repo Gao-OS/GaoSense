@@ -69,7 +69,7 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "parameters" => "%s",
          "type" => "script_output"
        }},
-      {"firmware.license", :local, :filter,
+      {"firmware.license", :native, :firmware_public,
        %{
          "command" => "/usr/local/opnsense/scripts/firmware/license.sh",
          "parameters" => "%s",
@@ -141,7 +141,7 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"interface.gateways.status", :local, :filter,
+      {"interface.gateways.status", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/routes/gateway_status.php",
          "type" => "script_output",
@@ -159,44 +159,44 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "parameters" => "--job %s --detail %s view",
          "type" => "script_output"
        }},
-      {"ipsec.list.leases", :local, :filter,
+      {"ipsec.list.leases", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/ipsec/list_leases.py --leases",
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"ipsec.list.legacy_vti", :local, :filter,
+      {"ipsec.list.legacy_vti", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/ipsec/get_legacy_vti.php",
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"ipsec.list.pools", :local, :filter,
+      {"ipsec.list.pools", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/ipsec/list_leases.py",
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"ipsec.list.spd", :local, :filter,
+      {"ipsec.list.spd", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/ipsec/list_spd.py",
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"ipsec.list.status", :local, :filter,
+      {"ipsec.list.status", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/ipsec/list_status.py",
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"monit.check", :local, :filter,
+      {"monit.check", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/monit/setup.sh; /usr/local/bin/monit -t 2>&1",
          "errors" => "no",
          "type" => "script_output",
          "parameters" => ""
        }},
-      {"netflow.cache.stats", :local, :filter,
+      {"netflow.cache.stats", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/netflow/flowctl_stats.py",
          "parameters" => "%s",
@@ -208,7 +208,7 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"shaper.stats", :local, :filter,
+      {"shaper.stats", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/shaper/dummynet_stats.py",
          "parameters" => "",
@@ -250,7 +250,7 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "cache_ttl" => "300",
          "parameters" => ""
        }},
-      {"wireguard.showconf", :local, :filter,
+      {"wireguard.showconf", :native, :published,
        %{"command" => "/usr/bin/wg show all", "parameters" => "", "type" => "script_output"}}
     ]
   end

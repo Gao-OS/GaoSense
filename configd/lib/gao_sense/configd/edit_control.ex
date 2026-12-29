@@ -120,7 +120,12 @@ defmodule GaoSense.Configd.EditControl do
     do: request.(args)
 
   defp dispatch(["audit"] = args, request, _), do: request.(args)
-  defp dispatch(["policy_current"] = args, request, _), do: request.(args)
+
+  defp dispatch([verb] = args, request, _) when verb in ~w(policy_current policy_history),
+    do: request.(args)
+
+  defp dispatch(["policy_version", sha] = args, request, _) when byte_size(sha) == 64,
+    do: request.(args)
 
   defp dispatch(["service", name, verb] = args, request, _)
        when name != "unbound" and verb in ~w(start restart stop reload) and
@@ -156,11 +161,11 @@ defmodule GaoSense.Configd.EditControl do
        do: request.(args)
 
   defp dispatch(["profile_preview", name] = args, request, _)
-       when name in ~w(unbound dnsmasq kea),
+       when name in ~w(unbound dnsmasq kea kea6 radvd),
        do: request.(args)
 
   defp dispatch(["profile_deploy", name, sha] = args, request, _)
-       when name in ~w(unbound dnsmasq kea) and byte_size(sha) == 64,
+       when name in ~w(unbound dnsmasq kea kea6 radvd) and byte_size(sha) == 64,
        do: request.(args)
 
   defp dispatch(["batch_preview", "unbound", dhcp] = args, request, _)

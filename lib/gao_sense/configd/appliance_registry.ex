@@ -122,13 +122,13 @@ defmodule GaoSense.Configd.ApplianceRegistry do
          "type" => "script_output",
          "ttl" => "-1"
        }},
-      {"syslog.stats", :local, :filter,
+      {"syslog.stats", :native, :published,
        %{
          "command" => "/usr/local/sbin/syslog-ng-ctl stats",
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"zfs.snapshot.list", :local, :filter,
+      {"zfs.snapshot.list", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/system/bectl.py",
          "parameters" => "list",
@@ -140,13 +140,13 @@ defmodule GaoSense.Configd.ApplianceRegistry do
          "parameters" => "is_supported",
          "type" => "script_output"
        }},
-      {"wireguard.show", :local, :filter,
+      {"wireguard.show", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/wireguard/wg_show.py",
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"wireguard.showhandshake", :local, :filter,
+      {"wireguard.showhandshake", :native, :published,
        %{
          "command" => "/usr/bin/wg show all latest-handshakes",
          "parameters" => "",

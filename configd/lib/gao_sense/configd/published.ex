@@ -1,46 +1,48 @@
 defmodule GaoSense.Configd.Published do
   @moduledoc """
-  Short-lived, opt-in snapshots. Only the local operator can collect these
+  Short-lived, opt-in snapshots. Only a root operator or the opt-in gateway sampler can collect these
   reports. A socket request cannot start a refresh, open XML, run pfctl or
   contact Unbound. A publication always replaces one complete generation.
   """
   alias GaoSense.Configd.{Actions, Filter, Import, Inspection}
 
-  @groups %{
-    "pf" => ~w(filter.diag.info filter.diag.state_size filter.diag.table_size
-               filter.list.tables filter.list.pfsync filter.list.rule_ids filter.rule.stats),
-    "policy" =>
-      ~w(filter.list.legacy_rules filter.list.legacy_outbound_nat interface.gateways.list),
-    "unbound" => ~w(unbound.stats unbound.check unbound.dumpinfra unbound.dumpcache
-                    unbound.listinsecure unbound.listlocaldata unbound.listlocalzones)
-  }
-  @ttl 300_000
+  alias GaoSense.Configd.ReportGroups
+  @groups ReportGroups.groups()
   @bytes 2_097_152
   @report_bytes 524_288
 
   def groups, do: @groups
 
   def publish(group, definitions, probe) when is_map_key(@groups, group) do
+    with {:ok, body, count} <- collect(group, definitions, probe, &generation/0),
+         :ok <- store(group, body) do
+      {:ok, %{published: count, group: group, lifetime_seconds: ReportGroups.age_limit(group)}}
+    end
+  end
+
+  def publish(_, _, _), do: {:error, :invalid_parameters}
+
+  @doc false
+  def sample(group, definitions, probe) when is_map_key(@groups, group),
+    do: collect(group, definitions, probe, &generation/0, "sampler")
+
+  @doc false
+  def store(group, body) when is_map_key(@groups, group) and byte_size(body) <= @bytes do
     # The installed launcher checks the two service UIDs share this group.
-    {gid, 0} = System.cmd("/usr/bin/id", ["-g", "_gsconfigd"])
-    {^gid, 0} = System.cmd("/usr/bin/id", ["-g", "_gaosense"])
+    {gid, 0} = System.cmd("/bin/timeout", ~w(-k 1 1 /usr/bin/id -g _gsconfigd))
+    {^gid, 0} = System.cmd("/bin/timeout", ~w(-k 1 1 /usr/bin/id -g _gaosense))
     group_id = gid |> String.trim() |> String.to_integer()
     true = group_id > 0
 
-    with {:ok, body, count} <- collect(group, definitions, probe, &generation/0),
-         :ok <- replace(path(group), body, group_id) do
-      {:ok, %{published: count, group: group, lifetime_seconds: div(@ttl, 1000)}}
-    end
+    replace(path(group), body, group_id)
   rescue
     _ -> {:error, :unavailable}
   catch
     _ -> {:error, :unavailable}
   end
 
-  def publish(_, _, _), do: {:error, :invalid_parameters}
-
   @doc false
-  def collect(group, definitions, probe, generation) do
+  def collect(group, definitions, probe, generation, origin \\ "operator") do
     names = Map.fetch!(@groups, group)
     unless Enum.all?(names, &(Actions.mode(&1, definitions[&1]) == :native)), do: throw(:denied)
 
@@ -64,13 +66,14 @@ defmodule GaoSense.Configd.Published do
       end)
 
     unless probe.(:xml) == xml and generation.() == before, do: throw(:unavailable)
-    bytes = JSON.encode!([1, group, sampled_at, before, Import.xml_id(xml), reports])
+    bytes = JSON.encode!([2, origin, group, sampled_at, before, Import.xml_id(xml), reports])
     if byte_size(bytes) > @bytes, do: throw(:too_large)
     {:ok, bytes, length(names)}
   rescue
     _ -> {:error, :unavailable}
   catch
     code when code in [:unavailable, :invalid_response, :denied, :too_large] -> {:error, code}
+    _ -> {:error, :unavailable}
   end
 
   # Read each counter source only once. State and table views must agree
@@ -93,7 +96,18 @@ defmodule GaoSense.Configd.Published do
   end
 
   defp source("policy", _, xml), do: fn :xml -> xml end
-  defp source("unbound", probe, _), do: probe
+
+  defp source("ipsec", probe, _) do
+    sas = probe.(:sas)
+    fn :sas -> sas end
+  end
+
+  defp source(_, probe, xml) do
+    fn
+      :xml -> xml
+      id -> probe.(id)
+    end
+  end
 
   # Cached queries and recursive upstreams are not a list of local zones.
   # Preserve quantitative information without publishing clients, remote
@@ -112,10 +126,47 @@ defmodule GaoSense.Configd.Published do
     }
   end
 
+  # Do not publish public keys or per-client tunnel addresses.
+  defp project("wireguard.show", %{records: rows}) do
+    rows
+    |> Enum.group_by(& &1.interface)
+    |> Map.new(fn {dev, peers} ->
+      {dev,
+       %{
+         peers: length(peers),
+         rx: Enum.sum(Enum.map(peers, & &1.rx)),
+         tx: Enum.sum(Enum.map(peers, & &1.tx))
+       }}
+    end)
+  end
+
+  defp project("wireguard.showhandshake", rows) do
+    rows
+    |> Enum.group_by(& &1.interface)
+    |> Map.new(fn {dev, peers} ->
+      times = Enum.map(peers, & &1.latest_handshake)
+
+      {dev,
+       %{latest: Enum.max(times), never: Enum.count(times, &(&1 == 0)), peers: length(times)}}
+    end)
+  end
+
+  defp project("ipsec.list.leases", %{leases: leases}),
+    do:
+      Map.new(Enum.group_by(leases, & &1.pool), fn {pool, rows} ->
+        {pool, %{online: Enum.count(rows, & &1.online), total: length(rows)}}
+      end)
+
+  defp project("ipsec.list.spd", rows),
+    do: Enum.map(rows, &Map.take(&1, [:direction, :protocol, :type]))
+
+  defp project("ipsec.list.legacy_vti", rows),
+    do: Enum.map(rows, &Map.take(&1, [:ikeid, :reqid, :interface]))
+
   defp project(_, value), do: value
 
   def invoke(name, [], imported_at, identity) do
-    {group, _} = Enum.find(@groups, fn {_, names} -> name in names end)
+    group = ReportGroups.group(name)
     file = path(group)
     {:ok, %{type: :regular, uid: 0, mode: mode}} = File.lstat(file)
     true = Bitwise.band(mode, 0o7777) == 0o640
@@ -133,13 +184,15 @@ defmodule GaoSense.Configd.Published do
   @doc false
   def decode(bytes, name, imported_at, identity, current, now) do
     with true <- is_binary(identity) and byte_size(identity) == 64 and byte_size(bytes) <= @bytes,
-         [1, group, at, ^current, ^identity, reports] when is_integer(at) <- JSON.decode!(bytes),
-         true <- at >= imported_at and (now - at) in 0..@ttl,
+         [2, origin, group, at, ^current, ^identity, reports]
+         when is_integer(at) and origin in ["sampler", "operator"] <- JSON.decode!(bytes),
+         true <-
+           at >= imported_at and now >= at and now - at <= 1000 * ReportGroups.age_limit(group),
          names = Map.fetch!(@groups, group),
          true <- name in names and Enum.sort(Map.keys(reports)) == Enum.sort(names),
          value when not is_nil(value) <- reports[name],
          true <- byte_size(JSON.encode!(value)) <= @report_bytes do
-      {:ok, %{sampled_at: at, value: value}}
+      {:ok, %{sampled_at: at, value: value, origin: origin}}
     else
       _ -> {:error, :unavailable}
     end

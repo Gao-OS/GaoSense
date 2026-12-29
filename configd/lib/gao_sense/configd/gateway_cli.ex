@@ -17,6 +17,7 @@ defmodule GaoSense.Configd.GatewayCLI do
        path: @root <> "/journal",
        name: Gateway,
        drift_ms: 30_000,
+       pd: GaoSense.Configd.DelegatedPrefixes.store(),
        checkpoint: PFCheckpoint.config(),
        audit: ChangeAudit.store(),
        profiles: ProfileStore.store()},
@@ -26,7 +27,7 @@ defmodule GaoSense.Configd.GatewayCLI do
        request_limit: 150_000,
        handler_timeout: 177_000,
        handler: &handle/1}
-    ] ++ EditControl.children()
+    ] ++ EditControl.children() ++ GaoSense.Configd.ReportSampler.children()
   end
 
   defp private? do

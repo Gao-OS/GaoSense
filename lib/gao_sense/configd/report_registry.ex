@@ -87,19 +87,19 @@ defmodule GaoSense.Configd.ReportRegistry do
          "type" => "script_output",
          "allowed_groups" => "wheel,wwwonly"
        }},
-      {"ipsec.list.sad", :local, :report,
+      {"ipsec.list.sad", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/ipsec/list_sad.py",
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"ipsec.get.swanctl", :local, :report,
+      {"ipsec.get.swanctl", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/ipsec/get_swanctl.py",
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"monit.fetch", :local, :report,
+      {"monit.fetch", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/monit/status.php",
          "parameters" => "%s",
@@ -131,7 +131,7 @@ defmodule GaoSense.Configd.ReportRegistry do
          "parameters" => "--provider %s --start_time %s --end_time %s --resolution %s",
          "type" => "script_output"
        }},
-      {"openvpn.connections", :local, :report,
+      {"openvpn.connections", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/openvpn/ovpn_status.py",
          "parameters" => "--option %s",

@@ -62,6 +62,9 @@ grep '/sbin/gaosense-pf$' /tmp/gaosense-files
 grep '/sbin/gaosense-gateway$' /tmp/gaosense-files
 grep '/etc/rc.d/gaosense_gateway$' /tmp/gaosense-files
 grep '/etc/rc.d/gaosense_kea$' /tmp/gaosense-files
+grep '/etc/rc.d/gaosense_kea6$' /tmp/gaosense-files
+grep '/etc/rc.d/gaosense_radvd$' /tmp/gaosense-files
+grep '/libexec/gaosense-ipv6$' /tmp/gaosense-files
 grep '/libexec/gaosense-unbound$' /tmp/gaosense-files
 grep '/gaosense-configd/lib/xmerl-.*ebin/xmerl_sax_parser.beam$' /tmp/gaosense-files
 grep '/licenses/duskmoon_icons/LICENSE$' /tmp/gaosense-files
@@ -112,6 +115,11 @@ test "$(id -g _gsconfigd)" = "$gid"
 test -x "$rc"
 test -x "$cfg_rc"
 if "$cfg_rc" enabled || "$cfg_rc" onestatus; then exit 1; fi
+test -x /usr/local/libexec/gaosense-ipv6
+for ip6_rc in /usr/local/etc/rc.d/gaosense_kea6 /usr/local/etc/rc.d/gaosense_radvd; do
+    test -x "$ip6_rc"
+    if "$ip6_rc" enabled || "$ip6_rc" onestatus || "$ip6_rc" onestart; then exit 1; fi
+done
 test ! -f "$secret"
 if "$rc" onestatus || "$rc" onestart; then exit 1; fi
 trap 'tail -n 45 /var/log/messages || true' EXIT
@@ -308,6 +316,10 @@ CHECK
   /usr/local/sbin/gaosense-filter ids.install.rules | grep -qF '"overrides":1'
   /usr/local/sbin/gaosense-filter syslog.archive | grep -qF '"preserve":31'
   /usr/local/sbin/gaosense-filter netflow.flush | grep -qF '"files":2'
+  /usr/local/sbin/gaosense-filter webgui.restart renew | grep -qF '"regenerate_certificate":true'
+  /usr/local/sbin/gaosense-filter filter.sync | grep -qF '"preview":true'
+  if /usr/local/sbin/gaosense-filter webgui.restart 301; then exit 1; fi
+  cmp "$fixture/etc/config.xml.sample" /conf/config.xml
   if /usr/local/sbin/gaosense-filter publish ../pf; then exit 1; fi
   /usr/local/sbin/gaosense-filter publish policy | grep -qF '"published":3'
   /usr/local/sbin/gaosense-filter publish unbound | grep -qF '"published":7'
@@ -401,6 +413,11 @@ openssl rand -hex 32 > "$change"
 chmod 0600 "$secret" "$change"
 mkdir -p /etc/rc.conf.d
 echo 'gaosense_gateway_web_edits="YES"' > /etc/rc.conf.d/gaosense_gateway
+marker=/usr/local/etc/gaosense-reports.conf
+[ ! -e "$marker" ] && [ ! -L "$marker" ] || exit 1
+printf '%s\n' policy bpf > "$marker"
+chmod 0600 "$marker"
+chown root:wheel "$marker"
 "$gateway" onestart
 wait_count=0
 until [ -S /var/run/gaosense-control/edit.sock ]; do
@@ -408,6 +425,18 @@ until [ -S /var/run/gaosense-control/edit.sock ]; do
   test "$wait_count" -lt 45
   sleep 1
 done
+configd_eval _gaosense '
+  alias GaoSense.Configd.Client
+  true = Enum.any?(1..60, fn _ ->
+    case Client.invoke("interface.show.bpf") do
+      {:ok, %{origin: "sampler", value: rows}} when is_list(rows) -> true
+      _ ->
+        Process.sleep(250)
+        false
+    end
+  end)
+'
+rm "$marker"
 configd_eval _gaosense "$(cat "$root/test/freebsd/service_edits.exs")" < "$change"
 "$operator" kea start
 "$operator" kea stop
@@ -549,11 +578,14 @@ check_console delegated
 wait "$gateway_job" || failed=1
 test "$failed" -eq 0
 pkg delete -y os-gaosense
-for report in pf policy unbound; do
+for report in pf policy unbound gateways bpf ipsec pools spd tunnels wireguard openvpn monit monitor netflow shaper syslog zfs; do
   test ! -e "/var/run/gaosense-reports-$report.json"
 done
 test ! -e /usr/local/sbin/gaosense-gateway
 test ! -e /usr/local/etc/rc.d/gaosense_gateway
+test ! -e /usr/local/etc/rc.d/gaosense_kea6
+test ! -e /usr/local/etc/rc.d/gaosense_radvd
+test ! -e /usr/local/libexec/gaosense-ipv6
 test ! -e /usr/local/sbin/gaosense-pf
 test ! -e /usr/local/sbin/gaosense-filter
 test ! -f "$rc"

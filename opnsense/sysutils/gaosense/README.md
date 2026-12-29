@@ -1,6 +1,6 @@
 # os-gaosense
 
-Version 0.16.0 ships two independently supervised Elixir releases for an
+Version 0.17.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. All services are disabled on first install.
 
 | rc.d service | Runs as | Role |
@@ -117,7 +117,7 @@ persistent on your appliance before relying on them across reboots.
 
 ### Native import
 
-After upgrading to 0.16.0, refresh the snapshot. Twenty existing actions
+After upgrading to 0.17.0, refresh the snapshot. Twenty existing actions
 now have native read handlers. Fifteen more definitions have local previews. A catalog saved with their old classifications
 will fail validation until refreshed.
 
@@ -146,19 +146,22 @@ package removal along with the monitor settings.
 
 #### Operator-published reports
 
-After the import, a local root operator can run `gaosense-filter publish policy`,
-`gaosense-filter publish pf` or `gaosense-filter publish unbound`. This is
-optional. Each command requires its own complete set of recognized action
-definitions and data sources. It publishes one group in
-`/var/run/gaosense-reports-GROUP.json`, mode 0640 for the service group.
-Package removal deletes these three files. To withdraw a report immediately,
-remove that group's file. The ordinary socket cannot initiate collection.
+After import, root can run `gaosense-filter publish GROUP` to collect
+one of the [17 supported groups](../../../docs/action-migration.md).
+Each needs matching action definitions and local data sources. The
+ordinary socket cannot initiate collection. The 36 report actions accept
+samples up to 30 seconds old, or 300 seconds for the XML policy group.
+Use local read commands for a fresh query. Check the sample time and
+reimport and republish after configuration changes.
 
-The 17 report actions read an operator sample for up to five minutes.
-Check the sample time before using it. The sample needs the same import
-generation and XML digest. Directory metadata can detect many replacements
-but cannot identify every in-place edit to private XML. Reimport and
-republish after a change. Use the local read commands for a fresh query.
+To sample automatically, place one to four distinct group names on separate
+lines in `/usr/local/etc/gaosense-reports.conf` (regular file, root:wheel,
+0600, one link). Start the gateway with this file in place. For example,
+choose `pf` and `gateways` on separate lines. The sampler aims for one
+cycle every ten seconds and allows two concurrent jobs with a four-second
+timeout per job. Remove the group to stop sampling it, then remove its
+`/var/run/gaosense-reports-GROUP.json` to withdraw the last sample.
+The service group can read these files (0640). Package removal clears them.
 
 Reimport after upgrading to enable new matches and EEx inputs.
 The Monitor tab shows [support levels](../../../docs/action-migration.md).
@@ -319,9 +322,11 @@ Earlier quick rules can affect access to the appliance.
    fixed hooks only. Start the watchdog and check `gaosense-gateway status`
    for `policy_persistent` and `policy_ready`.
 3. Confirm only after testing **fresh** management and transit connections.
-   PF states are preserved. Confirmation retains the active and previous
-   programs in `/usr/local/etc/gaosense-policy/confirmed` (root, 0600).
-   Keep this private file out of logs. The revision can reset on reboot.
+   PF states are preserved. Confirmation retains up to eight programs
+   in `/usr/local/etc/gaosense-policy/confirmed` (root, 0600). Back up any
+   GPF1 checkpoint offline before the first GPF2 write. Follow the
+   [history guide](../../../docs/policy-history.md) for inspection,
+   trial and downgrade. The revision can reset on reboot.
 4. The watchdog rechecks the checkpoint on startup and every 15 seconds
    while idle. If the parent is not ready it retries after five seconds.
    A changed compilation, unknown nonempty policy or unreadable checkpoint
@@ -398,8 +403,9 @@ Use a dedicated, enabled Ethernet assignment on a lab appliance with
 IPv6 enabled and duplicate address detection active (1–3 probes). Use
 canonical, lowercase unicast addresses in `2000::/3` or `fc00::/7`.
 Only static /64s with one nonzero host identifier are supported.
-Leave DHCPv6 clients, SLAAC, delegated prefixes and RA configuration under
-stock management. Address trials reject overlapping prefixes and conflicts
+Keep uplink DHCPv6 clients and SLAAC under stock management. See the
+[IPv6 service guide](../../../docs/service-ipv6.md) for downstream DHCPv6
+and RA. Address trials reject overlapping prefixes and conflicts
 with configured pools, active profiles or reserved addresses.
 
 | Individual trial | Precondition |
@@ -549,9 +555,12 @@ replaces the entire selected private profile.
 | `kea6` | Static /64 interface, DHCPv6 pool, lease and optional downstream prefix delegation as described in the [profile examples](../../../docs/service-ipv6.md) | `kea-dhcp6 -t` |
 | `radvd` | Static /64 interface, managed, assisted or SLAAC mode and RDNSS address | `radvd -c -C` |
 
-For `kea6` and `radvd`, use plan, publish, history, compare and restore.
-These are private files only. This version does not take over running
-DHCPv6 or RA services, request a prefix from the ISP or install delegated routes.
+For `kea6` and `radvd`, publish private files first. Enable each
+[deployment](../../../docs/service-ipv6.md#deploying-independent-ipv6-services)
+separately and check the live service before proceeding. To install routes
+for downstream delegations, [bind the downstream routers](../../../docs/delegated-prefixes.md)
+and verify `gaosense-gateway pd_status`. ISP prefix acquisition stays outside
+the gateway.
 
 Use one enabled static LAN or OPT assignment per DHCP profile and supply
 an empty array for unused reservations. Keep reservations outside all

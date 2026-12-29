@@ -13,6 +13,7 @@ defmodule GaoSenseWeb.OperatorApproval do
       autocomplete="off"
     >
       <input type="hidden" name="nonce" value={@gate.nonce} />
+      {render_slot(assigns[:inner_block] || [])}
       <label>
         Change password
         <input

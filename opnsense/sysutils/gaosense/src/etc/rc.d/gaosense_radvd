@@ -1,0 +1,14 @@
+#!/bin/sh
+# PROVIDE: gaosense_radvd
+# REQUIRE: NETWORKING LOGIN gaosense_gateway gaosense_kea6
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name=gaosense_radvd
+rcvar=gaosense_radvd_enable
+gs_service=radvd
+. /usr/local/libexec/gaosense-ipv6
+load_rc_config "$name"
+: "${gaosense_radvd_enable:=NO}"
+run_rc_command "$1"

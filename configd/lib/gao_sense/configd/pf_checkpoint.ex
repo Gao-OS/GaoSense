@@ -1,10 +1,13 @@
 defmodule GaoSense.Configd.PFCheckpoint do
   @moduledoc """
-  One private, atomic checkpoint for the current and previous programs.
+  One private, atomic checkpoint for the eight most recent distinct programs.
+  Current and undo always occupy the first two positions.
   Publishing this file confirms a PF transaction. A lost watchdog reply
   can be resolved by comparing the pending operation with this file.
   """
-  alias GaoSense.Configd.PFAnchor
+  alias GaoSense.Configd.{PFAnchor, PFPreviewCLI, PrivateFiles}
+  @keep 8
+  @max_bytes 4_200_000
   import Bitwise, only: [band: 2]
   import GaoSense.Configd.PFPreviewCLI, only: [digest: 1]
 
@@ -55,22 +58,32 @@ defmodule GaoSense.Configd.PFCheckpoint do
   defp sync_result({:ok, :ok}), do: :ok
   defp sync_result(_), do: {:error, :storage}
 
-  def load(%{uid: uid} = store) do
+  # Keep the boot and undo interfaces unchanged. GPF1 is upgraded only by
+  # the next successful confirmation, never by a read, preview or trial.
+  def load(store) do
+    case archive(store) do
+      {:ok, {op, [body, previous | _]}} -> {:ok, {op, body, previous}}
+      {:ok, nil} -> {:ok, nil}
+      error -> error
+    end
+  end
+
+  defp archive(%{uid: uid} = store) do
     with :ok <- directory(store) do
-      case File.lstat(path(store)) do
-        {:error, :enoent} ->
+      case PrivateFiles.read(path(store), uid, @max_bytes) do
+        :missing ->
           {:ok, nil}
 
-        {:ok, %{type: :regular, uid: ^uid, links: 1, mode: m, size: n}}
-        when band(m, 0o7777) == 0o600 and n in 37..1_100_000 ->
-          {:ok, <<"GPF1", check::binary-size(32), bytes::binary>>} = File.read(path(store))
+        {:ok, <<version::binary-size(4), check::binary-size(32), bytes::binary>>} ->
           ^check = :crypto.hash(:sha256, bytes)
-          [op, active, previous] = JSON.decode!(bytes)
+          {op, entries} = decode(version, JSON.decode!(bytes))
           :ok = PFAnchor.validate(op)
-          body = Base.decode64!(active)
-          prior = Base.decode64!(previous)
-          true = valid?(op, body, prior)
-          {:ok, {op, body, prior}}
+          true = length(entries) in 2..@keep
+          [body, previous | _] = programs = Enum.map(entries, &Base.decode64!/1)
+          true = valid?(op, body, previous)
+          true = Enum.all?(programs, &(byte_size(&1) in 1..393_216))
+          true = programs == Enum.uniq(programs)
+          {:ok, {op, programs}}
 
         _ ->
           {:error, :storage}
@@ -78,6 +91,32 @@ defmodule GaoSense.Configd.PFCheckpoint do
     end
   rescue
     _ -> {:error, :storage}
+  end
+
+  defp decode("GPF1", [op, body, prior]), do: {op, [body, prior]}
+  defp decode("GPF2", [op, entries]), do: {op, entries}
+
+  defp checked(store, last) do
+    case archive(store) do
+      {:ok, nil} when is_nil(last) -> {:ok, []}
+      {:ok, {^last, entries}} -> {:ok, entries}
+      _ -> {:error, :storage}
+    end
+  end
+
+  def history(store, last) do
+    with {:ok, entries} <- checked(store, last) do
+      {:ok, Enum.map(entries, &PFPreviewCLI.describe/1)}
+    end
+  end
+
+  def version(store, last, key) do
+    with {:ok, entries} <- checked(store, last) do
+      case Enum.find(entries, &(digest(&1) == key)) do
+        nil -> {:error, :no_snapshot}
+        bytes -> {:ok, bytes}
+      end
+    end
   end
 
   defp valid?(op, active, previous) do
@@ -108,10 +147,15 @@ defmodule GaoSense.Configd.PFCheckpoint do
 
     try do
       with :ok <- PFAnchor.validate(op),
-           true <- valid?(op, active, previous) and matches?(store, last),
-           data = JSON.encode!([op, Base.encode64(active), Base.encode64(previous)]),
-           :ok <- write(tmp, <<"GPF1", :crypto.hash(:sha256, data)::binary, data::binary>>),
-           true <- matches?(store, last) and valid.(),
+           true <- valid?(op, active, previous),
+           {:ok, entries} <- checked(store, last),
+           true <- entries == [] or hd(entries) == previous,
+           programs = [active, previous | entries] |> Enum.uniq() |> Enum.take(@keep),
+           data = JSON.encode!([op, Enum.map(programs, &Base.encode64/1)]),
+           true <- byte_size(data) + 36 <= @max_bytes,
+           :ok <- write(tmp, <<"GPF2", :crypto.hash(:sha256, data)::binary, data::binary>>),
+           {:ok, ^entries} <- checked(store, last),
+           true <- valid.(),
            :ok <- File.rename(tmp, file) do
         if sync(store.dir) == :ok, do: :published, else: :uncertain
       else

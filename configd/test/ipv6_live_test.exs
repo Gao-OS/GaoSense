@@ -1,0 +1,268 @@
+defmodule GaoSense.Configd.IPv6LiveTest do
+  use ExUnit.Case, async: true
+  alias GaoSense.Configd.{IPv6Live, PrivateFiles, ProfileDeploy, ProfileStore}
+
+  @moduletag :tmp_dir
+  @xml """
+  <opnsense><interfaces>
+    <lan><enable/><if>vtnet6</if><ipaddrv6>2001:db8:6::1</ipaddrv6><subnetv6>64</subnetv6></lan>
+  </interfaces></opnsense>
+  """
+  @interfaces """
+  vtnet6: flags=1008843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST,LOWER_UP> metric 0 mtu 1500
+  \tether 52:54:00:12:00:07
+  \tinet 198.18.0.1/24 broadcast 198.18.0.255
+  \tinet6 fe80::123%vtnet6 prefixlen 64 scopeid 0x7
+  \tinet6 2001:db8:6::1 prefixlen 64
+  """
+  @kea %{
+    "interface" => "lan",
+    "lease" => "3600",
+    "dhcp6" => [
+      %{"start" => "2001:db8:6::100", "end" => "2001:db8:6::1ff", "dns" => "2001:db8:6::53"}
+    ],
+    "delegation" => [%{"prefix" => "2001:db8:7::", "length" => "56", "size" => "64"}]
+  }
+  @ra %{"interface" => "lan", "mode" => "managed", "dns6" => "2001:db8:6::53"}
+  @profiles [
+    {"kea6", @kea, %{@kea | "lease" => "7200"}},
+    {"radvd", @ra, %{@ra | "mode" => "slaac"}}
+  ]
+
+  defp run(:dhcp6_interfaces), do: {:ok, Process.get(:interfaces, @interfaces)}
+  defp run(:ipv6_forwarding), do: {:ok, Process.get(:forwarding, "1")}
+  defp run(:kea6_process), do: {:ok, Process.get("kea6", "")}
+  defp run(:radvd_process), do: {:ok, Process.get("radvd", "")}
+
+  defp run(:dhcp6_listeners) do
+    pid = Process.get(:listener, Process.get("kea6", ""))
+    row = if pid == "", do: "", else: "root kea-dhcp6 #{pid} 8 udp6 *:547 *:*\n"
+    {:ok, "USER COMMAND PID FD PROTO LOCAL ADDRESS FOREIGN ADDRESS\n" <> row}
+  end
+
+  defp run({:ipv6, name, "onestatus"}), do: {:ok, Process.get(name)}
+
+  defp run({:ipv6, name, "onestart"}) do
+    send(self(), {:start, name})
+
+    if Process.delete(:fail_start) do
+      {:error, :unavailable}
+    else
+      Process.put(name, "82")
+      {:ok, "started"}
+    end
+  end
+
+  defp run({:ipv6, name, "onestop"}) do
+    send(self(), {:stop, name})
+    Process.delete(name)
+    {:ok, "stopped"}
+  end
+
+  setup %{tmp_dir: temp} do
+    uid = File.stat!(temp).uid
+
+    store = %{
+      dir: Path.join(temp, "profiles"),
+      uid: uid,
+      read: fn -> {:ok, Process.get(:xml, @xml)} end,
+      check: fn _, _ -> :ok end,
+      live: %{},
+      ipv6: %{
+        run: &run/1,
+        authorize: fn _, _ -> {:ok, "binary"} end,
+        idle: fn _ -> not Process.get(:stale, false) end,
+        owner: fn _ -> {:ok, "82"} end,
+        health: fn _, _ -> Process.get(:health, :ok) end,
+        wait: fn callback, _ -> callback.() end
+      }
+    }
+
+    %{store: store}
+  end
+
+  defp req(store, args), do: ProfileStore.request(store, args, nil, :local)
+
+  defp save(store, name, data) do
+    json = JSON.encode!(data)
+    assert {:ok, %{sha256: sha}} = req(store, ["profile_plan", name, json])
+    assert {:ok, _} = req(store, ["profile_publish", name, sha, json])
+    PrivateFiles.replace(Path.join([store.dir, name, "enable-live"]), name <> "-v1\n")
+  end
+
+  defp plan(store, name) do
+    assert {:ok, %{sha256: sha}} = req(store, ["profile_preview", name])
+    ["profile_deploy", name, sha]
+  end
+
+  test "independent deployment, restart compensation and persistent committed source", %{
+    store: store
+  } do
+    for {name, first, second} <- @profiles do
+      :ok = save(store, name, first)
+      request = plan(store, name)
+      assert {:ok, %{status: "running", service: ^name}} = req(store, request)
+      assert_received {:start, ^name}
+      dir = Path.join(store.dir, name)
+      original = File.read!(Path.join(dir, "current.conf"))
+      runtime = IPv6Live.runtime(name, original)
+      assert File.read!(Path.join(dir, "active.conf")) == runtime
+      assert {name, :ok} in ProfileDeploy.observed(store)
+
+      if name == "kea6" do
+        %{"Dhcp6" => dhcp} = JSON.decode!(runtime)
+        assert dhcp["control-socket"]["socket-name"] == "/var/run/kea/kea6-ctrl-socket"
+        assert dhcp["lease-database"]["name"] == "/var/db/kea/gaosense-leases6.csv"
+
+        assert hd(dhcp["subnet6"])["pd-pools"] == [
+                 %{"prefix" => "2001:db8:7::", "prefix-len" => 56, "delegated-len" => 64}
+               ]
+      end
+
+      :ok = save(store, name, second)
+      request = plan(store, name)
+      Process.put(:fail_start, true)
+      assert {:error, :rolled_back} = req(store, request)
+      assert_received {:stop, ^name}
+      assert_received {:start, ^name}
+      assert_received {:start, ^name}
+      assert File.read!(Path.join(dir, "active.conf")) == runtime
+      assert Process.get(name) == "82"
+      refute ProfileDeploy.pending?(store)
+      assert {:ok, _} = req(store, request)
+      assert File.read!(Path.join(dir, "active.conf")) != runtime
+    end
+
+    refute ProfileDeploy.compatible_dhcp?(store, String.replace(@xml, "vtnet6", "vtnet7"))
+  end
+
+  test "foreign or ambiguous daemons, listeners and changed bindings block before any stop", %{
+    store: store
+  } do
+    for {name, data, _} <- @profiles do
+      :ok = save(store, name, data)
+      request = plan(store, name)
+
+      for {key, value} <- [
+            {name, "17"},
+            {name, "82\n17"},
+            {:stale, true},
+            {:interfaces, String.replace(@interfaces, "2001:db8:6::1", "2001:db8:6::2")},
+            {:interfaces,
+             String.replace(@interfaces, "6::1 prefixlen 64", "6::1 prefixlen 64 tentative")},
+            {:interfaces, String.replace(@interfaces, "fe80::", "fd00::")},
+            {:interfaces, String.replace(@interfaces, "52:54:00", "02:02:02")},
+            {:xml,
+             String.replace(
+               @xml,
+               "</opnsense>",
+               "<dnsmasq><enable>1</enable></dnsmasq></opnsense>"
+             )},
+            if(name == "kea6", do: {:listener, "17"}, else: {:forwarding, "0"})
+          ] do
+        Process.put(key, value)
+        assert {:error, _} = req(store, request)
+        Process.delete(key)
+      end
+    end
+
+    refute_received {:stop, _}
+    refute_received {:start, _}
+  end
+
+  test "failed health checks compensate a first install and leave no socket owner", %{
+    store: store
+  } do
+    for {name, data, _} <- @profiles do
+      :ok = save(store, name, data)
+      Process.put(:health, {:error, :unavailable})
+      assert {:error, :rolled_back} = req(store, plan(store, name))
+      assert_received {:start, ^name}
+      assert_received {:stop, ^name}
+      refute File.exists?(Path.join([store.dir, name, "active.conf"]))
+      refute ProfileDeploy.pending?(store)
+    end
+  end
+
+  test "startup retains the undo journal on unknown ownership and safely retries", %{store: store} do
+    for {name, data, _} <- @profiles do
+      :ok = save(store, name, data)
+      dir = Path.join(store.dir, name)
+      new = File.read!(Path.join(dir, "current.conf"))
+      path = Path.join(dir, "active.conf")
+      runtime = IPv6Live.runtime(name, new)
+
+      :ok =
+        PrivateFiles.replace(
+          Path.join(store.dir, "transaction.json"),
+          JSON.encode!([%{name: name, old: "", new: new}])
+        )
+
+      :ok = PrivateFiles.replace(path, runtime)
+      Process.put(name, "17")
+      assert {:error, :unconfirmed} = ProfileDeploy.recover(store, nil)
+      assert ProfileDeploy.pending?(store)
+      refute_received {:stop, ^name}
+      Process.put(name, "82")
+      :ok = PrivateFiles.replace(path, "foreign")
+      assert {:error, :unconfirmed} = ProfileDeploy.recover(store, nil)
+      refute_received {:stop, ^name}
+      :ok = PrivateFiles.replace(path, runtime)
+      assert :ok = ProfileDeploy.recover(store, nil)
+      assert_received {:stop, ^name}
+      refute ProfileDeploy.pending?(store)
+      refute File.exists?(path)
+    end
+  end
+
+  test "boot and live lease reads require the same committed, healthy and reproducible service",
+       %{store: store} do
+    for {name, first, second} <- @profiles do
+      :ok = save(store, name, first)
+      assert {:ok, _} = req(store, plan(store, name))
+      dir = Path.join(store.dir, name)
+      active = File.read!(Path.join(dir, "current.conf"))
+      [source] = Path.wildcard(Path.join(dir, "source-*.json"))
+      :ok = save(store, name, second)
+      File.rm!(Path.join(dir, "enable-live"))
+      check = &IPv6Live.committed(store, name, &1)
+      assert {:ok, ^active} = check.(:running)
+      assert {:error, _} = check.(:stopped)
+      Process.put(:health, {:error, :unavailable})
+      assert {:error, _} = check.(:running)
+      Process.delete(:health)
+      Process.delete(name)
+      assert {:ok, ^active} = check.(:stopped)
+      assert {:error, _} = check.(:running)
+
+      pending = Path.join(store.dir, "transaction.json")
+      :ok = PrivateFiles.replace(pending, "[]")
+      assert {:error, _} = check.(:stopped)
+      File.rm!(pending)
+      path = Path.join(dir, "active.conf")
+      :ok = PrivateFiles.replace(path, "unknown")
+      assert {:error, _} = check.(:stopped)
+      :ok = PrivateFiles.replace(path, IPv6Live.runtime(name, active))
+      assert {:ok, ^active} = check.(:stopped)
+      File.rm!(source)
+      assert {:error, _} = check.(:stopped)
+      Process.put(name, "82")
+      :ok = PrivateFiles.replace(Path.join(dir, "enable-live"), name <> "-v1\n")
+      assert {:error, _} = req(store, ["profile_preview", name])
+      refute_received {:stop, ^name}
+    end
+  end
+
+  test "publication history pruning retains the active profile's source", %{store: store} do
+    :ok = save(store, "kea6", @kea)
+    assert {:ok, _} = req(store, plan(store, "kea6"))
+
+    for seconds <- 3601..3618 do
+      :ok = save(store, "kea6", %{@kea | "lease" => Integer.to_string(seconds)})
+    end
+
+    assert {:ok, %{revisions: revisions}} = req(store, ~w(profile_history kea6))
+    assert length(revisions) == 16
+    assert ProfileDeploy.compatible_dhcp?(store, @xml)
+  end
+end

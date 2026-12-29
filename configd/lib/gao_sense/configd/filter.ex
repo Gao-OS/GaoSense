@@ -27,6 +27,10 @@ defmodule GaoSense.Configd.Filter do
     end
   end
 
+  @doc false
+  def sample(group, definitions),
+    do: GaoSense.Configd.Published.sample(group, definitions, &run/1)
+
   # Publication is deliberately outside both the action registry and invoke/4.
   defp operation("publish", [group], definitions),
     do: GaoSense.Configd.Published.publish(group, definitions, &run/1)
@@ -34,9 +38,9 @@ defmodule GaoSense.Configd.Filter do
   defp operation(name, args, definitions), do: invoke(name, args, definitions, &run/1)
 
   @doc false
-  def invoke("interface.show.bpf" = name, [], definitions, _) do
+  def invoke("interface.show.bpf" = name, [], definitions, probe) do
     case Actions.mode(name, definitions[name]) do
-      :local -> GaoSense.Configd.InterfaceExtra.bpf()
+      :native -> GaoSense.Configd.InterfaceExtra.bpf(probe)
       _ -> {:error, :denied}
     end
   end
@@ -48,6 +52,7 @@ defmodule GaoSense.Configd.Filter do
                 :published,
                 :firmware_cache,
                 :review,
+                :transition,
                 :report,
                 :observation,
                 :passive,
@@ -82,6 +87,9 @@ defmodule GaoSense.Configd.Filter do
           :change_impact ->
             GaoSense.Configd.ChangeImpact.dispatch(name, args, probe)
 
+          :transition ->
+            GaoSense.Configd.TransitionReview.dispatch(name, args, probe)
+
           :review ->
             GaoSense.Configd.MaintenanceReview.dispatch(name, args, probe)
 
@@ -92,6 +100,10 @@ defmodule GaoSense.Configd.Filter do
             GaoSense.Configd.RetentionPlan.dispatch(name, args, probe)
 
           :observation when name in ~w(firmware.health firmware.running) ->
+            GaoSense.Configd.ReportRead.dispatch(name, args, probe)
+
+          :published
+          when name in ~w(ipsec.list.sad ipsec.get.swanctl monit.fetch openvpn.connections) ->
             GaoSense.Configd.ReportRead.dispatch(name, args, probe)
 
           :report ->
@@ -201,6 +213,7 @@ defmodule GaoSense.Configd.Filter do
   defp states(probe), do: FilterData.states(probe.(~w(-v -s states)))
   defp rules(probe), do: FilterData.rules(probe.(~w(-v -s rules)))
 
+  defp run(:bpf), do: GaoSense.Configd.Probe.run(:bpf)
   defp run(source) when not is_list(source), do: GaoSense.Configd.Inspection.read(source)
 
   defp run(argv) do

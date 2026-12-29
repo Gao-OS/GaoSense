@@ -10,7 +10,8 @@ defmodule GaoSense.Configd.LiveCommand do
   @defs "/usr/local/opnsense/service/conf"
   @path "/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin"
 
-  def authorized(name) when name in ~w(unbound.restart kea.start kea.restart) do
+  def authorized(name)
+      when name in ~w(unbound.restart kea.start kea.restart radvd.start radvd.restart) do
     with {:ok, all} <- Import.inventory(@defs),
          true <- Services.authorized?(name, all[name]) do
       :ok
@@ -36,6 +37,18 @@ defmodule GaoSense.Configd.LiveCommand do
   def run(:dhcp), do: execute("/usr/bin/sockstat", ~w(-4 -l -P udp -p 67), "3")
   def run(:dhcp6_listeners), do: execute("/usr/bin/sockstat", ~w(-6 -l -P udp -p 547), "3")
   def run(:dhcp6_interfaces), do: execute("/sbin/ifconfig", ~w(-f inet:cidr -a), "3")
+  def run(:radvd_process), do: execute("/bin/pgrep", ~w(-x radvd), "3")
+  def run(:ipv6_forwarding), do: execute("/sbin/sysctl", ~w(-n net.inet6.ip6.forwarding), "3")
+
+  def run({:ipv6, name, op}) when name in ~w(kea6 radvd) and op in ~w(onestart onestop onestatus),
+    do:
+      execute(
+        "/usr/local/etc/rc.d/gaosense_" <> name,
+        [op],
+        if(op == "onestatus", do: "3", else: "18"),
+        op != "onestatus"
+      )
+
   def run(:kea6_process), do: execute("/bin/pgrep", ~w(-x kea-dhcp6), "3")
   def run(:kea_process), do: execute("/bin/pgrep", ~w(-x kea-dhcp4), "3")
 

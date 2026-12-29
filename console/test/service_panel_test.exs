@@ -288,7 +288,7 @@ defmodule GaoSenseWeb.ServicePanelTest do
     assert section(result, "leases").assigns.profile == "dnsmasq"
   end
 
-  test "router advertisements expose only typed fields and stay out of live deployments", %{
+  test "router advertisements expose only typed fields and honor the operator marker", %{
     panel: p
   } do
     ra = event(p, "profile", %{"profile" => "radvd"})
@@ -305,7 +305,7 @@ defmodule GaoSenseWeb.ServicePanelTest do
       refute review(ra, bad).assigns.review
     end
 
-    assert {:ok, %{deployable: false, fields: ^params}} =
+    assert {:ok, %{deployable: true, fields: ^params}} =
              GaoSenseWeb.ServicePlan.decode(["profile_history", "radvd"], %{
                "service" => "radvd",
                "current" => "interface igb0 {}",
@@ -719,12 +719,28 @@ defmodule GaoSenseWeb.ServicePanelTest do
   end
 
   test "the selected private profile determines the approved service", %{panel: p} do
-    for data <- [@unbound, %{@saved | "service" => "kea"}] do
+    pool6 = %{"start" => "2001:db8:1::100", "end" => "2001:db8:1::1ff", "dns" => "2001:db8:1::53"}
+    kea6 = %{"interface" => "lan", "lease" => "3600", "dhcp6" => [pool6], "delegation" => []}
+    ra = %{"interface" => "lan", "dns6" => "2001:db8:1::53", "mode" => "managed"}
+
+    for data <- [
+          @unbound,
+          %{@saved | "service" => "kea"},
+          %{@saved | "service" => "kea6", "params" => kea6},
+          %{@saved | "service" => "radvd", "params" => ra}
+        ] do
       name = data["service"]
       pending = p |> from_versions(data) |> event("deploy", %{})
 
-      assert render(pending) =~
-               if(name == "kea", do: "exclusive lab mode", else: "local DNS answers")
+      warning =
+        case name do
+          "kea" -> "exclusive lab mode"
+          "unbound" -> "local DNS answers"
+          "kea6" -> "exclusive control of DHCPv6"
+          "radvd" -> "default router"
+        end
+
+      assert render(pending) =~ warning
 
       reading = approve(pending, "profile_preview")
 

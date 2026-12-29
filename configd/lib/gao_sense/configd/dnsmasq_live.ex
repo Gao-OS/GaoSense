@@ -124,7 +124,10 @@ defmodule GaoSense.Configd.DnsmasqLive do
   # Kea may listen through BPF without exposing a UDP socket.
   defp exclusive?(sub) do
     root = Path.dirname(sub.dir)
-    File.lstat(Path.join([root, "kea", "active.conf"])) == {:error, :enoent}
+
+    Enum.all?(~w(kea kea6 radvd), fn name ->
+      File.lstat(Path.join([root, name, "active.conf"])) == {:error, :enoent}
+    end)
   end
 
   # Reject foreign fragments and symlinks. Scope the preflight to the stock

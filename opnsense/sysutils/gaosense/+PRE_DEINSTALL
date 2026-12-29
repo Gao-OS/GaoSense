@@ -6,13 +6,13 @@ if [ -x "$guard" ] && "$guard" onestatus >/dev/null; then
     "$guard" onestop || exit 1
 fi
 result=0
-for rc in /usr/local/etc/rc.d/gaosense_kea /usr/local/etc/rc.d/gaosense /usr/local/etc/rc.d/gaosense_configd; do
+for rc in /usr/local/etc/rc.d/gaosense_radvd /usr/local/etc/rc.d/gaosense_kea6 /usr/local/etc/rc.d/gaosense_kea /usr/local/etc/rc.d/gaosense /usr/local/etc/rc.d/gaosense_configd; do
     if [ -x "$rc" ] && "$rc" onestatus >/dev/null; then
         "$rc" onestop || result=1
     fi
 done
 # Drop root-published report snapshots before a service GID can be reused.
-for report in pf policy unbound; do
+for report in pf policy unbound gateways bpf ipsec pools spd tunnels wireguard openvpn monit monitor netflow shaper syslog zfs; do
     rm -f "/var/run/gaosense-reports-$report.json" || result=1
 done
 exit "$result"

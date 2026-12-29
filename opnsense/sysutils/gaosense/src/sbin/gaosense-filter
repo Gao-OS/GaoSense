@@ -2,7 +2,7 @@
 # Local diagnostics and optional publication of bounded report snapshots.
 set -eu
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ "$(/usr/bin/id -u)" != 0 ]; then
-    echo 'Usage as root: gaosense-filter ACTION [ARG] | publish pf|policy|unbound' >&2
+    echo 'Usage as root: gaosense-filter ACTION [ARG] | publish GROUP' >&2
     exit 64
 fi
 cd /

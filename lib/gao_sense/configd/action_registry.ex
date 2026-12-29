@@ -164,7 +164,8 @@ defmodule GaoSense.Configd.ActionRegistry do
                }}
             end)
 
-  @additional GaoSense.Configd.InterfaceRegistry.definitions() ++
+  @additional GaoSense.Configd.TransitionRegistry.definitions() ++
+                GaoSense.Configd.InterfaceRegistry.definitions() ++
                 GaoSense.Configd.FilterRegistry.definitions() ++
                 GaoSense.Configd.InspectionRegistry.definitions() ++
                 GaoSense.Configd.ApplianceRegistry.definitions() ++
@@ -224,6 +225,7 @@ defmodule GaoSense.Configd.ActionRegistry do
   # additionally require a byte-identical stock source file and the existing
   # root CLI or separately authenticated, allowlisted watchdog operation.
   @legacy_group ~w(
+    ipsec.disconnect unbound.dnsblquick
     ipfw.flush netflow.flush syslog.reset system.clear.log
     openssh.stop openvpn.stop wireguard.stop ids.drop.alertlog system.flush.config_history unbound.qstats.reset kea.delete.lease
     captiveportal.stop dnsmasq.stop filter.add.table filter.delete.table

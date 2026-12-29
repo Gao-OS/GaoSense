@@ -1,0 +1,83 @@
+#!/bin/sh
+# Common rc.subr implementation sourced by the two private IPv6 services.
+case "$gs_service" in
+    kea6) gs_exec=kea-dhcp6 ;;
+    radvd) gs_exec=radvd ;;
+    *) exit 1 ;;
+esac
+
+command=/usr/sbin/daemon
+pidfile="/var/run/gaosense-$gs_service.pid"
+start_cmd=gaosense_ipv6_start
+stop_cmd=gaosense_ipv6_stop
+gs_requested=${1:-}
+
+# Startup outside an in-flight watchdog transaction accepts only a
+# committed profile which still reproduces from the current XML.
+gaosense_ipv6_check()
+(
+    set -eu
+    temp=$(/usr/bin/mktemp -d /var/run/gaosense-ipv6.XXXXXXXX)
+    trap '/bin/rm -rf "$temp"' EXIT
+    cookie=$(/usr/bin/hexdump -v -n 32 -e '1/1 "%02x"' /dev/urandom)
+    [ "${#cookie}" -eq 64 ] || exit 1
+    /usr/bin/env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin HOME=/nonexistent \
+        LANG=C.UTF-8 LC_ALL=C.UTF-8 ERL_FLAGS='+S 2:2 +fnu' \
+        ERL_CRASH_DUMP_SECONDS=0 ERL_CRASH_DUMP=/dev/null RELEASE_DISTRIBUTION=none \
+        RELEASE_TMP="$temp" RELEASE_COOKIE="$cookie" GS_SERVICE="$gs_service" \
+        /usr/local/libexec/gaosense-configd/bin/gao_sense_configd eval \
+        'unless GaoSense.Configd.IPv6Live.boot_safe?(System.fetch_env!("GS_SERVICE")), do: System.halt(1)'
+)
+
+gaosense_ipv6_file()
+{
+    [ -f "$1" ] && [ ! -L "$1" ] && [ "$(/usr/bin/stat -f '%u:%Lp:%l' "$1")" = 0:600:1 ]
+}
+
+gaosense_ipv6_start()
+(
+    set -eu
+    cd /
+    umask 077
+    ulimit -c 0
+    root=/usr/local/etc/gaosense-services
+    active="$root/$gs_service/active.conf"
+    for dir in "$root" "$root/$gs_service"; do
+        [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(/usr/bin/stat -f '%u:%Lp' "$dir")" = 0:700 ] || exit 1
+    done
+    gaosense_ipv6_file "$active" || exit 1
+    if [ "$gs_requested" != onestart ] || ! gaosense_ipv6_file "$root/transaction.json"; then
+        gaosense_ipv6_check || exit 1
+    fi
+    if /bin/pgrep -x "$gs_exec" >/dev/null; then exit 1; else [ "$?" -eq 1 ] || exit 1; fi
+    case "$gs_service" in
+        kea6)
+            for dir in /var/db/kea /var/run/kea; do
+                [ -d "$dir" ] || /bin/mkdir -m 0750 "$dir"
+                [ ! -L "$dir" ] || exit 1
+                case "$(/usr/bin/stat -f '%u:%Lp' "$dir")" in
+                    0:700|0:750|0:755) ;;
+                    *) exit 1 ;;
+                esac
+            done
+            [ ! -e /var/run/kea/kea6-ctrl-socket ] && [ ! -L /var/run/kea/kea6-ctrl-socket ] || exit 1
+            rows=$(/usr/bin/sockstat -6 -l -P udp -p 547)
+            [ "$(printf '%s\n' "$rows" | /usr/bin/awk '$5=="udp6" {n++} END {print n+0}')" = 0 ] || exit 1
+            set -- /usr/local/sbin/kea-dhcp6 -c "$active"
+            ;;
+        radvd)
+            [ "$(/sbin/sysctl -n net.inet6.ip6.forwarding)" = 1 ] || exit 1
+            set -- /usr/local/sbin/radvd -n -p /var/run/gaosense-radvd-service.pid -C "$active" -m syslog
+            ;;
+    esac
+    exec /usr/bin/env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin \
+        /usr/sbin/daemon -cf -S -T "gaosense-$gs_service" -P "$pidfile" \
+        -p "/var/run/gaosense-$gs_service-child.pid" "$@"
+)
+
+gaosense_ipv6_stop()
+{
+    [ -n "$rc_pid" ] || return 0
+    /bin/pkill -TERM -L -F "$pidfile" -x daemon || return 1
+    /bin/pwait -t 12 "$rc_pid"
+}

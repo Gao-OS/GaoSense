@@ -54,7 +54,11 @@ defmodule GaoSense.Configd.ReportActionsTest do
           assert {:error, :invalid_parameters} = Filter.invoke(name, [arg], defs, no_read)
         end
       else
-        if GaoSense.Configd.ActionRegistry.lookup(name).handler in [:observation, :passive] do
+        if GaoSense.Configd.ActionRegistry.lookup(name).handler in [
+             :observation,
+             :passive,
+             :published
+           ] do
           assert {:error, :invalid_parameters} = Filter.invoke(name, ["--reset"], defs, no_read)
         else
           assert {:error, :denied} = Filter.invoke(name, [], defs, no_read)
@@ -104,7 +108,7 @@ defmodule GaoSense.Configd.ReportActionsTest do
     assert product == %{"product_version" => "26.7.1_2"}
 
     assert {:error, :invalid_parameters} =
-             CatalogRead.invoke("firmware.license", ["opnsense"], read)
+             CatalogRead.invoke("firmware.license", ["../opnsense"], read)
   end
 
   test "downloadable IDS files skip dependencies, retired rules, data and invalid names" do

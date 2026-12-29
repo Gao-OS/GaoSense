@@ -171,7 +171,8 @@ defmodule GaoSense.Configd.Client do
     end
   end
 
-  defp diagnostic(name, %{"value" => value, "sampled_at" => time}) when not is_nil(value) do
+  defp diagnostic(name, %{"value" => value, "sampled_at" => time} = response)
+       when not is_nil(value) do
     data =
       case name do
         "interface.show.interfaces" -> counters(value)
@@ -179,7 +180,12 @@ defmodule GaoSense.Configd.Client do
         _ -> value
       end
 
-    {:ok, %{value: data, sampled_at: DateTime.from_unix!(time, :millisecond)}}
+    sample = %{value: data, sampled_at: DateTime.from_unix!(time, :millisecond)}
+
+    case response["origin"] do
+      origin when origin in ["operator", "sampler"] -> {:ok, Map.put(sample, :origin, origin)}
+      _ -> {:ok, sample}
+    end
   end
 
   defp row(%{"name" => name, "description" => description, "status" => status})

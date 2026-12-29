@@ -254,6 +254,20 @@ defmodule GaoSense.Configd.KeaLive do
     _ -> {:error, :unavailable}
   end
 
+  @doc false
+  def lease_hook do
+    case File.lstat(@hook) do
+      {:error, :enoent} ->
+        nil
+
+      _ ->
+        target = resolve_hook!()
+        {:ok, %{type: :regular, uid: 0, mode: mode}} = File.lstat(target)
+        true = band(mode, 0o022) == 0
+        @hook
+    end
+  end
+
   defp resolve_hook! do
     directory = Path.dirname(@hook)
     {:ok, %{type: :directory, uid: 0, mode: m}} = File.lstat(directory)

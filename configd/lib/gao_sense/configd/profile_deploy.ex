@@ -8,7 +8,13 @@ defmodule GaoSense.Configd.ProfileDeploy do
   alias GaoSense.Configd.{ChangeAudit, DnsmasqLive, KeaLive, PrivateFiles, Services, UnboundLive}
   import GaoSense.Configd.PFPreviewCLI, only: [digest: 1]
 
-  @drivers %{"dnsmasq" => DnsmasqLive, "kea" => KeaLive, "unbound" => UnboundLive}
+  @drivers %{
+    "dnsmasq" => DnsmasqLive,
+    "kea" => KeaLive,
+    "unbound" => UnboundLive,
+    "kea6" => GaoSense.Configd.IPv6Live,
+    "radvd" => GaoSense.Configd.IPv6Live
+  }
   @max 16_384
   @undo "transaction.json"
 
@@ -412,7 +418,7 @@ defmodule GaoSense.Configd.ProfileDeploy do
   def observed(nil), do: []
 
   def observed(store) do
-    for name <- ~w(unbound dnsmasq kea),
+    for name <- ~w(unbound dnsmasq kea kea6 radvd),
         sub = member(store, name),
         observed = observe(sub),
         observed != :absent,
@@ -434,6 +440,14 @@ defmodule GaoSense.Configd.ProfileDeploy do
       Path.join(sub.dir, "deployment.json"),
       JSON.encode!(%{active: active, pending: nil})
     )
+  end
+
+  @doc false
+  def committed(sub) do
+    case journal(sub) do
+      {:ok, bytes, nil} -> {:ok, bytes}
+      _ -> {:error, :storage}
+    end
   end
 
   defp journal(sub) do

@@ -16,7 +16,7 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    and the stock HTTPS GUI on loopback. Verify the factory ownership
    of `/conf` and `config.xml` before import, after confirmation and on reboot.
 2. Verify the package hash on the host and again in the guest. Install it,
-   check that all three services start disabled and import the appliance's
+   check that all six services start disabled and import the appliance's
    own XML and action definitions. Run the native `interface.gateways.list`
    action on the installed XML. Start Configd and the console with
    separate locked accounts. Check the authenticated delegated page,
@@ -57,12 +57,13 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    disable both Web edit flags for the next boot.
 7. Request a clean guest reboot on the same disk. Require a new boot time,
    the confirmed address in both XML and the kernel, and automatic startup
-   of all three services. Check the kernel rule against the previous boot
+   of the console, Configd and watchdog. Check the kernel rule against the previous boot
    before issuing any operator request. Require the edit listener to be
    offline. Verify that the private profile and service and firewall
    change records survived. Check the saved Unbound revision, Dnsmasq
    fragment, live DNS response and running daemon. Trial and confirm restoration of the
-   previous empty snapshot.
+   previous empty snapshot. Inspect the saved rule by version, trial it,
+   cancel and require the empty snapshot again.
 8. Save the guest XML, check all five spare MAC addresses and assign
    the three OPT ports listed below. Stop and disable Dnsmasq, then deploy
    Unbound and standalone Kea. Inject a failed Kea start with a changed lease
@@ -73,17 +74,32 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    policy and a DNS update. Check the live results while the XML digest
    is unchanged. Confirm with one ticket. Check the saved model rows,
    file ownership and journal cleanup. Trial and confirm a static IPv6 /64 on OPT3 while retaining its IPv4 primary and host alias.
-10. Reboot with independent Kea enabled. Verify that the stock
+10. Save [Kea DHCPv6 and managed RA](service-ipv6.md) on OPT3. Check
+    validation and private publication before adding each deployment
+    marker. Start each daemon through its own approval and verify PID
+    ownership, UDP/547 and the Unix control socket. Inject a failed Radvd
+    start during an assisted-mode update. Verify the recovered managed
+    configuration by receiving a periodic advertisement on a passive
+    peer. Check the M/O flags, on-link /64 without autonomous addressing,
+    RDNSS address and both 90-second lifetimes.
+11. Seed one synthetic IA_PD lease through the isolated Kea6 control socket.
+    Pin its DUID and IAID to `2001:db8:6::2`, refresh and check the route
+    for `2001:db8:7:2::/64` in the kernel. Delete the lease and verify
+    withdrawal. This tests route installation and removal. The separate
+    [packet trial](../test/profiles) requests actual IA_NA and IA_PD leases.
+12. Reboot with independent Kea4, Kea6 and Radvd enabled. Verify that the stock
     [interface configuration](https://github.com/opnsense/core/blob/26.7/src/etc/inc/interfaces.inc)
     rebuilt the links, IP alias and static IPv6 address. Recheck DNS, DHCP, the lease view, the
-    restored PF rule and the editable policy. Compare the drift report with
+    restored PF rule and the editable policy. Recheck service ownership
+    after boot with deployment markers removed. Compare the drift report with
     the actual interfaces, PF and deployed files.
-11. Destroy only the guest VLAN and require detection without any automatic
+13. Destroy only the guest VLAN and require detection without any automatic
     repair. Review and trial its repair, then cancel and check that the VLAN
     disappears again. Review a fresh trial, confirm it and verify the VLAN
     parent, tag and drift report. The original XML digest must survive both
     trials.
-12. Stop Kea and the watchdog, remove the test links, restore the guest XML,
+14. Stop Radvd, both Kea services and the watchdog. Remove the test links,
+    restore the guest XML,
     remove managed fragments and return DHCP to Dnsmasq. Remove the PF opt-in
     marker and reload the stock rules. Verify the hooks are gone. Uninstall
     the package and recheck the LAN, stock configd, PF and the GUI.
@@ -122,9 +138,10 @@ with mode 0640.
 For live packet tests, see the separate FreeBSD VNET checks for
 [managed PF traffic](../test/freebsd/pf_preview.sh) and
 [network rollback](../test/freebsd/gateway_checks.sh). The QEMU guest
-has one isolated hub per interface. Only the first two hubs have private
-Unix sockets. Each spare hub has a single port and no peer.
-The DHCP client connects only to the hub identified by the guest as LAN.
+has one isolated hub per interface. The first two hubs have private Unix
+sockets. The DHCP client connects only to the hub identified by the guest
+as LAN. OPT3 has a separate private Unix socket for passive RA capture.
+Each remaining hub has one port and no peer.
 There is no TAP, routed host connection, port forward or uplink. A read-only CD carries the package and
 [guest checks](../test/opnsense/guest.sh). The [serial driver](../test/opnsense/serial.py)
 uses the factory console and prints progress markers and filtered diagnostics

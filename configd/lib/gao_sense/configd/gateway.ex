@@ -13,6 +13,7 @@ defmodule GaoSense.Configd.Gateway do
     GatewayBundle,
     GatewayDrift,
     ChangeAudit,
+    DelegatedPrefixes,
     ProfileStore,
     ProfileDeploy,
     Services,
@@ -53,7 +54,7 @@ defmodule GaoSense.Configd.Gateway do
       do: GenServer.call(pid, {{verb, :crypto.hash(:sha256, ticket)}, now(), origin}, 175_000)
 
   def request(pid, [verb | _] = args, origin)
-      when verb in ~w(profile_deploy batch_deploy profile_preview batch_preview bundle_plan bundle_trial drain),
+      when verb in ~w(profile_deploy batch_deploy profile_preview batch_preview bundle_plan bundle_trial drain pd_refresh pd_drain),
       do: GenServer.call(pid, {args, now(), origin}, 175_000)
 
   def request(pid, args, origin), do: GenServer.call(pid, {args, now(), origin}, 30_000)
@@ -68,6 +69,9 @@ defmodule GaoSense.Configd.Gateway do
       state = %{
         path: path,
         drift: GatewayDrift.init(opts),
+        pd: opts[:pd],
+        pd_status: %{status: :pending},
+        pd_paused: false,
         origin: :system,
         audit: opts[:audit],
         profiles: opts[:profiles],
@@ -100,6 +104,7 @@ defmodule GaoSense.Configd.Gateway do
       end
 
       if state.checkpoint, do: send(self(), :reconcile)
+      if state.pd, do: Process.send_after(self(), :pd_tick, 5_000)
 
       if record.pending do
         # Allow an orphaned command to reach its 2s deadline plus the
@@ -156,12 +161,41 @@ defmodule GaoSense.Configd.Gateway do
     end
   end
 
+  def handle_info(:pd_tick, s) do
+    next =
+      if s.draining or s.pd_paused or s.record.pending != nil or not s.policy_ready or
+           blocked?(s),
+         do: s,
+         else: elem(run_pd(s, :refresh), 1)
+
+    if s.pd, do: Process.send_after(self(), :pd_tick, 15_000)
+    {:noreply, next}
+  end
+
   def handle_info({:drift, event}, s), do: {:noreply, GatewayDrift.handle(event, s)}
 
   def handle_info({:DOWN, ref, :process, _, _}, s),
     do: {:noreply, GatewayDrift.handle({:down, ref}, s)}
 
   def handle_info(_, state), do: {:noreply, state}
+
+  defp run_pd(s, operation) do
+    result = DelegatedPrefixes.run(s.pd, operation)
+
+    summary =
+      case result do
+        {:ok, report} -> report
+        {:error, code} -> %{status: :error, reason: code}
+      end
+
+    next = %{
+      s
+      | pd_status: Map.put(summary, :checked_at, System.system_time(:second)),
+        pd_paused: operation == :drain
+    }
+
+    {result, next}
+  end
 
   defp active(s), do: s.record[:policy] || s.boot_policy
 
@@ -210,23 +244,44 @@ defmodule GaoSense.Configd.Gateway do
     {:reply, {:ok, info}, s}
   end
 
+  defp dispatch(["pd_status"], %{origin: :local} = s), do: {:reply, {:ok, s.pd_status}, s}
+
+  defp dispatch([op], %{origin: :local} = s) when op in ~w(pd_refresh pd_drain) do
+    cond do
+      s.draining ->
+        {:reply, {:error, :draining}, s}
+
+      s.record.pending != nil ->
+        {:reply, {:error, :busy}, s}
+
+      not s.policy_ready or blocked?(s) ->
+        {:reply, {:error, :recovery_required}, s}
+
+      true ->
+        {reply, next} = run_pd(s, if(op == "pd_refresh", do: :refresh, else: :drain))
+        {:reply, reply, next}
+    end
+  end
+
   defp dispatch(["audit"], s), do: {:reply, ChangeAudit.list(s.audit), s}
 
-  defp dispatch(["policy_current"], s) do
-    result =
-      with :ok <- available(s, Integer.to_string(s.record.revision)),
-           :ok <- allowed(s, "filter.reload"),
-           %{} = store <- s.checkpoint,
-           {:ok, {op, bytes, _}} <- PFCheckpoint.load(store),
-           true <- op == active(s),
-           {:ok, xml} <- NetworkConfig.snapshot(s.source) do
-        GaoSense.Configd.PFPreviewCLI.editable(xml, bytes)
-      else
-        {:error, _} = error -> error
-        _ -> {:error, :no_snapshot}
-      end
-
+  defp dispatch(["policy_history"], s) do
+    result = with :ok <- policy_readable(s), do: PFCheckpoint.history(s.checkpoint, active(s))
     {:reply, result, s}
+  end
+
+  defp dispatch(["policy_current"], s), do: read_version(s, active(s) && active(s)["address"])
+
+  defp dispatch(["policy_version", sha], s) when byte_size(sha) == 64,
+    do: read_version(s, sha)
+
+  # Local root only. The web editor opens a typed plan and uses the
+  # existing explicit review and digest-bound approval instead.
+  defp dispatch(["policy_trial", rev, sha], %{origin: :local} = s) when byte_size(sha) == 64 do
+    begin_trial(s, rev, fn ->
+      with {:ok, _plan, body} <- editable_version(s, sha),
+           do: prepare_policy(s, {:bundle, body})
+    end)
   end
 
   # Keep long rc.d and validator calls away from an active rollback timer.
@@ -264,7 +319,9 @@ defmodule GaoSense.Configd.Gateway do
     if s.record.pending do
       {:reply, {:error, :recovery_required}, s}
     else
-      {:reply, {:ok, :draining}, %{s | draining: true}}
+      # Even on a storage fault, leases have a bounded in-kernel expiry.
+      {_, next} = run_pd(s, :drain)
+      {:reply, {:ok, :draining}, %{next | draining: true}}
     end
   end
 
@@ -402,6 +459,26 @@ defmodule GaoSense.Configd.Gateway do
 
   defp prepared({:ok, op}), do: {:ok, op, nil}
   defp prepared(other), do: other
+
+  defp policy_readable(s) do
+    with :ok <- available(s, Integer.to_string(s.record.revision)),
+         :ok <- allowed(s, "filter.reload") do
+      if is_map(s.checkpoint), do: :ok, else: {:error, :no_snapshot}
+    end
+  end
+
+  defp editable_version(s, sha) do
+    with :ok <- policy_readable(s),
+         {:ok, bytes} <- PFCheckpoint.version(s.checkpoint, active(s), sha),
+         {:ok, xml} <- NetworkConfig.snapshot(s.source),
+         {:ok, plan} <- GaoSense.Configd.PFPreviewCLI.editable(xml, bytes),
+         do: {:ok, plan, bytes}
+  end
+
+  defp read_version(s, sha) do
+    result = with {:ok, plan, _} <- editable_version(s, sha), do: {:ok, plan}
+    {:reply, result, s}
+  end
 
   defp prepare_policy(s, request) do
     with :ok <- allowed(s, "filter.reload"),

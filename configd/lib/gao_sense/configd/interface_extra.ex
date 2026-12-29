@@ -17,7 +17,7 @@ defmodule GaoSense.Configd.InterfaceExtra do
   }
 
   # FreeBSD requires PRIV_NET_BPF even to read net.bpf.stats. Only the
-  # local operator launcher can use this entry point.
+  # local operator launcher and the optional gateway sampler use this entry point.
   def bpf, do: bpf(&Probe.run/1)
 
   @doc false

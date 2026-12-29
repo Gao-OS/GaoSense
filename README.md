@@ -55,11 +55,12 @@ All screenshots use sample data.
 
 ## OPNsense compatibility
 
-Version 0.16.0 adds [Kea DHCPv6, downstream prefix delegation and Router
-Advertisements](docs/service-ipv6.md) as private profiles. Validate and
-version the files before deployment. Kea6 and radvd activation remains
-outside the gateway watchdog. The [packet lab](test/profiles) exercises
-both daemons on an isolated link.
+Version 0.17.0 adds opt-in [Kea DHCPv6 and Router Advertisement
+deployment](docs/service-ipv6.md), recovery and [lease-driven routes for
+downstream routers](docs/delegated-prefixes.md). The [packet lab](test/profiles)
+exercises both daemons on an isolated link. The watchdog also retains
+[up to eight managed firewall versions](docs/policy-history.md).
+Back up the previous checkpoint before the first 0.17 confirmation.
 
 The [firewall editor](docs/images/policy-translations.png) tracks alias
 references through SNAT, redirects and filter rules. Review a single
@@ -124,19 +125,19 @@ Rerun `gaosense-import` after upgrading to refresh the classification of existin
 
 | [Pinned baseline](docs/action-migration.md) | Count | Scope |
 | --- | ---: | --- |
-| Native | 100 | Includes 17 [operator-published reports](opnsense/sysutils/gaosense#operator-published-reports) and three firmware cache reads. Also covers lease, IDS, NetFlow and PF data, firmware metadata, NTP and RRD reads, IDS rulesets, SSH algorithm inventory, diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
+| Native | 120 | Includes 36 [operator-published reports](opnsense/sysutils/gaosense#operator-published-reports) and three firmware cache reads. Also covers lease, IDS, NetFlow and PF data, firmware metadata, NTP and RRD reads, IDS rulesets, SSH algorithm inventory, diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
 | Partial | 34 | Socket counts, restricted arguments, single samples, catalog projection and EEx previews |
-| Local CLI | 186 | 43 service operations, 39 local reads, 97 previews and 7 gateway operations |
-| Catalog only | 46 | Browse definitions without execution |
+| Local CLI | 181 | 43 service operations, 19 local reads, 112 previews and 7 gateway operations |
+| Catalog only | 31 | Browse definitions without execution |
 
-320 of 366 baseline actions have handlers (87.4%). The 97 local previews
+335 of 366 baseline actions have handlers (91.5%). The 112 local previews
 show impact without applying changes. Local CLI counts privileged
 operations, including the subset also available through Web approvals.
 CI checks all 366 definitions and the [migration report](docs/action-migration.md).
 A [separate check](test/release_actions.exs) compares the [26.7 core tag](https://github.com/opnsense/core/tree/821598263289e177b40971600f06f5a91d9faef3/src/opnsense/service/conf/actions.d).
 Its inventory includes 352 entries in `actions.d` and seven in the parent
-`actions_service.conf`. Of those 359 definitions, 312 match handlers
-(95 native, 34 partial, 183 local). Eight registered names are absent from that release.
+`actions_service.conf`. Of those 359 definitions, 327 match handlers
+(114 native, 34 partial, 179 local). Eight registered names are absent from that release.
 Installed plugins and updates can change the on-device totals. The boot lab
 prints aggregate counts from the installed files.
 The [local operator tools](opnsense/sysutils/gaosense#local-operator-commands)

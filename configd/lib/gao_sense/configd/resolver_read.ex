@@ -83,12 +83,31 @@ defmodule GaoSense.Configd.ResolverRead do
   @doc false
   def request(family, connect) do
     {path, command} = Map.fetch!(@sockets, family)
+    query_socket(path, %{command: command}, connect)
+  end
+
+  @doc false
+  def status6 do
+    {path, _} = Map.fetch!(@sockets, :inet6)
+    query_socket(path, %{command: "status-get"}, &:gen_tcp.connect/4)
+  end
+
+  # Never enumerate a large lease database from an automatic poll.
+  @doc false
+  def delegations(duid, connect \\ &:gen_tcp.connect/4) do
+    true = Regex.match?(~r/\A[0-9a-f]{2}(?::[0-9a-f]{2}){3,127}\z/, duid)
+    {path, _} = Map.fetch!(@sockets, :inet6)
+    request = %{command: "lease6-get-by-duid", arguments: %{duid: duid}}
+    query_socket(path, request, connect)
+  end
+
+  defp query_socket(path, request, connect) do
     options = [:binary, active: false, send_timeout: 1_000]
 
     case connect.({:local, path}, 0, options, 1_000) do
       {:ok, socket} ->
         try do
-          :ok = :gen_tcp.send(socket, [JSON.encode!(%{command: command}), "\n"])
+          :ok = :gen_tcp.send(socket, [JSON.encode!(request), "\n"])
           receive_all(socket, System.monotonic_time(:millisecond) + 3_000, @limit, [])
         after
           :gen_tcp.close(socket)

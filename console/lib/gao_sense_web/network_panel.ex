@@ -126,7 +126,7 @@ defmodule GaoSenseWeb.NetworkPanel do
         candidate: if(assigns.active, do: socket.assigns.candidate),
         live: live,
         obsolete:
-          gate.working in ~w(policy_current plan bundle_plan status drift drift_refresh repair_plan) and
+          gate.working in ~w(policy_current policy_history policy_version plan bundle_plan status drift drift_refresh repair_plan) and
             (socket.assigns.obsolete or changed or not assigns.active),
         gate: gate,
         trial: if(live, do: "restore", else: socket.assigns.trial),
@@ -523,7 +523,11 @@ defmodule GaoSenseWeb.NetworkPanel do
 
         {:noreply, socket}
 
-      previous.working == "policy_current" and gate.revision != nil and match?({:ok, _}, reply) ->
+      previous.working == "policy_history" and is_list(gate.versions) ->
+        {:noreply, socket}
+
+      previous.working in ~w(policy_current policy_version) and gate.revision != nil and
+          match?({:ok, _}, reply) ->
         {:ok, %{policy: plan, digest: sha}} = reply
 
         case Plan.export(plan, socket.assigns.context.assignments) do
@@ -541,6 +545,18 @@ defmodule GaoSenseWeb.NetworkPanel do
       true ->
         {:noreply, reset(socket)}
     end
+  end
+
+  defp policy_actions(nil),
+    do: [{"policy_current", "Read confirmed policy"}, {"policy_history", "Browse versions"}]
+
+  defp policy_actions(rows) do
+    open =
+      if Enum.any?(rows, &(&1.kind == "portable")),
+        do: [{"policy_version", "Open selected version"}],
+        else: []
+
+    open ++ [{"policy_history", "Refresh versions"}]
   end
 
   defp filter_fields(%{"protocol" => protocol, "family" => family} = fields)
@@ -1016,15 +1032,36 @@ defmodule GaoSenseWeb.NetworkPanel do
               }
               class="plan-import"
             >
-              <strong>Last confirmed policy</strong>
+              <strong>Confirmed firewall policies</strong>
               <p>
-                Read the editable policy from the managed checkpoint and inspect it before replacing this draft.
+                Inspect a saved version before replacing this draft. Only portable policies can be reopened.
               </p>
-              <.approval
-                gate={@gate}
-                target={@myself}
-                actions={[{"policy_current", "Read confirmed policy"}]}
-              />
+              <.approval gate={@gate} target={@myself} actions={policy_actions(@gate.versions)}>
+                <fieldset :if={is_list(@gate.versions)} class="policy-history">
+                  <legend>Recent versions</legend>
+                  <p :if={@gate.versions == []}>No confirmed policies yet.</p>
+                  <label :for={{row, i} <- Enum.with_index(@gate.versions)}>
+                    <input
+                      type="radio"
+                      name="version"
+                      value={row.sha}
+                      disabled={row.kind != "portable"}
+                    />
+                    <span>
+                      {if i == 0, do: "Current", else: "Earlier #{i}"} ·
+                      <code title={row.sha}>{String.slice(row.sha, 0, 12)}</code>
+                      <small :if={row.kind == "portable"}>
+                        {Enum.at(row.counts, 0)} aliases · {Enum.at(row.counts, 1)} rules · {Enum.at(
+                          row.counts,
+                          2
+                        )} NAT · {Enum.at(row.counts, 3)} forwards
+                      </small>
+                      <small :if={row.kind == "empty"}>Empty anchor</small>
+                      <small :if={row.kind == "generated"}>Generated policy</small>
+                    </span>
+                  </label>
+                </fieldset>
+              </.approval>
             </div>
             <details :if={@section == "policy"} class="plan-import" id="policy-import">
               <summary>Import policy.json</summary>

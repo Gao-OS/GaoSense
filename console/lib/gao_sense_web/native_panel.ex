@@ -4,7 +4,7 @@ defmodule GaoSenseWeb.NativePanel do
   import DuskmoonPhoenix.Component.DataDisplay.Badge, only: [dm_badge: 1]
   import DuskmoonPhoenix.Component.DataDisplay.Table, only: [dm_table: 1]
 
-  alias GaoSense.Configd.{ActionRegistry, Client}
+  alias GaoSense.Configd.{ActionRegistry, Client, ReportGroups}
   alias GaoSenseWeb.Source
 
   @page_size 8
@@ -12,6 +12,7 @@ defmodule GaoSenseWeb.NativePanel do
   @labels [native: "Native", partial: "Partial", local: "Local CLI", catalog: "Catalog only"]
   @variants %{native: "success", partial: "info", local: "warning", catalog: "neutral"}
   @defaults %{
+    "firmware.license" => ["pkg"],
     "system.sysctl.values" => ["hw.ncpu,kern.ostype"],
     "interface.wlan.regdomain" => ["country"],
     "system.cpu.stream" => ["1"],
@@ -113,10 +114,16 @@ defmodule GaoSenseWeb.NativePanel do
     assign(socket, pending: nil, result: nil)
   end
 
-  defp result(name, {:ok, {:ok, %{value: value, sampled_at: %DateTime{} = time}}}) do
+  defp result(name, {:ok, {:ok, %{value: value, sampled_at: %DateTime{} = time} = sample}}) do
     case Jason.encode(value, pretty: true) do
       {:ok, json} ->
-        %{name: name, time: time, body: preview(json), truncated: byte_size(json) > @result_limit}
+        %{
+          name: name,
+          time: time,
+          origin: sample[:origin],
+          body: preview(json),
+          truncated: byte_size(json) > @result_limit
+        }
 
       _ ->
         result(name, :failed)
@@ -127,7 +134,7 @@ defmodule GaoSenseWeb.NativePanel do
     body =
       case ActionRegistry.lookup(name) do
         %{handler: :published} ->
-          "Report unavailable. Ask the operator to publish a fresh #{publication(name)} report for this import."
+          "Report unavailable. Ask the operator to publish a fresh #{ReportGroups.group(name)} report for this import or check the sampler."
 
         %{handler: :firmware_cache} ->
           "Local firmware cache unavailable. This read cannot refresh it."
@@ -155,11 +162,6 @@ defmodule GaoSenseWeb.NativePanel do
 
   defp topic(action), do: hd(String.split(action.name, ".", parts: 2))
 
-  defp publication("unbound." <> _), do: "unbound"
-  defp publication("filter.list.legacy_" <> _), do: "policy"
-  defp publication("interface.gateways.list"), do: "policy"
-  defp publication(_), do: "pf"
-
   defp hint(action) do
     case ActionRegistry.support(action) do
       :local ->
@@ -167,9 +169,16 @@ defmodule GaoSenseWeb.NativePanel do
 
       :native ->
         case ActionRegistry.lookup(action.name) do
-          %{handler: :published} -> "Published · #{publication(action.name)} · 5 min"
-          %{handler: :firmware_cache} -> "Local firmware cache"
-          _ -> nil
+          %{handler: :published} ->
+            group = ReportGroups.group(action.name)
+            limit = if ReportGroups.age_limit(group) == 300, do: "5 min", else: "30 s"
+            "Published · #{group} · #{limit}"
+
+          %{handler: :firmware_cache} ->
+            "Local firmware cache"
+
+          _ ->
+            nil
         end
 
       _ ->
@@ -181,7 +190,8 @@ defmodule GaoSenseWeb.NativePanel do
     case ActionRegistry.lookup(action.name) do
       %{handler: :gateway, source: "actions_interface.conf"} -> "XML on confirm · 60s"
       %{handler: :gateway} -> "Gateway trial · 60s"
-      %{handler: :service} -> "Service change"
+      %{handler: kind} when kind in [:service, :operator_service] -> "Service change"
+      %{handler: :transition} -> "Local preview"
       %{handler: kind} when kind in [:filter, :interface_extra] -> "Read only"
       _ -> nil
     end
@@ -257,7 +267,8 @@ defmodule GaoSenseWeb.NativePanel do
       <h3>Action definitions</h3>
       <p>
         Read a native diagnostic or try a partial implementation with preset arguments.
-        Published reports expire after five minutes. Only a local operator can refresh them.
+        Published reports expire after 30 seconds. The policy group stays valid for five minutes.
+        A local operator or the optional gateway sampler can refresh them.
       </p>
       <div class="tools">
         <div class="filters" role="group" aria-label="Action support">
@@ -345,6 +356,8 @@ defmodule GaoSenseWeb.NativePanel do
         <p :if={@pending} role="status">Reading…</p>
         <%= if @result do %>
           <p :if={@result.time}>
+            <span :if={@result[:origin] == "sampler"}>Gateway sampler · </span>
+            <span :if={@result[:origin] == "operator"}>Operator export · </span>
             Sampled {Calendar.strftime(@result.time, "%Y-%m-%d %H:%M:%S UTC")}
             <span :if={@result.truncated}> · Showing the first 8 KiB</span>
           </p>

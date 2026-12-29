@@ -209,6 +209,61 @@ defmodule GaoSenseWeb.EditTrialTest do
     assert decision(reviewed, "plan").assigns.gate.working == "plan"
   end
 
+  test "history requires per-read approval and offers only known portable versions as drafts", %{
+    panel: p,
+    state: state
+  } do
+    p = p |> ready() |> section("policy")
+    plan = submit(p, %{"action" => "pass", "port" => "443"}).assigns.plan
+    other = String.duplicate("2", 64)
+    entry = %{"sha256" => @digest, "kind" => "portable", "counts" => [0, 1, 0, 0]}
+    undo = %{"sha256" => other, "kind" => "empty", "counts" => []}
+    history = exchange(["policy_history"], [1, "ok", [undo, entry]])
+    assert {:ok, [_, _]} = history
+    assert render(p) =~ "Browse versions"
+    refute decision(p, "policy_version", %{"version" => @digest}).assigns.gate.working
+    waiting = decision(p, "policy_history")
+    p = reply(waiting, history)
+    assert render(p) =~ "Empty anchor"
+    assert render(p) =~ "Open selected version"
+    assert render(p) =~ @digest
+
+    for sha <- [other, String.duplicate("a", 64), "bad", nil] do
+      refute decision(p, "policy_version", %{"version" => sha}).assigns.gate.working
+    end
+
+    loaded = decision(p, "policy_version", %{"version" => @digest})
+    assert loaded.assigns.gate.working == "policy_version"
+    result = %{"policy" => plan, "sha256" => @digest}
+    assert {:error, :unknown} = exchange(["policy_version", other], [1, "ok", result])
+    refute reply(loaded, {:ok, %{policy: plan, digest: other}}).assigns.candidate
+    response = exchange(["policy_version", @digest], [1, "ok", result])
+    assert {:ok, %{digest: @digest}} = response
+    candidate = reply(loaded, response)
+    assert candidate.assigns.candidate.plan == plan
+    assert candidate.assigns.plan == p.assigns.plan
+    refute candidate.assigns.gate.versions
+    refute decision(candidate, "firewall").assigns.gate.working
+    refute decision(candidate, "policy_trial").assigns.gate.working
+    {:ok, away} = NetworkPanel.update(%{state | active: false}, loaded)
+    refute reply(away, response).assigns.candidate
+    changed = event(p, "change", %{"fields" => %{"port" => "22"}})
+    refute changed.assigns.gate.versions
+    refute decision(changed, "policy_version", %{"version" => @digest}).assigns.gate.working
+
+    for malformed <- [
+          [entry, entry],
+          [Map.put(entry, "extra", "private")],
+          [%{entry | "counts" => [0, 0, 0, 0]}],
+          [%{entry | "counts" => [0, 1, 0, 65]}],
+          [%{entry | "kind" => "generated"}],
+          [%{entry | "sha256" => "bad"}],
+          Enum.map(1..9, &Map.put(entry, "sha256", String.duplicate(to_string(&1), 64)))
+        ] do
+      assert {:error, :unknown} = exchange(["policy_history"], [1, "ok", malformed])
+    end
+  end
+
   test "checkpoint reads reject unconfirmed plans and unexpected fields on the wire", %{panel: p} do
     plan =
       p

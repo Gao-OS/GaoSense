@@ -198,6 +198,8 @@ defmodule GaoSense.Configd.Inspection do
   end
 
   @commands %{
+    carp_counters: ~w(/sbin/sysctl -i net.inet.carp.allow net.inet.carp.demotion),
+    connections: ~w(/usr/local/sbin/swanctl --list-conns),
     processes: ~w(/bin/ps -ax -o pid=,ucomm=),
     activity: ~w(/bin/ps -ax -o pid=,pcpu=,rss=,ucomm=),
     formats: ~w(/sbin/sysctl -aF),
@@ -290,6 +292,7 @@ defmodule GaoSense.Configd.Inspection do
     command(["/usr/local/sbin/unbound-control", "-c", "/var/unbound/unbound.conf", verb])
   end
 
+  def read({:transition, id}), do: GaoSense.Configd.TransitionReview.read(id)
   def read({:retention, id}), do: GaoSense.Configd.RetentionPlan.metadata(id)
   def read({:reporting, id}), do: GaoSense.Configd.ReportProbe.read(id, &command/1)
   def read(id), do: GaoSense.Configd.OperatorProbe.read(id, &command/1, &regular/2)

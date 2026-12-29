@@ -6,12 +6,22 @@ defmodule GaoSense.Configd.DNSBlocklist do
   """
   alias GaoSense.Configd.FilterData
 
-  def test([input], probe) when is_binary(input) and byte_size(input) in 1..254 do
+  @doc false
+  def normalize(input) when is_binary(input) and byte_size(input) in 1..254 do
     domain = input |> String.replace_suffix(".", "") |> String.downcase(:ascii)
     labels = String.split(domain, ".")
 
     unless byte_size(domain) <= 253 and Enum.all?(labels, &valid_label?/1),
       do: throw(:invalid_parameters)
+
+    domain
+  end
+
+  def normalize(_), do: throw(:invalid_parameters)
+
+  def test([input], probe) do
+    domain = normalize(input)
+    labels = String.split(domain, ".")
 
     %{"data" => entries, "config" => %{"general" => settings} = policies} =
       JSON.decode!(probe.(:dnsbl))

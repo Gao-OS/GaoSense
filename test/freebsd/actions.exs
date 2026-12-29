@@ -1,5 +1,5 @@
 # Run with the installed Client as _gaosense in the disposable appliance VM.
-alias GaoSense.Configd.{ActionRegistry, Client}
+alias GaoSense.Configd.{ActionRegistry, Client, ReportGroups}
 
 {:error, :eacces} = File.read("/conf/config.xml")
 {:error, :eacces} = File.read("/var/db/gaosense-configd/compatibility.json")
@@ -11,7 +11,7 @@ alias GaoSense.Configd.{ActionRegistry, Client}
 137 = Enum.count(actions, & &1.parameterized)
 
 counts = Enum.frequencies_by(actions, &ActionRegistry.support/1)
-%{native: 100, partial: 34, local: 186, catalog: 46} = counts
+%{native: 120, partial: 34, local: 181, catalog: 31} = counts
 IO.inspect(counts, label: "Pinned 366-action baseline")
 
 for a <- actions do
@@ -105,6 +105,7 @@ checks =
     {"netflow.aggregate.fetch", [],
      &match?(%{"samples" => [%{"incoming" => %{"packets" => 2}}]}, &1)},
     {"ntpd.status", [], &match?(%{"ntpq_servers" => [%{"stratum" => 2}]}, &1)},
+    {"firmware.license", ["pkg"], &match?([%{"license" => _, "text" => _} | _], &1)},
     {"firmware.local", [], &Enum.any?(&1, fn row -> row["name"] == "pkg" end)},
     {"firmware.health", [], &(&1["expected"] == "26.7.1_2")},
     {"firmware.running", [],
@@ -185,10 +186,14 @@ registered =
 
 # Only a disconnected VNET may gather PF data. The later check uses the
 # real fixture and this same client after publishing within that VNET.
-pf = ~w(filter.diag.info filter.diag.state_size filter.diag.table_size filter.list.tables
-        filter.list.pfsync filter.list.rule_ids filter.rule.stats)
-for name <- pf, do: {:error, :unavailable} = Client.invoke(name)
-true = Enum.sort(registered) == Enum.sort(pf ++ for({n, _, _} <- tl(checks), do: n))
+unpublished =
+  for {group, names} <- ReportGroups.groups(),
+      group not in ~w(policy unbound),
+      name <- names,
+      do: name
+
+for name <- unpublished, do: {:error, :unavailable} = Client.invoke(name)
+true = Enum.sort(registered) == Enum.sort(unpublished ++ for({n, _, _} <- tl(checks), do: n))
 
 results =
   for {name, args, check} <- checks do
@@ -196,6 +201,10 @@ results =
 
     tested =
       case result do
+        {:error, :unavailable} when name == "firmware.license" ->
+          # Packages built without license files have no readable document.
+          Path.wildcard("/usr/local/share/licenses/pkg-[0-9]*/*") == []
+
         {:error, :unavailable} when name == "openssh.query" ->
           not File.regular?("/usr/bin/ssh") and not File.regular?("/usr/local/bin/ssh")
 

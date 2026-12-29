@@ -120,6 +120,28 @@ defmodule GaoSense.Configd.PFPreviewCLI do
     end
   end
 
+  # The index reveals only counts and stable program identities. Do not
+  # compile eight policies or read private XML just to list old versions.
+  # A later open still requires full validation against today's XML.
+  def describe(bytes) do
+    sha = digest(bytes)
+
+    with [_ | _] = chunks <- for("# plan " <> part <- String.split(bytes, "\n"), do: part),
+         {:ok, json} when byte_size(json) in 1..65_536 <- Base.decode64(Enum.join(chunks)),
+         {:ok, plan} <- PFPlan.decode(json),
+         :ok <- GaoSense.FirewallPlan.validate(plan) do
+      %{
+        sha256: sha,
+        kind: "portable",
+        counts: Enum.map(~w(aliases rules nat forwards), &length(plan[&1]))
+      }
+    else
+      _ ->
+        kind = if bytes == "# Empty GaoSense anchor\n", do: "empty", else: "generated"
+        %{sha256: sha, kind: kind, counts: []}
+    end
+  end
+
   # Recover only the typed source of a confirmed portable plan. Plain
   # generated previews and arbitrary PF source are never editable input.
   def editable(xml, bytes) do

@@ -232,6 +232,80 @@ defmodule GaoSense.Configd.PFAnchorTest do
     pid
   end
 
+  @fixture Path.expand("../../test/freebsd/policy-alias.json", __DIR__)
+  @external_resource @fixture
+  @portable File.read!(@fixture)
+  test "a portable policy beyond the undo slot can be reviewed, cancelled, and re-confirmed after reboot",
+       ctx do
+    xml = """
+    <opnsense><interfaces><lan><enable/><if>igb0</if></lan>
+    <wan><enable/><if>igb1</if></wan></interfaces></opnsense>
+    """
+
+    file = Path.join(ctx.tmp_dir, "config.xml")
+    File.write!(file, xml)
+    File.chmod!(file, 0o600)
+    ctx = %{ctx | opts: Keyword.put(ctx.opts, :source, %{path: file, uid: File.stat!(file).uid})}
+    disk = store(ctx)
+
+    programs =
+      for port <- 8443..8445 do
+        json = String.replace(@portable, "8443", to_string(port))
+        {:ok, %{content: bytes}} = GaoSense.Configd.PFPreviewCLI.build(xml, json)
+        {digest(bytes), bytes}
+      end
+
+    [first, second, third] = keys = Enum.map(programs, &elem(&1, 0))
+    all = Map.new(programs)
+    Device.update(%{ctx: %{Device.ctx() | candidate: &Map.fetch(all, &1)}})
+    pid = start(ctx, checkpoint: disk)
+    assert {:ok, []} = request(pid, ["policy_history"])
+
+    for {sha, i} <- Enum.with_index(keys) do
+      assert {:ok, %{id: ticket}} = request(pid, ["firewall", to_string(i), sha])
+      assert {:error, :busy} = request(pid, ["policy_history"])
+      assert {:ok, _} = request(pid, ["confirm", ticket])
+    end
+
+    pid = reboot(ctx)
+
+    assert {:ok,
+            [
+              %{sha256: ^third},
+              %{sha256: ^second},
+              %{sha256: ^first, kind: "portable", counts: [6, 4, 1, 1]},
+              %{kind: "empty"}
+            ] = index} = request(pid, ["policy_history"])
+
+    refute inspect(index) =~ "192.168"
+    assert {:ok, %{policy: plan, sha256: ^first}} = request(pid, ["policy_version", first])
+    assert plan == JSON.decode!(@portable)
+    assert {:error, :no_snapshot} = request(pid, ["policy_version", digest("absent")])
+    assert {:error, :no_snapshot} = request(pid, ["policy_version", List.last(index).sha256])
+    assert {:error, :stale_revision} = request(pid, ["policy_trial", "3", first])
+    assert {:error, :invalid_request} = Gateway.request(pid, ["policy_trial", "0", first], :web)
+    File.write!(file, String.replace(xml, "igb1", "igb2"))
+    assert {:error, :stale_preview} = request(pid, ["policy_trial", "0", first])
+    assert {:error, :stale_preview} = request(pid, ["policy_version", first])
+    File.write!(file, xml <> "\n")
+    assert {:ok, %{id: id}} = request(pid, ["policy_trial", "0", first])
+    assert Device.live() =~ "port 8443"
+    assert {:ok, :cancelled} = request(pid, ["cancel", id])
+    assert Device.live() =~ "port 8445"
+    assert {:ok, ^index} = request(pid, ["policy_history"])
+    assert {:ok, %{id: id}} = request(pid, ["policy_trial", "0", first])
+    assert {:ok, %{revision: 1}} = request(pid, ["confirm", id])
+    pid = reboot(ctx)
+
+    assert {:ok, [%{sha256: ^first}, %{sha256: ^third}, %{sha256: ^second}, %{kind: "empty"}]} =
+             request(pid, ["policy_history"])
+
+    assert {:ok, %{id: id}} = request(pid, ["restore", "0"])
+    assert Device.live() =~ "port 8445"
+    assert {:ok, :cancelled} = request(pid, ["cancel", id])
+    assert File.read!(file) == xml <> "\n"
+  end
+
   test "only a confirmed policy and its inverse survive a cold boot", ctx do
     disk = store(ctx)
     pid = start(ctx, checkpoint: disk)
