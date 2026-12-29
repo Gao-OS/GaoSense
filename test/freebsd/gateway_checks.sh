@@ -437,7 +437,7 @@ links='{"network":[
 ],"policy":null,"services":[]}'
 unlink=$(printf '%s\n' "$links" | sed 's/-add"/-delete"/g')
 check_links() {
-    for dev in gsb0 gsb1; do jexec "$gw" ifconfig bridge13 | grep -q "member: $dev "; done
+    for port in gsb0 gsb1; do jexec "$gw" ifconfig bridge13 | grep -q "member: $port "; done
     jexec "$gw" ifconfig lagg13 | grep -q 'laggproto failover'
     jexec "$gw" ifconfig lagg13 | grep -q 'laggport: gsl2 .*MASTER'
     jexec "$gw" ifconfig lagg13 | grep -q 'laggport: gsl3 '
