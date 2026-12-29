@@ -4,7 +4,7 @@ defmodule GaoSense.Configd.DelegatedRoutes do
   A route must have both a private intent and a matching, expiring FIB entry.
   Leave ordinary routes alone, even when they have the desired next hop.
   """
-  alias GaoSense.Configd.{ChangeAudit, GatewayAdapter, PrivateFiles}
+  alias GaoSense.Configd.{ChangeAudit, GatewayAdapter, PFPlan, PrivateFiles}
   alias GaoSense.Configd.NetworkAdapter.{IPv6, Probe}
 
   @max 8
@@ -98,13 +98,26 @@ defmodule GaoSense.Configd.DelegatedRoutes do
         []
 
       {:ok, bytes} ->
-        [1, rows] = JSON.decode!(bytes)
+        {:ok, [1, rows]} = PFPlan.decode(bytes)
         true = is_list(rows) and length(rows) <= @max + 1 and Enum.all?(rows, &valid?/1)
+        true = valid_intent?(rows)
         rows
 
       _ ->
         throw(:storage)
     end
+  end
+
+  # Only one in-flight change may duplicate a prefix. Its new lifetime
+  # comes first and the previous route has the same next hop and device.
+  defp valid_intent?([]), do: true
+
+  defp valid_intent?([first | rest]) do
+    previous = index(rest)
+    old = previous[first["prefix"]]
+
+    map_size(previous) == length(rest) and
+      if old, do: same?(old, first) and old != first, else: length(rest) < @max
   end
 
   defp save!(store, rows) do

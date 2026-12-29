@@ -53,6 +53,9 @@ defmodule GaoSense.Configd.DelegatedPrefixes do
       {:ok, bytes} ->
         with {:ok, profile} <- store.active.(),
              {:ok, rows} <- plan(bytes, profile, store.leases, store.clock.()),
+             # A changed profile or lost service ownership during a series
+             # of lookups must not authorize the previous server's answer.
+             {:ok, ^profile} <- store.active.(),
              {:ok, ^bytes} <- bindings(store) do
           {:ok, :enabled, rows}
         else
@@ -105,8 +108,7 @@ defmodule GaoSense.Configd.DelegatedPrefixes do
       for {duid, _} <- clients,
           lease <- fetch(lookup, duid, deadline),
           active?(lease, now),
-          lease["duid"] == duid,
-          via = Map.get(pinned, identity(lease["duid"], lease["iaid"])) do
+          via = Map.get(pinned, identity(duid, lease["iaid"])) do
         ^width = lease["prefix-len"]
         cidr = lease["ip-address"] <> "/" <> Integer.to_string(width)
         {start, stop, start, ^width} = IPv6.network(cidr)
@@ -134,16 +136,30 @@ defmodule GaoSense.Configd.DelegatedPrefixes do
   defp fetch(lookup, duid, deadline) do
     if System.monotonic_time(:millisecond) >= deadline, do: throw(:unavailable)
     bytes = lookup.(duid)
-    if byte_size(bytes) > 131_072, do: throw(:unavailable)
 
-    {:ok, response} = PFPlan.decode(bytes)
+    if not is_binary(bytes) or byte_size(bytes) > 131_072 or
+         System.monotonic_time(:millisecond) >= deadline,
+       do: throw(:unavailable)
 
-    case response do
-      %{"result" => 0, "arguments" => %{"leases" => rows}}
+    case PFPlan.decode(bytes) do
+      {:ok, %{"result" => 0, "arguments" => %{"leases" => rows}}}
       when is_list(rows) and length(rows) <= 256 ->
+        # A partial or unrelated PD record cannot prove a lease was released.
+        Enum.each(rows, fn
+          %{"type" => type} when type in ~w(IA_NA IA_TA) ->
+            :ok
+
+          %{"type" => "IA_PD", "duid" => ^duid, "iaid" => iaid}
+          when is_integer(iaid) and iaid in 0..4_294_967_295 ->
+            :ok
+
+          _ ->
+            throw(:unavailable)
+        end)
+
         rows
 
-      %{"result" => 3} ->
+      {:ok, %{"result" => 3} = response} ->
         case Map.get(response, "arguments", %{}) do
           %{"leases" => []} -> []
           args when is_map(args) and map_size(args) == 0 -> []
@@ -175,7 +191,7 @@ defmodule GaoSense.Configd.DelegatedPrefixes do
        ) do
     true = is_integer(duration) and duration in 0..604_800
     true = is_integer(start) and start in 0..now
-    true = is_integer(id) and is_integer(state)
+    true = is_integer(id) and id > 0 and state in 0..4
     id == 1 and state == 0 and start + duration > now
   end
 end

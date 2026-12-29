@@ -34,6 +34,8 @@ defmodule GaoSense.Configd.IPv6LiveTest do
   defp run(:kea6_process), do: {:ok, Process.get("kea6", "")}
   defp run(:radvd_process), do: {:ok, Process.get("radvd", "")}
 
+  defp run({:radvd_child, "82"}), do: {:ok, Process.get(:child, "")}
+
   defp run(:dhcp6_listeners) do
     pid = Process.get(:listener, Process.get("kea6", ""))
     row = if pid == "", do: "", else: "root kea-dhcp6 #{pid} 8 udp6 *:547 *:*\n"
@@ -264,5 +266,73 @@ defmodule GaoSense.Configd.IPv6LiveTest do
     assert {:ok, %{revisions: revisions}} = req(store, ~w(profile_history kea6))
     assert length(revisions) == 16
     assert ProfileDeploy.compatible_dhcp?(store, @xml)
+  end
+
+  test "radvd accepts its own privilege separation child and refuses another master", %{
+    store: store
+  } do
+    :ok = save(store, "radvd", @ra)
+    assert {:ok, _} = req(store, plan(store, "radvd"))
+    Process.put("radvd", "99\n82")
+    assert {:error, _} = IPv6Live.committed(store, "radvd", :running)
+    Process.put(:child, "99")
+    assert {:ok, _} = IPv6Live.committed(store, "radvd", :running)
+    Process.put("radvd", "99\n82\n100")
+    assert {:error, _} = IPv6Live.committed(store, "radvd", :running)
+  end
+
+  test "one boot-local recovery grant starts only the committed service once", %{
+    store: store,
+    tmp_dir: tmp
+  } do
+    dir = Path.join(tmp, "run")
+    :ok = PrivateFiles.directory(%{dir: dir, uid: store.uid})
+    audit = %{dir: Path.join(tmp, "audit"), uid: store.uid}
+
+    for {name, first, second} <- @profiles do
+      :ok = save(store, name, first)
+      assert {:ok, _} = req(store, plan(store, name))
+      assert_received {:start, ^name}
+      :ok = save(store, name, second)
+      grant = Path.join(dir, "recover-" <> name)
+      bytes = File.read!(Path.join([store.dir, name, "active.conf"]))
+      sha = GaoSense.Configd.PFPreviewCLI.digest(bytes) <> "\n"
+      check = fn -> IPv6Live.recover_once(store, name, dir, audit) end
+      :ok = PrivateFiles.replace(grant, sha)
+      assert :skip = check.()
+      Process.put(name, "55")
+      assert :skip = check.()
+      assert {name, :unknown} in ProfileDeploy.observed(store)
+      Process.delete(name)
+      assert {name, :drift} in ProfileDeploy.observed(store)
+      Process.put(:stale, true)
+      assert :skip = check.()
+      Process.delete(:stale)
+      :ok = PrivateFiles.replace(grant, String.duplicate("0", 64) <> "\n")
+      assert :skip = check.()
+      :ok = PrivateFiles.replace(grant, sha)
+      :ok = File.chmod(grant, 0o644)
+      assert :skip = check.()
+      :ok = File.chmod(grant, 0o600)
+      pending = Path.join(store.dir, "transaction.json")
+      :ok = PrivateFiles.replace(pending, "[]")
+      assert :skip = check.()
+      File.rm!(pending)
+      refute_received {:start, ^name}
+      assert {:ok, :recovered} = check.()
+      assert_received {:start, ^name}
+      refute File.exists?(grant)
+      assert {name, :ok} in ProfileDeploy.observed(store)
+      assert File.read!(Path.join([store.dir, name, "active.conf"])) == bytes
+      Process.delete(name)
+      assert :skip = check.()
+      :ok = PrivateFiles.replace(grant, sha)
+      Process.put(:fail_start, true)
+      assert {:error, :unconfirmed} = check.()
+      assert_received {:start, ^name}
+      assert :skip = check.()
+      refute_received {:start, ^name}
+      refute_received {:stop, ^name}
+    end
   end
 end

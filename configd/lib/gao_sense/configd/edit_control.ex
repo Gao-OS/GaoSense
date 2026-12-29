@@ -35,8 +35,11 @@ defmodule GaoSense.Configd.EditControl do
   end
 
   def handle(data) do
-    handle(data, &authorized?/1, &Gateway.request(Gateway, &1, :web), &PFPreviewCLI.web_plan/1)
+    handle(data, &authorized?/1, &request/1, &PFPreviewCLI.web_plan/1)
   end
+
+  defp request(["report_live", name]), do: GaoSense.Configd.Filter.live(name)
+  defp request(args), do: Gateway.request(Gateway, args, :web)
 
   defp authorized?(password) do
     case verify(password, @credential, @console, 0) do
@@ -120,6 +123,12 @@ defmodule GaoSense.Configd.EditControl do
     do: request.(args)
 
   defp dispatch(["audit"] = args, request, _), do: request.(args)
+
+  defp dispatch(["report_live", name] = args, request, _) when byte_size(name) in 1..64 do
+    if GaoSense.Configd.ReportGroups.live?(name),
+      do: request.(args),
+      else: {:error, :invalid_request}
+  end
 
   defp dispatch([verb] = args, request, _) when verb in ~w(policy_current policy_history),
     do: request.(args)

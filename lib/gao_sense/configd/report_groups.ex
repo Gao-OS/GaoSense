@@ -24,6 +24,9 @@ defmodule GaoSense.Configd.ReportGroups do
   }
 
   @by_action for {group, names} <- @groups, name <- names, into: %{}, do: {name, group}
+  # Only a single named projection may be requested on the authenticated
+  # edit socket. Extending the publication catalogue does not opt groups in.
+  def live?(name), do: Map.get(@by_action, name) in ~w(pf policy unbound)
   def groups, do: @groups
   def group(name), do: Map.fetch!(@by_action, name)
   def age_limit("policy"), do: 300

@@ -5,7 +5,8 @@ defmodule GaoSenseWeb.NativePanel do
   import DuskmoonPhoenix.Component.DataDisplay.Table, only: [dm_table: 1]
 
   alias GaoSense.Configd.{ActionRegistry, Client, ReportGroups}
-  alias GaoSenseWeb.Source
+  alias GaoSenseWeb.{EditClient, Source}
+  import GaoSenseWeb.OperatorApproval, only: [approval: 1]
 
   @page_size 8
   @result_limit 8192
@@ -24,12 +25,20 @@ defmodule GaoSenseWeb.NativePanel do
   def mount(socket),
     do:
       {:ok,
-       assign(socket, query: "", topic: "", scope: "all", page: 1, pending: nil, result: nil)}
+       assign(socket,
+         query: "",
+         topic: "",
+         scope: "all",
+         page: 1,
+         pending: nil,
+         result: nil,
+         gate: nil
+       )}
 
   @impl true
   def update(%{compat: compat} = assigns, socket) do
     available = Map.get(assigns, :active, false) and is_nil(assigns[:error]) and Source.configd?()
-    socket = assign(socket, available: available)
+    socket = assign(socket, available: available, live: available and Source.edits?())
     socket = if available, do: socket, else: clear(socket)
 
     if socket.assigns[:compat] == compat do
@@ -71,6 +80,34 @@ defmodule GaoSenseWeb.NativePanel do
   def handle_event("previous", _, socket),
     do: {:noreply, select_page(socket, socket.assigns.page - 1)}
 
+  def handle_event("live", %{"name" => name}, %{assigns: a} = socket) when is_binary(name) do
+    with true <- a.live and Source.edits?() and is_nil(a.pending),
+         %{} = action <- Enum.find(a.rows, &(&1.name == name)),
+         true <- readable?(action) and ReportGroups.live?(name) do
+      gate = %{name: name, nonce: Base.url_encode64(:crypto.strong_rand_bytes(16))}
+      {:noreply, assign(socket, result: nil, gate: gate)}
+    else
+      _ -> {:noreply, socket}
+    end
+  end
+
+  def handle_event(
+        "approve",
+        %{"decision" => "report_live", "nonce" => nonce, "_operator_password" => password},
+        %{assigns: %{live: true, pending: nil, gate: %{nonce: nonce, name: name}}} = socket
+      ) do
+    if Source.edits?() and EditClient.valid_password?(password) do
+      ref = make_ref()
+
+      {:noreply,
+       socket
+       |> assign(gate: nil, pending: %{ref: ref, name: name, live: true})
+       |> start_async({:read, ref}, fn -> EditClient.request(password, ["report_live", name]) end)}
+    else
+      {:noreply, assign(socket, gate: nil, result: result(name, :live_error))}
+    end
+  end
+
   def handle_event("read", %{"name" => name}, %{assigns: assigns} = socket)
       when is_binary(name) do
     # The browser can only identify a row. Arguments and supported modes
@@ -83,7 +120,7 @@ defmodule GaoSenseWeb.NativePanel do
 
       socket =
         socket
-        |> assign(result: nil, pending: %{ref: ref, name: name})
+        |> assign(gate: nil, result: nil, pending: %{ref: ref, name: name})
         |> start_async({:read, ref}, fn -> Client.invoke(name, args) end)
 
       {:noreply, socket}
@@ -97,7 +134,21 @@ defmodule GaoSenseWeb.NativePanel do
 
   @impl true
   def handle_async({:read, ref}, reply, %{assigns: %{pending: %{ref: ref, name: name}}} = socket) do
-    result = if socket.assigns.available and Source.configd?(), do: result(name, reply)
+    result =
+      cond do
+        not socket.assigns.available or not Source.configd?() ->
+          nil
+
+        socket.assigns.pending[:live] && not Source.edits?() ->
+          nil
+
+        socket.assigns.pending[:live] && not match?({:ok, {:ok, %{origin: "live"}}}, reply) ->
+          result(name, :live_error)
+
+        true ->
+          result(name, reply)
+      end
+
     {:noreply, assign(socket, pending: nil, result: result)}
   end
 
@@ -111,7 +162,7 @@ defmodule GaoSenseWeb.NativePanel do
   defp clear(socket) do
     pending = socket.assigns.pending
     socket = if pending, do: cancel_async(socket, {:read, pending.ref}), else: socket
-    assign(socket, pending: nil, result: nil)
+    assign(socket, gate: nil, pending: nil, result: nil)
   end
 
   defp result(name, {:ok, {:ok, %{value: value, sampled_at: %DateTime{} = time} = sample}}) do
@@ -129,6 +180,14 @@ defmodule GaoSenseWeb.NativePanel do
         result(name, :failed)
     end
   end
+
+  defp result(name, :live_error),
+    do: %{
+      name: name,
+      time: nil,
+      body: "Live read unavailable. Check approval, enabled report groups and service health.",
+      truncated: false
+    }
 
   defp result(name, {:ok, {:error, :unavailable}}) do
     body =
@@ -333,6 +392,18 @@ defmodule GaoSenseWeb.NativePanel do
           >
             Read
           </button>
+          <button
+            :if={@live and readable?(action) and ReportGroups.live?(action.name)}
+            type="button"
+            class="native-read"
+            aria-label={"Live read #{action.name}"}
+            phx-click="live"
+            phx-value-name={action.name}
+            phx-target={@myself}
+            disabled={not is_nil(@pending)}
+          >
+            Live
+          </button>
         </:col>
       </.dm_table>
       <div :if={@compat.actions == []} class="empty">No action definitions imported.</div>
@@ -346,6 +417,14 @@ defmodule GaoSenseWeb.NativePanel do
           <button phx-click="next" phx-target={@myself} disabled={@page == @pages}>Next</button>
         </div>
       </div>
+      <section :if={@live && @gate} id="approve-live-read" class="native-result">
+        <h3>Live read · <code>{@gate.name}</code></h3>
+        <p>
+          Query the gateway now. The operator must enable the {ReportGroups.group(@gate.name)} group. Saved reports stay unchanged.
+        </p>
+        <.approval gate={@gate} target={@myself} actions={[{"report_live", "Read now"}]} />
+        <button type="button" phx-click="clear-result" phx-target={@myself}>Cancel</button>
+      </section>
       <section :if={@pending || @result} id="action-result" class="native-result" aria-live="polite">
         <div class="panel-foot">
           <h3><code>{(@pending || @result).name}</code></h3>
@@ -356,6 +435,7 @@ defmodule GaoSenseWeb.NativePanel do
         <p :if={@pending} role="status">Reading…</p>
         <%= if @result do %>
           <p :if={@result.time}>
+            <span :if={@result[:origin] == "live"}>Live gateway · </span>
             <span :if={@result[:origin] == "sampler"}>Gateway sampler · </span>
             <span :if={@result[:origin] == "operator"}>Operator export · </span>
             Sampled {Calendar.strftime(@result.time, "%Y-%m-%d %H:%M:%S UTC")}

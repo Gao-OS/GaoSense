@@ -158,7 +158,6 @@ defmodule GaoSense.Configd.DelegatedPrefixesTest do
              )
 
     for attrs <- [
-          %{"duid" => "00:01:02:03"},
           %{"iaid" => 99},
           %{"state" => 1},
           %{"state" => 2},
@@ -290,6 +289,56 @@ defmodule GaoSense.Configd.DelegatedPrefixesTest do
     assert [] == Agent.get(ctx.env, & &1.routes)
   end
 
+  test "an inconsistent Kea response or changed profile cannot withdraw a live route", ctx do
+    s = ctx.store
+    assert {:ok, %{changes: 1}} = DelegatedPrefixes.run(s, :refresh)
+
+    for data <- [
+          leases([%{@lease | "duid" => "00:01:02:03"}]),
+          leases([Map.delete(@lease, "iaid")]),
+          leases([%{@lease | "state" => -1}]),
+          ~s({"result":0,"arguments":{"leases":[],"leases":[]}}),
+          ~s({"result":3,"arguments":{"leases":null}}),
+          ~s({"result":0)
+        ] do
+      assert {:error, _} = DelegatedPrefixes.run(%{s | leases: fn _ -> data end}, :refresh)
+    end
+
+    lookup = fn _ ->
+      send(self(), :changed)
+      leases([])
+    end
+
+    active = fn ->
+      receive do
+        :changed -> {:ok, "changed"}
+      after
+        0 -> {:ok, ctx.profile}
+      end
+    end
+
+    assert {:error, :unavailable} =
+             DelegatedPrefixes.run(%{s | active: active, leases: lookup}, :refresh)
+
+    assert ["add"] == Agent.get(ctx.env, & &1.commands)
+    assert {:ok, %{changes: 0, routes: [@initial]}} = DelegatedPrefixes.run(s, :refresh)
+  end
+
+  test "a shortened lease is capped immediately and withdrawn at the guard interval", ctx do
+    s = ctx.store
+    assert {:ok, %{changes: 1}} = DelegatedPrefixes.run(s, :refresh)
+    Agent.update(ctx.env, &%{&1 | leases: [%{@lease | "valid-lft" => 40}]})
+
+    assert {:ok, %{changes: 1, routes: [%{"expires" => end_time}]}} =
+             DelegatedPrefixes.run(s, :refresh)
+
+    assert end_time == @now + 40
+    Agent.update(ctx.env, &%{&1 | now: @now + 35})
+    assert {:ok, %{changes: 1, routes: []}} = DelegatedPrefixes.run(s, :refresh)
+    assert {:ok, %{changes: 0, routes: []}} = DelegatedPrefixes.run(s, :refresh)
+    assert ~w(delete change add) == Agent.get(ctx.env, & &1.commands)
+  end
+
   test "unknown ownership, foreign replacements, overlap and multipath block writes", ctx do
     s = ctx.store
     own = Map.put(row(@prefix, @via, "UGS2"), "expire-time", @now + 180)
@@ -330,6 +379,25 @@ defmodule GaoSense.Configd.DelegatedPrefixesTest do
     assert ~w(add add) == Agent.get(ctx.env, & &1.commands)
   end
 
+  test "a renewal intent recognizes either lifetime but rejects unrelated candidates", ctx do
+    s = ctx.store
+    assert {:ok, _} = DelegatedRoutes.sync(s, [@desired])
+    newer = %{@initial | "expires" => @now + 240}
+    :ok = PrivateFiles.replace(s.file, JSON.encode!([1, [newer, @initial]]))
+    assert {:ok, %{changes: 0, routes: [@initial]}} = DelegatedRoutes.sync(s, [@desired])
+
+    for rows <- [
+          [@initial, @initial],
+          [@initial, newer, @initial],
+          [%{newer | "via" => "2001:db8:1::3"}, @initial]
+        ] do
+      :ok = PrivateFiles.replace(s.file, JSON.encode!([1, rows]))
+      assert {:error, :pd_conflict} = DelegatedRoutes.sync(s, [])
+    end
+
+    assert ["add"] == Agent.get(ctx.env, & &1.commands)
+  end
+
   test "gateway serializes PD and honors pause, busy, resume and graceful drain", ctx do
     path = Path.join(ctx.tmp_dir, "gateway")
     pid = start_supervised!({Gateway, path: path, pd: ctx.store})
@@ -339,6 +407,12 @@ defmodule GaoSense.Configd.DelegatedPrefixesTest do
     assert {:ok, %{status: :paused}} = Gateway.request(pid, ["pd_drain"])
     send(pid, :pd_tick)
     assert {:ok, %{status: :paused}} = Gateway.request(pid, ["pd_status"])
+    File.chmod!(ctx.store.config, 0o644)
+    assert {:error, :storage} = Gateway.request(pid, ["pd_refresh"])
+    File.chmod!(ctx.store.config, 0o600)
+    send(pid, :pd_tick)
+    assert {:ok, %{status: :error, reason: :storage}} = Gateway.request(pid, ["pd_status"])
+    assert [] == Agent.get(ctx.env, & &1.routes)
     :sys.replace_state(pid, &put_in(&1, [:record, :pending], %{}))
     assert {:error, :busy} = Gateway.request(pid, ["pd_refresh"])
     :sys.replace_state(pid, &put_in(&1, [:record, :pending], nil))

@@ -26,7 +26,7 @@ defmodule GaoSenseWeb.NativePanelTest do
     Application.put_env(:gao_sense_web, :use_configd, true)
 
     on_exit(fn ->
-      for key <- [:mode, :use_configd],
+      for key <- [:mode, :use_configd, :web_edits],
           do: Application.put_env(:gao_sense_web, key, previous[key])
     end)
 
@@ -205,6 +205,65 @@ defmodule GaoSenseWeb.NativePanelTest do
 
       assert render(failed) =~
                if(name == "firmware.check", do: "cache unavailable", else: "publish a fresh")
+    end
+  end
+
+  test "live approvals bind one visible report to a one-use nonce and discard stale replies", %{
+    socket: socket
+  } do
+    name = "filter.diag.info"
+    %{options: opts} = GaoSense.Configd.ActionRegistry.lookup(name)
+
+    row = %{
+      @native
+      | name: name,
+        type: opts["type"],
+        parameterized: String.contains?(opts["parameters"], "%s")
+    }
+
+    compat = %{@snapshot | actions: [row, @native]}
+    Application.put_env(:gao_sense_web, :web_edits, false)
+    {:ok, ready} = NativePanel.update(%{compat: compat, active: true}, socket)
+    refute render(ready) =~ "Live read"
+    assert event(ready, "live", %{"name" => name}) == ready
+    Application.put_env(:gao_sense_web, :web_edits, true)
+    {:ok, ready} = NativePanel.update(%{compat: compat, active: true}, ready)
+    assert render(ready) =~ "Live read #{name}"
+    assert event(ready, "live", %{"name" => @native.name}) == ready
+    assert event(ready, "live", %{"name" => "unbound.stats"}) == ready
+    reviewing = event(ready, "live", %{"name" => name})
+    assert render(reviewing) =~ "Read now"
+
+    params = %{
+      "decision" => "report_live",
+      "nonce" => reviewing.assigns.gate.nonce,
+      "_operator_password" => "invalid"
+    }
+
+    assert event(reviewing, "approve", %{params | "nonce" => "expired"}) == reviewing
+    rejected = event(reviewing, "approve", params)
+    assert is_nil(rejected.assigns.gate)
+    assert event(rejected, "approve", params) == rejected
+    assert is_nil(event(reviewing, "next").assigns.gate)
+    refute inspect(rejected.assigns) =~ "_operator_password"
+
+    args = ["report_live", name]
+
+    reply = %{
+      "name" => name,
+      "origin" => "live",
+      "value" => %{"states" => 12},
+      "sampled_at" => System.system_time(:millisecond)
+    }
+
+    assert {:ok, %{origin: "live"}} = GaoSenseWeb.EditClient.live_report(args, reply)
+
+    for bad <- [
+          %{reply | "origin" => "operator"},
+          %{reply | "sampled_at" => 0},
+          %{reply | "name" => "unbound.stats"}
+        ] do
+      assert {:error, :unknown} = GaoSenseWeb.EditClient.live_report(args, bad)
     end
   end
 

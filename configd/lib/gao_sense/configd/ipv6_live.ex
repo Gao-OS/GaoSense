@@ -7,6 +7,7 @@ defmodule GaoSense.Configd.IPv6Live do
   The stock rc scripts, pidfiles and configuration files stay untouched.
   """
   alias GaoSense.Configd.{
+    ChangeAudit,
     Config,
     KeaLive,
     LiveCommand,
@@ -110,6 +111,38 @@ defmodule GaoSense.Configd.IPv6Live do
       {:ok, %{type: :directory, uid: ^uid, mode: mode}} when band(mode, 0o7777) == 0o700 -> :ok
       _ -> @denied
     end
+  end
+
+  # A boot-local, single-use grant lets the administrator authorize recovery
+  # of one known service without authorizing future deployments. Consume the
+  # grant before starting anything, including when the rc response is lost.
+  def recover_once(store, name, dir, audit) when name in @services do
+    path = Path.join(dir, "recover-" <> name)
+    env = adapter(store)
+
+    with {:ok, grant} <- PrivateFiles.read(path, store.uid, 65),
+         :ok <- private?(dir, store.uid),
+         {:ok, ""} <- process(env, name),
+         {:ok, bytes} <- committed(store, name, :stopped),
+         true <- grant == digest(runtime(name, bytes)) <> "\n" do
+      ChangeAudit.run(audit, :system, "profile.recover", name, fn ->
+        with {:ok, ^grant} <- PrivateFiles.read(path, store.uid, 65),
+             :ok <- File.rm(path),
+             :ok <- PrivateFiles.sync(dir),
+             {:ok, ^bytes} <- committed(store, name, :stopped),
+             :ok <- start(env, name, bytes),
+             :ok <- env.wait.(fn -> ready(env, name, :running) end, 12_000),
+             {:ok, ^bytes} <- committed(store, name, :running) do
+          {:ok, :recovered}
+        else
+          _ -> {:error, :unconfirmed}
+        end
+      end)
+    else
+      _ -> :skip
+    end
+  catch
+    _, _ -> {:error, :unconfirmed}
   end
 
   def preflight(%{name: name} = sub, old, new, xml) do
@@ -219,9 +252,20 @@ defmodule GaoSense.Configd.IPv6Live do
     expected = runtime(name, bytes)
 
     case installed(sub) do
-      {:ok, ^expected} -> :ok
-      {:ok, _} -> :drift
-      _ -> :unknown
+      {:ok, ^expected} ->
+        env = adapter(sub)
+
+        case process(env, name) do
+          {:ok, ""} -> :drift
+          {:ok, _} -> if ready(env, name, :running) == :ok, do: :ok, else: :unknown
+          _ -> :unknown
+        end
+
+      {:ok, _} ->
+        :drift
+
+      _ ->
+        :unknown
     end
   end
 
@@ -322,7 +366,35 @@ defmodule GaoSense.Configd.IPv6Live do
   defp state(""), do: :stopped
   defp state(_), do: :running
   defp process(env, "kea6"), do: env.run.(:kea6_process)
-  defp process(env, "radvd"), do: env.run.(:radvd_process)
+
+  # Some builds fork a privilege-separation helper with the same name.
+  # Require a single child of the owned foreground process. Never accept
+  # another top-level radvd, even with a valid pidfile for ours.
+  defp process(env, "radvd") do
+    case env.run.(:radvd_process) do
+      {:ok, ids} = response ->
+        case String.split(ids, "\n") do
+          [_] ->
+            response
+
+          [_, _] = pair ->
+            with {:ok, pid} <- env.owner.("radvd"),
+                 true <- pid in pair,
+                 [child] <- pair -- [pid],
+                 {:ok, ^child} <- env.run.({:radvd_child, pid}) do
+              {:ok, pid}
+            else
+              _ -> @denied
+            end
+
+          _ ->
+            @denied
+        end
+
+      error ->
+        error
+    end
+  end
 
   defp ready(env, name, :stopped) do
     with {:ok, ""} <- process(env, name),

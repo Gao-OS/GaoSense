@@ -436,8 +436,8 @@ configd_eval _gaosense '
     end
   end)
 '
-rm "$marker"
 configd_eval _gaosense "$(cat "$root/test/freebsd/service_edits.exs")" < "$change"
+rm "$marker"
 "$operator" kea start
 "$operator" kea stop
 /usr/local/sbin/gaosense-gateway audit | grep -qF '"action":"service.start"'

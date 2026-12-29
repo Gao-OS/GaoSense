@@ -1,6 +1,6 @@
 defmodule GaoSense.Configd.ReportSampler do
   @moduledoc """
-  Optional root-side polling, isolated from the gateway writer. No socket
+  Optional root-side polling, isolated from the gateway writer. No ordinary Configd
   request selects a group or initiates collection. Start only on explicit
   operator opt-in. Recheck the root-owned marker before each publication.
   """
@@ -76,7 +76,7 @@ defmodule GaoSense.Configd.ReportSampler do
     end)
   end
 
-  defp enabled, do: enabled(@marker, 0, 0)
+  def enabled, do: enabled(@marker, 0, 0)
 
   @doc false
   def enabled(path, uid, gid) do

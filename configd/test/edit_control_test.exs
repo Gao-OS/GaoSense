@@ -53,6 +53,9 @@ defmodule GaoSense.Configd.EditControlTest do
     for args <- [
           ["status"],
           ["audit"],
+          ~w(report_live filter.diag.info),
+          ~w(report_live interface.gateways.list),
+          ~w(report_live unbound.dumpcache),
           ["profile_plan", "kea", "{}"],
           ["profile_plan", "kea6", "{}"],
           ["profile_publish", "radvd", String.duplicate("0", 64), "{}"],
@@ -87,6 +90,9 @@ defmodule GaoSense.Configd.EditControlTest do
 
     for args <- [
           ["drain"],
+          ~w(report_live filter.flush.states),
+          ~w(report_live wireguard.show),
+          ~w(report_live unbound.stats reset),
           ["history"],
           ~w(leases unbound),
           ~w(profile_compare kea ../1),

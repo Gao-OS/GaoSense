@@ -148,6 +148,52 @@ defmodule GaoSense.Configd.PublishedTest do
            } = report("unbound", ctx)
   end
 
+  test "one live projection reads current data and never discloses unselected rows", ctx do
+    enabled = fn -> ~w(pf policy unbound) end
+    inventory = fn -> {:ok, ctx.defs} end
+
+    for group <- enabled.(), name <- Published.groups()[group] do
+      assert {:ok, %{name: ^name, origin: "live", sampled_at: time, value: value}} =
+               Published.live(name, enabled, inventory, &probe/1)
+
+      assert is_integer(time)
+      refute JSON.encode!(value) =~ "private"
+    end
+
+    for count <- [21, 22] do
+      read = fn {:unbound, "stats_noreset"} -> "total.num.queries=#{count}\n" end
+
+      assert {:ok, %{value: %{"total.num.queries" => n}}} =
+               Published.live("unbound.stats", enabled, inventory, read)
+
+      assert n == to_string(count)
+    end
+  end
+
+  test "live probes require matching group and installed definition before and after each read",
+       ctx do
+    name = "filter.list.tables"
+    enabled = fn -> ["pf"] end
+    inventory = fn -> {:ok, ctx.defs} end
+    denied = fn -> {:ok, Map.delete(ctx.defs, name)} end
+    none = fn -> [] end
+    reject = fn _ -> flunk("must not read") end
+
+    for {action, marker, defs} <- [
+          {name, none, inventory},
+          {name, enabled, denied},
+          {"filter.flush.states", enabled, inventory},
+          {"wireguard.show", fn -> ["wireguard"] end, inventory}
+        ] do
+      assert {:error, :denied} = Published.live(action, marker, defs, reject)
+    end
+
+    revoked = fn -> if Process.put(:mark, true), do: none.(), else: enabled.() end
+    changed = fn -> if Process.put(:defs, true), do: denied.(), else: inventory.() end
+    assert {:error, :denied} = Published.live(name, revoked, inventory, &probe/1)
+    assert {:error, :denied} = Published.live(name, enabled, changed, &probe/1)
+  end
+
   test "all new groups publish bounded projections, identify the sampler and expire after 30 seconds",
        ctx do
     key = Base.encode64(<<42::256>>)

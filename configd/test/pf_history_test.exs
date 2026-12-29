@@ -62,6 +62,32 @@ defmodule GaoSense.Configd.PFHistoryTest do
     assert ["confirmed"] = File.ls!(disk.dir)
   end
 
+  test "a concurrent history update during live PF verification blocks publication",
+       %{disk: disk, path: path} do
+    {old, body, undo} = prior = checkpoint(2, 1)
+    assert :published = PFCheckpoint.publish(disk, nil, prior, fn -> true end)
+
+    # Another writer retains the same current and undo programs, but
+    # replaces the rest of the archive while the kernel is being probed.
+    check = fn ->
+      write(path, "GPF2", [old, Enum.map([body, undo, program(4)], &Base.encode64/1)])
+      true
+    end
+
+    assert :unpublished = PFCheckpoint.publish(disk, old, checkpoint(3, 2), check)
+    assert {:ok, [_, _, %{sha256: key}]} = PFCheckpoint.history(disk, old)
+    assert key == digest(program(4))
+    assert ["confirmed"] = File.ls!(disk.dir)
+  end
+
+  test "an expired trial cannot publish even after a successful PF probe", %{disk: disk} do
+    assert :unpublished =
+             PFCheckpoint.publish(disk, nil, checkpoint(2, 1), fn -> true end, fn -> false end)
+
+    assert {:ok, nil} = PFCheckpoint.load(disk)
+    assert [] = File.ls!(disk.dir)
+  end
+
   test "reject duplicated, oversized, invalid and unbound archive entries even with a valid outer checksum",
        %{disk: disk, path: path} do
     {op, bytes, undo} = checkpoint(2, 1)

@@ -81,7 +81,9 @@ installation, in-place firmware upgrades and physical NICs remain untested.
     start during an assisted-mode update. Verify the recovered managed
     configuration by receiving a periodic advertisement on a passive
     peer. Check the M/O flags, on-link /64 without autonomous addressing,
-    RDNSS address and both 90-second lifetimes.
+    RDNSS address and both 90-second lifetimes. Grant one recovery per
+    service and signal each child to exit. Require a new PID, matching
+    deployed digest, healthy listeners and a successful audit record.
 11. Seed one synthetic IA_PD lease through the isolated Kea6 control socket.
     Pin its DUID and IAID to `2001:db8:6::2`, refresh and check the route
     for `2001:db8:7:2::/64` in the kernel. Delete the lease and verify

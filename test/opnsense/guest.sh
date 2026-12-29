@@ -325,6 +325,36 @@ verify_ipv6_services() {
     sockstat -6 -l -P udp -p 547 | awk -v pid="$(cat /var/run/gaosense-kea6-child.pid)" '
         $5=="udp6" {n++; if ($3!=pid) bad=1} END {exit !(n>0 && !bad)}'
 }
+recovered_ipv6() {
+    [ ! -e "$grant" ] &&
+        [ -s "$child" ] &&
+        [ "$(cat "$child")" != "$previous" ] &&
+        gaosense-gateway audit | /usr/local/bin/python3 -I -B -c '
+import json, sys
+events = json.load(sys.stdin)
+sys.exit(0 if any(e["target"] == sys.argv[1] and e["action"] == "profile.recover"
+                  and e["outcome"] == "ok" for e in events) else 1)' "$name"
+}
+recover_ipv6_services() {
+    for name in kea6 radvd; do
+        step "Checking single-use $name recovery after an unexpected exit"
+        grant="/var/run/gaosense-gateway/recover-$name"
+        child="/var/run/gaosense-$name-child.pid"
+        previous=$(cat "$child")
+        active="/usr/local/etc/gaosense-services/$name/active.conf"
+        expected_hash=$(sha256 -q "$active")
+        test ! -e "$grant"
+        printf '%s\n' "$expected_hash" > "$grant"
+        case "$name" in
+            kea6) /bin/pkill -TERM -F "$child" -x kea-dhcp6 ;;
+            radvd) /bin/pkill -TERM -F "$child" -x radvd ;;
+        esac
+        wait_for recovered_ipv6
+        test "$(sha256 -q "$active")" = "$expected_hash"
+        verify_ipv6_services
+        step "Verified one-shot recovery of $name without redeploying a draft"
+    done
+}
 deploy_ipv6_profiles() {
     root=/usr/local/etc/gaosense-services
     if ! ifconfig vtnet6 | grep -qF 'inet6 fe80:'; then
@@ -798,6 +828,7 @@ print(live["sha256"])')
     check_ipv6_profiles
     step "Verified private Kea DHCPv6 and radvd profiles without activation"
     deploy_ipv6_profiles
+    recover_ipv6_services
     check_pd_routes
     ownership
     sync

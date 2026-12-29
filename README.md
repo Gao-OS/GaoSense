@@ -61,6 +61,9 @@ downstream routers](docs/delegated-prefixes.md). The [packet lab](test/profiles)
 exercises both daemons on an isolated link. The watchdog also retains
 [up to eight managed firewall versions](docs/policy-history.md).
 Back up the previous checkpoint before the first 0.17 confirmation.
+The [Live button](configd#live-report-reads) lets an authorized operator
+query 17 PF, policy and Unbound actions on demand. The ordinary Configd
+listener continues to read short-lived reports for those actions.
 
 The [firewall editor](docs/images/policy-translations.png) tracks alias
 references through SNAT, redirects and filter rules. Review a single

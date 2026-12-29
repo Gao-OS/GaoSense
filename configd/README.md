@@ -205,11 +205,28 @@ It runs every ten seconds with at most two concurrent group collections and
 a four-second collection deadline per group. Failures leave the last completed
 group in place until expiry. Removing the marker stops subsequent publications.
 Restart the gateway after enabling the sampler if it started without a valid
-marker. The socket cannot select groups, request a refresh or bypass expiry.
+marker. The ordinary Configd socket cannot select groups, request a refresh or bypass expiry.
 Responses carry `origin` as `sampler` or `operator`. No group is enabled by default.
 WireGuard reports contain per-device aggregates and interface settings only.
 IPsec leases expose per-pool counts. SPD and VTI rows omit tunnel and selector
 addresses. Configured names and XML policy fields may still identify networks. Review group membership before enabling publication.
+
+### Live report reads
+
+With [Web approvals](../opnsense/sysutils/gaosense) enabled, select **Live**
+on a **Monitor → OPNsense snapshot** action in the `pf`, `policy` or `unbound`
+group. The selected group must be enabled in the report marker. Enter the
+change password once for each read. The 17 eligible actions query one live
+projection through the separate edit socket. Results have origin `live`.
+The action must match the installed definition before and after collection.
+The current XML can differ from the last import. Reimport to update the
+ordinary views. Live reads neither consume nor replace published snapshots.
+
+Only one live read runs at a time. The watchdog gives it eight seconds and
+caps the projected value at 128 KiB. An unavailable probe fails without
+returning cached data. Automated and live Unbound probes run as the
+`unbound` account against the local resolver at `127.0.0.1@953`.
+The gateway writer does not wait for these probes.
 
 ### Maintenance previews
 

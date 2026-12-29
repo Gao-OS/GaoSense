@@ -68,8 +68,12 @@ defmodule GaoSense.Configd.DriftReport do
   end
 
   defp services(store) do
-    for {name, state} <- ProfileDeploy.observed(store),
-        do: observation("service", name, "Deployed files", state)
+    for {name, state} <- ProfileDeploy.observed(store) do
+      expected =
+        if name in ~w(kea6 radvd), do: "Deployed files and live owner", else: "Deployed files"
+
+      observation("service", name, expected, state)
+    end
   end
 
   defp observation(kind, target, expected, :ok), do: row(kind, target, expected, expected)

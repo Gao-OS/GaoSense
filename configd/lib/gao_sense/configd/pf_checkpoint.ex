@@ -141,7 +141,9 @@ defmodule GaoSense.Configd.PFCheckpoint do
     end
   end
 
-  def publish(store, last, {op, active, previous}, valid) do
+  # The live PF probe can block. Compare all history again after that probe,
+  # then check the trial deadline immediately before the atomic rename.
+  def publish(store, last, {op, active, previous}, check, valid \\ fn -> true end) do
     file = path(store)
     tmp = file <> "." <> Base.url_encode64(:crypto.strong_rand_bytes(12))
 
@@ -154,6 +156,7 @@ defmodule GaoSense.Configd.PFCheckpoint do
            data = JSON.encode!([op, Enum.map(programs, &Base.encode64/1)]),
            true <- byte_size(data) + 36 <= @max_bytes,
            :ok <- write(tmp, <<"GPF2", :crypto.hash(:sha256, data)::binary, data::binary>>),
+           true <- check.(),
            {:ok, ^entries} <- checked(store, last),
            true <- valid.(),
            :ok <- File.rename(tmp, file) do

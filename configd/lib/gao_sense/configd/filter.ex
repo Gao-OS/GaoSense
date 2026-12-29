@@ -27,9 +27,47 @@ defmodule GaoSense.Configd.Filter do
     end
   end
 
+  # This authenticated read runs outside the gateway writer. Reserve one
+  # process name for the entire request so competing probes return busy
+  # without occupying the edit listener while a rollback timer is running.
+  @doc false
+  def live(name) do
+    task =
+      Task.async(fn ->
+        Process.flag(:sensitive, true)
+
+        try do
+          Process.register(self(), __MODULE__.LiveRead)
+
+          GaoSense.Configd.Published.live(
+            name,
+            &GaoSense.Configd.ReportSampler.enabled/0,
+            fn -> Import.inventory(@actions) end,
+            &sample_probe/1
+          )
+        rescue
+          ArgumentError -> {:error, :busy}
+        end
+      end)
+
+    case Task.yield(task, 8_000) || Task.shutdown(task, :brutal_kill) do
+      {:ok, result} -> result
+      _ -> {:error, :unavailable}
+    end
+  end
+
   @doc false
   def sample(group, definitions),
-    do: GaoSense.Configd.Published.sample(group, definitions, &run/1)
+    do: GaoSense.Configd.Published.sample(group, definitions, &sample_probe/1)
+
+  # The daemon owns its resolver configuration. Run the resolver tools as
+  # that account and pin the control address to the local appliance.
+  defp sample_probe(:checkconf), do: GaoSense.Configd.Inspection.read(:sample_checkconf)
+
+  defp sample_probe({:unbound, verb}),
+    do: GaoSense.Configd.Inspection.read({:sample_unbound, verb})
+
+  defp sample_probe(source), do: run(source)
 
   # Publication is deliberately outside both the action registry and invoke/4.
   defp operation("publish", [group], definitions),

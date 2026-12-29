@@ -143,7 +143,7 @@ defmodule GaoSense.Configd.Gateway do
   def handle_info(:reconcile, state) do
     next =
       if state.record.pending == nil and not state.draining do
-        reconcile(state)
+        state |> reconcile() |> recover_services()
       else
         state
       end
@@ -191,7 +191,7 @@ defmodule GaoSense.Configd.Gateway do
     next = %{
       s
       | pd_status: Map.put(summary, :checked_at, System.system_time(:second)),
-        pd_paused: operation == :drain
+        pd_paused: operation == :drain or (s.pd_paused and match?({:error, _}, result))
     }
 
     {result, next}
@@ -220,6 +220,27 @@ defmodule GaoSense.Configd.Gateway do
         %{s | policy_ready: false}
     end
   end
+
+  defp recover_services(%{policy_ready: true, profiles: %{live: _}, audit: audit} = s)
+       when not is_nil(audit) do
+    Enum.reduce(~w(kea6 radvd), s, fn name, state ->
+      if blocked?(state) do
+        state
+      else
+        case GaoSense.Configd.IPv6Live.recover_once(
+               state.profiles,
+               name,
+               Path.dirname(state.path),
+               audit
+             ) do
+          :skip -> state
+          _ -> GatewayDrift.invalidate(state)
+        end
+      end
+    end)
+  end
+
+  defp recover_services(s), do: s
 
   defp blocked?(s), do: ProfileDeploy.pending?(s.profiles) or BundleJournal.pending?(s.profiles)
 
@@ -665,10 +686,10 @@ defmodule GaoSense.Configd.Gateway do
          :ok <- allowed(s, "filter.reload"),
          {:ok, programs} <- s.firewall.programs(op),
          :ok <- GatewayJournal.write(s.path, s.record, intent, valid) do
-      check = fn -> s.firewall.state(op) == :after and valid.() end
+      check = fn -> valid.() and s.firewall.state(op) == :after end
       next = reset(s, intent)
 
-      case PFCheckpoint.publish(store, active(s), programs, check) do
+      case PFCheckpoint.publish(store, active(s), programs, check, valid) do
         :published ->
           committed = finish(next)
           reply_after_recovery(committed, {:ok, %{revision: committed.record.revision}})

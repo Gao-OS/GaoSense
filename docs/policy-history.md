@@ -16,6 +16,10 @@ is the ordinary undo target. Identify versions by the full digest, since
 positions change at confirmation. The digest covers the generated program,
 including its original source and plan comments.
 
+Only confirmed changes to the effective rules enter history. Renaming an
+alias without changing the expanded rules returns `unchanged` at trial.
+Export `policy.json` to keep such edits when closing the editor.
+
 ```sh
 gaosense-gateway policy_history
 gaosense-gateway policy_version "$sha256"
@@ -47,7 +51,9 @@ One private file, `/usr/local/etc/gaosense-policy/confirmed`, retains up to
 eight distinct programs, including current and undo. Choosing a prior digest
 moves it to the front on confirmation. Both single-policy and coordinated
 network confirmations use this file. A checksummed replacement is synced
-and renamed atomically. An unreadable or corrupt checkpoint blocks writes.
+and renamed atomically. On a standalone policy confirmation, the watchdog
+rechecks the entire archive after probing PF and checks the trial deadline
+before renaming. An unreadable or corrupt checkpoint blocks writes.
 The boot-local watchdog journal remains separate.
 
 **Before enabling 0.17**, keep an offline backup of the last 0.16 `GPF1`

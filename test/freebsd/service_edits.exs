@@ -20,6 +20,13 @@ request = fn args ->
 end
 
 [1, "error", "invalid_request"] = request.(~w(service syslog stop))
+[1, "error", "denied"] = request.(~w(report_live unbound.stats))
+[1, "error", "invalid_request"] = request.(~w(report_live filter.flush.states))
+
+[1, "ok", %{"name" => "interface.gateways.list", "origin" => "live", "value" => gateways}] =
+  request.(~w(report_live interface.gateways.list))
+
+true = is_list(gateways)
 
 for {operation, status} <- [{"start", "running"}, {"restart", "running"}, {"stop", "stopped"}] do
   [1, "ok", %{"service" => "kea", "operation" => ^operation, "status" => ^status}] =

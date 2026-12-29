@@ -10,6 +10,7 @@ defmodule GaoSense.Configd.ResolverRead do
     inet6: {"/var/run/kea/kea6-ctrl-socket", "lease6-get-all"}
   }
   @limit 2_097_152
+  @delegation_limit 131_072
   @label ~r/\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/i
 
   def query(host, probe) do
@@ -98,17 +99,17 @@ defmodule GaoSense.Configd.ResolverRead do
     true = Regex.match?(~r/\A[0-9a-f]{2}(?::[0-9a-f]{2}){3,127}\z/, duid)
     {path, _} = Map.fetch!(@sockets, :inet6)
     request = %{command: "lease6-get-by-duid", arguments: %{duid: duid}}
-    query_socket(path, request, connect)
+    query_socket(path, request, connect, @delegation_limit)
   end
 
-  defp query_socket(path, request, connect) do
+  defp query_socket(path, request, connect, limit \\ @limit) do
     options = [:binary, active: false, send_timeout: 1_000]
 
     case connect.({:local, path}, 0, options, 1_000) do
       {:ok, socket} ->
         try do
           :ok = :gen_tcp.send(socket, [JSON.encode!(request), "\n"])
-          receive_all(socket, System.monotonic_time(:millisecond) + 3_000, @limit, [])
+          receive_all(socket, System.monotonic_time(:millisecond) + 3_000, limit, [])
         after
           :gen_tcp.close(socket)
         end

@@ -102,6 +102,9 @@ the resulting root-owned report, never trigger collection or contact the control
 
 To sample automatically, configure the [optional gateway sampler](../configd#report-sampler)
 before starting the gateway. Both paths use the same validation and expiry limits.
+The separate, authenticated [Live button](../configd#live-report-reads) can query
+17 of these actions on demand. Enable the corresponding group first.
+Each approval returns a single current projection without updating the report file.
 WireGuard counters and handshake summaries are grouped by device. IPsec leases are
 counts per pool. IPsec VTI and SPD rows omit tunnel and selector addresses.
 The resolver cache and upstream reports omit individual records and

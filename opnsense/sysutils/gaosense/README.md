@@ -163,6 +163,12 @@ timeout per job. Remove the group to stop sampling it, then remove its
 `/var/run/gaosense-reports-GROUP.json` to withdraw the last sample.
 The service group can read these files (0640). Package removal clears them.
 
+With [Web approvals](#web-approvals) enabled, the **Live** button can also
+query 17 actions from the `pf`, `policy` and `unbound` groups on demand.
+Provide the operator password per read and enable the selected group in the
+same root-owned marker. A failed [live read](../../../configd#live-report-reads)
+reports an error and leaves the shared report untouched.
+
 Reimport after upgrading to enable new matches and EEx inputs.
 The Monitor tab shows [support levels](../../../docs/action-migration.md).
 Read buttons use fixed arguments and display a preview of up to 8 KiB.
@@ -773,6 +779,9 @@ the lab. The ordinary Configd listener cannot issue edits.
 | `persist REV route-add PREFIX IP` or `persist REV route-delete PREFIX IP` | Add or remove a managed IPv4 network route via an existing enabled on-link gateway |
 | `bundle_plan REV` and `bundle_trial REV SHA256` | Review and stage a [gateway bundle](#gateway-bundles) from standard input |
 | `policy_current` | Reopen a confirmed portable policy after checking the current XML |
+| `policy_history` or `policy_version SHA256` | List up to eight confirmed versions or reopen one [portable plan](../../../docs/policy-history.md) |
+| `policy_trial REV SHA256` | Recompile and trial a retained plan with the current gateway revision |
+| `pd_status`, `pd_refresh` or `pd_drain` | Inspect, reconcile or withdraw [leased IPv6 routes](../../../docs/delegated-prefixes.md) |
 | `firewall REV SHA256` or `restore REV` | Trial the reviewed managed policy or the previous snapshot |
 | `confirm ID` or `cancel ID` | Confirm the operation or verify restoration of the original kernel state |
 

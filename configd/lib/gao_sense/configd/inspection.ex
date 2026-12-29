@@ -282,6 +282,23 @@ defmodule GaoSense.Configd.Inspection do
   def read(:internal), do: regular("/tmp/rules_internal.json", true)
   def read(:leases), do: regular("/var/db/dnsmasq.leases", false)
 
+  def read(:sample_checkconf) do
+    command(
+      ~w(/usr/sbin/chroot -u unbound -g unbound -G unbound / /usr/local/sbin/unbound-checkconf /var/unbound/unbound.conf)
+    )
+
+    :ok
+  end
+
+  def read({:sample_unbound, verb}) do
+    true = verb in Map.values(@unbound)
+
+    command(
+      ~w(/usr/sbin/chroot -u unbound -g unbound -G unbound / /usr/local/sbin/unbound-control -c /var/unbound/unbound.conf -s 127.0.0.1@953) ++
+        [verb]
+    )
+  end
+
   def read(:checkconf) do
     command(~w(/usr/local/sbin/unbound-checkconf /var/unbound/unbound.conf))
     :ok

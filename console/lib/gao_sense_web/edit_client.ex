@@ -82,6 +82,9 @@ defmodule GaoSenseWeb.EditClient do
          :ok <- :gen_tcp.send(socket, data),
          {:ok, raw} <- :gen_tcp.recv(socket, 0, timeout) do
       case JSON.decode!(raw) do
+        [1, "ok", result] when verb == "report_live" ->
+          live_report(args, result)
+
         [1, "ok", result] when verb == "policy_version" ->
           with {:ok, %{digest: sha} = entry} <- decode("policy_current", result),
                [^verb, ^sha] <- args do
@@ -147,6 +150,23 @@ defmodule GaoSenseWeb.EditClient do
   rescue
     _ -> {:error, :unknown}
   end
+
+  @doc false
+  def live_report(
+        ["report_live", name],
+        %{"origin" => "live", "name" => name, "sampled_at" => at, "value" => value} = result
+      )
+      when map_size(result) == 4 and is_integer(at) and (is_map(value) or is_list(value)) do
+    with true <- GaoSense.Configd.ReportGroups.live?(name),
+         true <- (System.system_time(:millisecond) - at) in 0..15_000,
+         {:ok, time} <- DateTime.from_unix(at, :millisecond) do
+      {:ok, %{origin: "live", sampled_at: time, value: value}}
+    else
+      _ -> {:error, :unknown}
+    end
+  end
+
+  def live_report(_, _), do: {:error, :unknown}
 
   defp decode(verb, report) when verb in ~w(drift drift_refresh),
     do: GaoSenseWeb.DriftReport.decode(report)

@@ -1,8 +1,8 @@
 defmodule GaoSense.Configd.Published do
   @moduledoc """
-  Short-lived, opt-in snapshots. Only a root operator or the opt-in gateway sampler can collect these
-  reports. A socket request cannot start a refresh, open XML, run pfctl or
-  contact Unbound. A publication always replaces one complete generation.
+  Short-lived, opt-in snapshots. Only a root operator or the opt-in gateway sampler
+  can publish reports. An authenticated edit request can read a single approved
+  projection directly without refreshing the ordinary socket's snapshots.
   """
   alias GaoSense.Configd.{Actions, Filter, Import, Inspection}
 
@@ -12,6 +12,35 @@ defmodule GaoSense.Configd.Published do
   @report_bytes 524_288
 
   def groups, do: @groups
+
+  # A live read uses the installed definition and current data, independently
+  # of the unprivileged importer. Recheck authorization on both sides of the
+  # probe. No request text becomes an argument, command or file name.
+  @doc false
+  def live(name, enabled, inventory, probe) do
+    with true <- ReportGroups.live?(name),
+         group = ReportGroups.group(name),
+         true <- group in enabled.(),
+         {:ok, definitions} <- inventory.(),
+         :native <- Actions.mode(name, definitions[name]),
+         at = System.system_time(:millisecond),
+         {:ok, data} <- Filter.invoke(name, [], definitions, probe),
+         value = project(name, data),
+         true <- byte_size(JSON.encode!(value)) <= 131_072,
+         {:ok, current} <- inventory.(),
+         true <- current[name] == definitions[name],
+         true <- group in enabled.() do
+      {:ok, %{name: name, sampled_at: at, origin: "live", value: value}}
+    else
+      false -> {:error, :denied}
+      :catalog -> {:error, :denied}
+      _ -> {:error, :unavailable}
+    end
+  rescue
+    _ -> {:error, :unavailable}
+  catch
+    _, _ -> {:error, :unavailable}
+  end
 
   def publish(group, definitions, probe) when is_map_key(@groups, group) do
     with {:ok, body, count} <- collect(group, definitions, probe, &generation/0),

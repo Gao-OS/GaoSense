@@ -144,6 +144,37 @@ committed typed source against the installed XML and refuses pending
 transactions, runtime drift and conflicting owners. A newer saved draft
 remains inactive until separately approved.
 
+### One-shot recovery after process exit
+
+The drift report checks the live process and the deployed bytes for both
+IPv6 services. A missing process reports drift. Ambiguous ownership or
+unavailable health data produces an unknown status. A committed file
+alone gives no permission to start a service during normal operation.
+
+To allow one automatic restart during this boot, review `active.conf` and
+its digest after a successful deployment. With the gateway running, use
+a root console to authorize that digest in the private runtime directory.
+Choose `kea6` or `radvd` independently.
+
+```sh
+umask 077
+name=kea6
+run=/var/run/gaosense-gateway
+sha256 -q "/usr/local/etc/gaosense-services/$name/active.conf" > "$run/recover-$name"
+```
+
+The watchdog checks for a grant on its normal policy reconciliation cycle
+(usually 15 seconds). Pending changes, an unready policy, other owners,
+stale sockets, mismatched profiles or invalid permissions prevent startup.
+The writer records the attempt and consumes the grant before launching
+the service. A lost acknowledgement or failed start requires inspection
+and a new grant. Review `gaosense-gateway audit` for `profile.recover`.
+Recovery never stops a process, installs a draft or changes the boot flag.
+An intentional stop looks like an unexpected exit. Remove any unused
+grant before maintenance, changing profiles or stopping a service.
+
+### Returning ownership
+
 To return ownership, drain any managed downstream routes, close the
 deployment window and disable boot for the affected services. With no
 pending trials or transactions, stop the watchdog, then use

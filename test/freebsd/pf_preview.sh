@@ -151,7 +151,7 @@ diagnose() {
     echo "Isolated policy trial failed. Inspecting only the synthetic test policy."
     pf -P -sr
     pf -P -sn
-    pf -P -a gaosense -o none -nvf "$preview"
+    if [ -f "$preview" ]; then pf -P -a gaosense -o none -nvf "$preview"; fi
     pf -P -a gaosense -vvsr
     pf -P -a gaosense -vvsn
     pf -P -ss

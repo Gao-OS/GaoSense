@@ -38,6 +38,13 @@ defmodule GaoSense.Configd.LiveCommand do
   def run(:dhcp6_listeners), do: execute("/usr/bin/sockstat", ~w(-6 -l -P udp -p 547), "3")
   def run(:dhcp6_interfaces), do: execute("/sbin/ifconfig", ~w(-f inet:cidr -a), "3")
   def run(:radvd_process), do: execute("/bin/pgrep", ~w(-x radvd), "3")
+
+  def run({:radvd_child, pid}) do
+    if Regex.match?(~r/\A[1-9][0-9]{0,9}\z/, pid),
+      do: execute("/bin/pgrep", ["-P", pid, "-x", "radvd"], "3"),
+      else: {:error, :denied}
+  end
+
   def run(:ipv6_forwarding), do: execute("/sbin/sysctl", ~w(-n net.inet6.ip6.forwarding), "3")
 
   def run({:ipv6, name, op}) when name in ~w(kea6 radvd) and op in ~w(onestart onestop onestatus),
