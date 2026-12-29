@@ -31,6 +31,7 @@ defmodule GaoSenseWeb.Poller do
         error: nil,
         refreshing: false,
         history: [],
+        observations: [],
         events: :disabled
       }
     }
@@ -114,6 +115,11 @@ defmodule GaoSenseWeb.Poller do
             state.data
             | snapshot: snapshot,
               checked_at: Map.get(snapshot, :sampled_at, now),
+              observations:
+                GaoSenseWeb.Telemetry.record(
+                  if(state.data.error, do: [], else: state.data.observations),
+                  snapshot
+                ),
               error: nil
           }
 

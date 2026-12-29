@@ -13,7 +13,7 @@ rows = Actions.summary(definitions)
 true = Enum.all?(rows, &ActionRegistry.valid?/1)
 
 counts = Enum.frequencies_by(rows, &ActionRegistry.support/1)
-%{native: 44, partial: 34, local: 174, catalog: 107} = counts
+%{native: 57, partial: 34, local: 186, catalog: 82} = counts
 IO.inspect(counts, label: "OPNsense 26.7 core release (359 actions)")
 
 # Every registered name present in stock core must match its reviewed contract.
@@ -42,7 +42,10 @@ guarded =
     entry.source
   end
 
-36 = length(guarded)
+43 = length(guarded)
+
+wireguard = definitions["wireguard.restart"]
+:catalog = Actions.mode(wireguard.name, %{wireguard | stock_267: false})
 
 for file <- Enum.uniq(guarded) do
   data = File.read!(Path.join([directory, "actions.d", file]))

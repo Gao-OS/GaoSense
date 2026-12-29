@@ -17,7 +17,7 @@ ACCEL = "kvm" if KVM else "tcg"
 def qemu_args():
     kvm = KVM
     print("QEMU accelerator", "KVM" if kvm else "TCG", flush=True)
-    return [
+    args = [
         "-machine", "pc,accel=kvm" if kvm else "pc,accel=tcg",
         "-cpu", "host" if kvm else "max",
         "-m", "3072", "-smp", "2", "-boot", "c",
@@ -35,6 +35,14 @@ def qemu_args():
         "-netdev", "hubport,id=wan,hubid=2",
         "-device", "virtio-net-pci,netdev=wan,mac=52:54:00:12:00:02",
     ]
+    # Separate one-port hubs, without even a test peer. Keep the PCI order
+    # and MACs fixed through both reboots. 26.7 never auto-assigns OPTs.
+    for n in range(2, 7):
+        args.extend([
+            "-netdev", f"hubport,id=spare{n},hubid={n + 1}",
+            "-device", f"virtio-net-pci,netdev=spare{n},mac=52:54:00:12:00:0{n + 1}",
+        ])
+    return args
 
 
 def login(vm):
@@ -67,8 +75,9 @@ def guest(vm, phase, directory):
                 remaining = int(client[2] or 0)
                 if remaining and (phase != "third" or remaining > 3600):
                     raise RuntimeError("unexpected persisted Kea lease lifetime")
-                verify_lease(os.path.join(directory, f"nic{client[1]}.sock"), remaining or None)
-                print("    Verified DHCP reservation, router, DNS and lifetime", flush=True)
+                verify_lease(os.path.join(directory, f"nic{client[1]}.sock"),
+                             remaining or None, b"lab.example.test")
+                print("    Verified DHCP reservation, router, DNS, domain and lifetime", flush=True)
                 vm.send("GS-LEASED\r")
         elif result == 1:
             vm.expect(r"#\s", timeout=30)
@@ -82,7 +91,7 @@ def diagnostic(output):
     # HTML, tickets, service logs and cloud runner command sequences.
     pattern = re.compile(
         r"^(?:qemu-system-x86_64:|OPNsense [0-9]|FreeBSD [0-9]|GS-|"
-        r"mount(?:_cd9660)?:|ld-elf\.so\.1:|pkg:|kldload:|vtnet[01]:|"
+        r"mount(?:_cd9660)?:|ld-elf\.so\.1:|pkg:|kldload:|vtnet[0-6]:|"
         r"Gateway request failed|GaoSense import failed|PF preview failed|gaosense:|"
         r"Fatal error:|Parse error:|PHP (?:Fatal|Parse) error:|pfctl:|"
         r'  File "<string>", line [0-9]+|RuntimeError: operator check failed|'
@@ -119,7 +128,8 @@ def main(directory):
         vm.close()
         if vm.exitstatus != 0:
             raise RuntimeError("unexpected emulator exit")
-        print("Verified managed DNS, both DHCP backends, LAN and PF across three OPNsense boots")
+        print("Verified DNS, DHCP, LAN, PF, VLAN, bridge, failover LAGG, VIP and drift repair "
+              "across three OPNsense boots")
     except (pexpect.TIMEOUT, pexpect.EOF, RuntimeError) as error:
         print("OPNsense lab stopped", type(error).__name__, file=sys.stderr)
         diagnostic(vm.before or "")

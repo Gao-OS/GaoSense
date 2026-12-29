@@ -38,12 +38,24 @@ local = for row <- rows, ActionRegistry.support(row) == :local, do: row.name
 counts =
   Enum.frequencies_by(local, fn name ->
     case ActionRegistry.lookup(name).handler do
-      h when h in [:service, :operator_service] -> :services
-      :gateway -> :gateway
-      :network_preview -> :network
-      :package_plan when name in ~w(firmware.check firmware.probe firmware.connection) -> :reads
-      h when h in [:package_plan, :impact, :vpn_plan, :storage_plan] -> :maintenance
-      h when h in [:report, :filter, :interface_extra, :dnsbl] -> :reads
+      h when h in [:service, :operator_service] ->
+        :services
+
+      :gateway ->
+        :gateway
+
+      :network_preview ->
+        :network
+
+      :package_plan when name in ~w(firmware.check firmware.probe firmware.connection) ->
+        :reads
+
+      h
+      when h in [:package_plan, :impact, :vpn_plan, :storage_plan, :access_plan, :retention_plan] ->
+        :maintenance
+
+      h when h in [:report, :filter, :interface_extra, :dnsbl] ->
+        :reads
     end
   end)
 
@@ -58,6 +70,8 @@ summary = """
 #{table}
 
 - **Native** returns a normalized GaoSense result. Legacy wire and output formats may differ.
+  PID checks use process names. Firmware logs return event types only. IDS alert files expose metadata only.
+  RRD averages cover one hour. The local operator can still request these reads.
 - **Partial** supports a subset of the arguments, output or effects. Template reload and cleanup affect private previews.
   Hostwatch uses current ARP and NDP entries. TLS inventory lists the local library's reported choices.
   System alerts cover root disk space. Sysctl defaults exclude values derived from configuration.
@@ -70,7 +84,7 @@ summary = """
   `filter.reload` updates the reserved GaoSense anchor only.
   The local CLI supports #{counts.network} [network previews](../configd#network-configuration-previews).
   Bridge, LAGG and VIP also gate selected live operations through the watchdog.
-  The [maintenance tools](../configd#maintenance-previews) add #{counts.maintenance} previews for packages, storage, PF, ARP and VPN.
+  The [maintenance tools](../configd#maintenance-previews) add #{counts.maintenance} previews covering packages, storage, PF, ARP, VPN, SSH, accounts, data retention and DHCP.
   Three firmware checks use the last local update result. They cannot refresh repository data.
   Cron, IPsec, Captive Portal, NetFlow aggregate, Radvd and Syslog controls require a local operator.
   The Unbound blocklist test evaluates one domain for a loopback client.
@@ -81,8 +95,9 @@ summary = """
 - **Catalog only** can be inspected. GaoSense will refuse execution.
 
 The [26.7 compatibility test](../test/release_actions.exs) checks the release inventory independently.
-Stock 26.7 includes 252 of these handlers across 359 definitions. Eight registered names are absent.
-For 36 older signatures that omit access groups, matching requires a byte-identical upstream file.
+Stock 26.7 includes 277 of these handlers across 359 definitions. Eight registered names are absent.
+For 43 older signatures that omit access groups, matching requires a byte-identical upstream file.
+WireGuard restart also requires the stock file for its older parameter string.
 The two-argument route deletion definition has its own strict match and the same watchdog constraints.
 
 Of #{length(rows)} baseline definitions, #{length(matched)} have a handler. The #{length(local)} local entries include #{counts.services} service operations,

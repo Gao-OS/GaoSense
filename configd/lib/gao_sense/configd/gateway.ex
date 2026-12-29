@@ -18,6 +18,7 @@ defmodule GaoSense.Configd.Gateway do
     Services,
     GatewayAdapter,
     GatewayJournal,
+    GatewayRepair,
     Import,
     NetworkAdapter,
     NetworkConfig,
@@ -264,6 +265,25 @@ defmodule GaoSense.Configd.Gateway do
     end
   end
 
+  defp dispatch(["repair_plan", rev, kind, target], s) do
+    result =
+      with :ok <- available(s, rev),
+           {:ok, _, review} <- GatewayRepair.prepare(s, kind, target),
+           do: {:ok, review}
+
+    {:reply, result, s}
+  end
+
+  defp dispatch(["repair_trial", rev, kind, target, sha], s) when byte_size(sha) == 64 do
+    begin_trial(s, rev, fn ->
+      case GatewayRepair.prepare(s, kind, target) do
+        {:ok, %{"address" => ^sha} = op, _} -> {:ok, op}
+        {:ok, _, _} -> {:error, :stale_preview}
+        error -> error
+      end
+    end)
+  end
+
   defp dispatch(["bundle_plan", rev, data], s) do
     result =
       with :ok <- available(s, rev),
@@ -342,6 +362,7 @@ defmodule GaoSense.Configd.Gateway do
   defp note(s, action, outcome) do
     {kind, target} =
       case s.record.pending do
+        %{"repair" => op} -> {"repair", op["action"]}
         %{"action" => "bundle"} -> {"bundle", "gateway"}
         %{"network" => op} -> {"network", op["action"]}
         %{"action" => "firewall"} -> {"firewall", "gaosense"}
@@ -429,6 +450,9 @@ defmodule GaoSense.Configd.Gateway do
 
   defp public(nil), do: nil
 
+  defp public(%{"repair" => op, "address" => sha}),
+    do: %{"action" => "repair", "target" => GatewayRepair.target(op), "sha256" => sha}
+
   defp public(%{"action" => "bundle"} = op),
     do: %{"action" => "bundle", "target" => "gateway", "sha256" => op["address"]}
 
@@ -440,12 +464,22 @@ defmodule GaoSense.Configd.Gateway do
   defp public(op), do: Map.delete(op, "baseline")
   defp expired?(s), do: s.deadline != nil and now() >= s.deadline
 
+  defp device(%{record: %{pending: %{"repair" => op}}} = s), do: {s.network, op}
+
   defp device(%{record: %{pending: %{"network" => op}}} = s), do: {s.network, op}
 
   defp device(%{record: %{pending: %{"action" => "firewall"} = op}} = s),
     do: {s.firewall, Map.delete(op, "publishing")}
 
   defp device(s), do: {s.adapter, s.record.pending}
+
+  defp activate(%{record: %{pending: %{"repair" => op} = trial}} = s, nil) do
+    with true <- GatewayRepair.current?(s, trial) and not expired?(s),
+         :ok <- s.network.apply(op),
+         :after <- s.network.state(op),
+         true <- GatewayRepair.current?(s, trial),
+         do: :ok
+  end
 
   defp activate(s, nil) do
     {adapter, op} = device(s)
@@ -551,6 +585,24 @@ defmodule GaoSense.Configd.Gateway do
           reply_after_recovery(rollback(next, :publish_failed), {:error, :unconfirmed})
       end
     else
+      _ -> reply_after_revert(s, :confirm_failed, {:error, :unconfirmed})
+    end
+  end
+
+  defp confirm(%{record: %{pending: %{"repair" => op} = trial}} = s) do
+    record = GatewayJournal.commit(s.record)
+
+    commit = fn held ->
+      valid = fn ->
+        GatewayRepair.current?(s, trial) and s.network.state(op) == :after and held.() and
+          not expired?(s)
+      end
+
+      GatewayJournal.write(s.path, s.record, record, valid)
+    end
+
+    case NetworkConfig.while_current(s.source, trial["before"], commit) do
+      :ok -> {:reply, {:ok, %{revision: record.revision}}, reset(s, record)}
       _ -> reply_after_revert(s, :confirm_failed, {:error, :unconfirmed})
     end
   end

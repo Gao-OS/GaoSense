@@ -226,6 +226,25 @@ test "$(wc -l < /var/run/gaosense-test-events | tr -d ' ')" = 2
            /usr/local/opnsense/scripts/suricata/metadata/rules; do
     [ ! -e "$p" ] && [ ! -L "$p" ] || exit 1
   done
+  for p in /usr/local/bin/rrdtool /usr/local/sbin/ntpq /tmp/pkg_upgrade.progress \
+           /var/cache/opnsense-update /var/log/suricata; do
+    [ ! -e "$p" ] && [ ! -L "$p" ] || exit 1
+  done
+  mkdir -p /var/cache/opnsense-update /var/log/suricata
+  echo 'Installing private' >/var/cache/opnsense-update/.update.log
+  printf '%s\n' '***GOT REQUEST TO private' '***DONE***' >/tmp/pkg_upgrade.progress
+  echo 'private' >/var/log/suricata/eve.json
+  cat > /usr/local/bin/rrdtool <<'RRDTOOL'
+#!/bin/sh
+[ "$*" = 'fetch /var/db/rrd/gs13-traffic.rrd AVERAGE --start end-1h --end now' ] || exit 1
+printf '%s\n' '  in out' '' '1700000000: 1.2000e+02 -nan'
+RRDTOOL
+  cat > /usr/local/sbin/ntpq <<'NTPQ'
+#!/bin/sh
+[ "$*" = '-pn' ] || exit 1
+printf '%s\n' 'remote refid st t when poll reach delay offset jitter' '========================' '*192.0.2.3 10.2.0.1 2 u 1 64 377 1.2 2.1 0.23'
+NTPQ
+  chmod 0755 /usr/local/bin/rrdtool /usr/local/sbin/ntpq
   mkdir -p /var/db/rrd
   test ! -e /var/db/rrd/gs13-traffic.rrd
   echo fixture >/var/db/rrd/gs13-traffic.rrd
@@ -262,6 +281,10 @@ CONTROL
   if /usr/local/sbin/gaosense-filter unbound.stats reset; then exit 1; fi
   /usr/local/sbin/gaosense-filter firmware.changelog.current | grep -qF '"26.7.1"'
   /usr/local/sbin/gaosense-filter auth.list.groups > /dev/null
+  /usr/local/sbin/gaosense-filter health.flush gs13-traffic.rrd | grep -qF '"files":1'
+  test -s /var/db/rrd/gs13-traffic.rrd
+  /usr/local/sbin/gaosense-filter openssh.stop | grep -qF '"preview":true'
+  if /usr/local/sbin/gaosense-service openssh stop; then exit 1; fi
   /usr/local/sbin/gaosense-filter interface.loopback.configure | grep -qF '"preview":true'
   if /usr/local/sbin/gaosense-filter interface.loopback.configure apply; then exit 1; fi
   cmp "$fixture/etc/config.xml.sample" /conf/config.xml
@@ -269,6 +292,9 @@ CONTROL
 )
 configd_eval _gaosense "$(cat "$root/test/freebsd/actions.exs")"
 rm /usr/local/sbin/dnsmasq /usr/local/sbin/unbound-control
+rm /usr/local/bin/rrdtool /usr/local/sbin/ntpq /tmp/pkg_upgrade.progress
+rm /var/cache/opnsense-update/.update.log /var/log/suricata/eve.json
+rmdir /var/cache/opnsense-update /var/log/suricata
 # Gather results from every independent probe even if a check fails.
 failed=0
 configd_eval _gaosense "$(cat "$root/test/freebsd/interface_checks.exs")" || failed=1

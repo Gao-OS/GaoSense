@@ -152,32 +152,32 @@ defmodule GaoSense.Configd.ApplianceRegistry do
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"ntpd.status", :local, :filter,
+      {"ntpd.status", :native, :observation,
        %{
          "command" => "/usr/local/opnsense/scripts/ntpd/ntpd_status.php",
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"netflow.aggregate.status", :local, :filter,
+      {"netflow.aggregate.status", :native, :observation,
        %{
          "command" => "/usr/local/etc/rc.d/flowd_aggregate status",
          "parameters" => "",
          "type" => "script_output",
          "errors" => "no"
        }},
-      {"ipsec.status", :local, :filter,
+      {"ipsec.status", :native, :observation,
        %{
          "command" => "/usr/local/sbin/pluginctl -s strongswan status",
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"radvd.status", :local, :filter,
+      {"radvd.status", :native, :observation,
        %{
          "command" => "/usr/local/sbin/pluginctl -s radvd status",
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"firmware.local", :local, :filter,
+      {"firmware.local", :native, :observation,
        %{
          "command" => "/usr/local/opnsense/scripts/firmware/launcher.sh -u query local",
          "parameters" => "",

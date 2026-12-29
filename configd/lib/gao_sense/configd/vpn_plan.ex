@@ -6,7 +6,45 @@ defmodule GaoSense.Configd.VPNPlan do
   alias GaoSense.Configd.Config
   @uuid ~r/\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/i
 
-  def dispatch("wireguard.configure" = action, [], read) do
+  def dispatch(action, [], read) when action in ~w(wireguard.configure openvpn.configure),
+    do: configuration(action, read, nil)
+
+  def dispatch(action, [id], read)
+      when action in ~w(wireguard.start wireguard.stop wireguard.restart
+          openvpn.start openvpn.stop openvpn.restart) do
+    unless Regex.match?(@uuid, id), do: throw(:invalid_parameters)
+    [topic, verb] = String.split(action, ".")
+    %{steps: [step]} = configuration(topic <> ".configure", read, String.downcase(id, :ascii))
+
+    blocker =
+      cond do
+        verb == "stop" -> if not step.present, do: :device_absent
+        not step.enabled -> :disabled
+        verb == "start" and step.present -> :already_present
+        Map.get(step, :unavailable_peers, 0) > 0 -> :unavailable_peers
+        true -> nil
+      end
+
+    operations =
+      cond do
+        blocker != nil -> []
+        verb == "stop" -> [:stop]
+        verb == "restart" and step.present -> [:stop, :start]
+        true -> [:start]
+      end
+
+    %{
+      preview: true,
+      action: action,
+      target: Map.delete(step, :operation),
+      steps: operations,
+      blocker: blocker
+    }
+  end
+
+  def dispatch(_, _, _), do: throw(:invalid_parameters)
+
+  defp configuration("wireguard.configure" = action, read, id) do
     {:ok, tree} = Config.parse(read.(:xml))
 
     enabled =
@@ -25,7 +63,7 @@ defmodule GaoSense.Configd.VPNPlan do
 
     servers = Config.select(tree, ~w(OPNsense wireguard server servers server))
 
-    plan(action, servers, read, fn row ->
+    plan(action, servers, read, id, fn row ->
       number = number(row, "instance", 0..65_535)
 
       references =
@@ -44,11 +82,11 @@ defmodule GaoSense.Configd.VPNPlan do
     end)
   end
 
-  def dispatch("openvpn.configure" = action, [], read) do
+  defp configuration("openvpn.configure" = action, read, id) do
     {:ok, tree} = Config.parse(read.(:xml))
     nodes = Config.select(tree, ~w(OPNsense OpenVPN Instances Instance))
 
-    plan(action, nodes, read, fn row ->
+    plan(action, nodes, read, id, fn row ->
       role = choice(row, "role", ~w(server client))
       id = number(row, "vpnid", 1..65_535)
 
@@ -63,9 +101,7 @@ defmodule GaoSense.Configd.VPNPlan do
     end)
   end
 
-  def dispatch(_, _, _), do: throw(:invalid_parameters)
-
-  defp plan(action, nodes, read, project) do
+  defp plan(action, nodes, read, id, project) do
     if length(nodes) > 256, do: throw(:too_large)
     live = read.(:devices)
 
@@ -86,7 +122,23 @@ defmodule GaoSense.Configd.VPNPlan do
       end
 
     true = length(Enum.uniq_by(steps, & &1.device)) == length(steps)
-    %{preview: true, action: action, steps: steps}
+
+    selected =
+      if is_nil(id) do
+        steps
+      else
+        case for(
+               {node, step} <- Enum.zip(nodes, steps),
+               uuid!(Config.attribute(node, "uuid")) == id,
+               do: step
+             ) do
+          [] -> throw(:unavailable)
+          [_] = one -> one
+          _ -> throw(:unavailable)
+        end
+      end
+
+    %{preview: true, action: action, steps: selected}
   end
 
   defp field(row, key) do

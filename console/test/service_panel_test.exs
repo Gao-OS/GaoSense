@@ -180,6 +180,52 @@ defmodule GaoSenseWeb.ServicePanelTest do
     end
   end
 
+  test "dual-stack records and optional DHCP domains survive profile review", %{panel: p} do
+    hosts = event(p, "add", %{"group" => "hosts"})
+    aaaa = %{@host | "address" => "2001:db8::10"}
+    form = %{"hosts" => %{"0" => @host, "1" => aaaa}}
+    assert %{"hosts" => [@host, ^aaaa]} = JSON.decode!(review(hosts, form).assigns.review)
+    assert review(hosts, put_in(form, ["hosts", "1", "address"], "fd00::1")).assigns.review
+
+    for bad <- [
+          "192.0.2.2",
+          "fe80::1",
+          "::1",
+          "ff02::1",
+          "2001:db8::g",
+          "::ffff:192.0.2.1",
+          "2001:db8::192.0.2.1"
+        ] do
+      refute review(hosts, put_in(form, ["hosts", "1", "address"], bad)).assigns.review
+    end
+
+    for name <- ~w(dnsmasq kea) do
+      editor = event(p, "profile", %{"profile" => name})
+      assert render(editor) =~ "DHCP domain name"
+      draft = review(editor, Map.put(@pool, "domain", "lan.example.test"))
+      params = JSON.decode!(draft.assigns.review)
+      assert params["domain"] == "lan.example.test"
+      assert GaoSenseWeb.ServiceDraft.load(name, params) == draft.assigns.fields
+
+      legacy = Map.merge(Map.drop(params, ~w(pools reservations)), @range)
+      assert GaoSenseWeb.ServiceDraft.load(name, legacy) == draft.assigns.fields
+
+      for key <- ~w(pools reservations) do
+        mixed = legacy |> Map.delete("domain") |> Map.put(key, [])
+        refute GaoSenseWeb.ServiceDraft.load(name, mixed)
+      end
+
+      refute Map.has_key?(
+               JSON.decode!(review(editor, Map.put(@pool, "domain", "")).assigns.review),
+               "domain"
+             )
+
+      for bad <- ["bad", ".example.test", "a..test", "example.test\n", "192.0.2.1"] do
+        refute review(editor, Map.put(@pool, "domain", bad)).assigns.review
+      end
+    end
+  end
+
   test "the server owns row order, limits and review invalidation", %{panel: p} do
     first = p |> review() |> approve("profile_plan") |> reply({:ok, @preview})
     hosts = event(first, "add", %{"group" => "hosts"})

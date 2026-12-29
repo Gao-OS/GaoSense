@@ -187,6 +187,12 @@ defmodule GaoSense.Configd.EditControl do
   defp dispatch(["restore", rev] = args, request, _) when byte_size(rev) in 1..19,
     do: request.(args)
 
+  defp dispatch([verb, rev, kind, target | rest] = args, request, _)
+       when kind in ~w(vlan vip route) and byte_size(rev) in 1..19 and byte_size(target) in 1..64 and
+              ((verb == "repair_plan" and rest == []) or
+                 (verb == "repair_trial" and length(rest) == 1 and byte_size(hd(rest)) == 64)),
+       do: request.(args)
+
   defp dispatch(["persist", rev, action, target, value] = args, request, _)
        when action in ~w(address-set vlan-add vlan-delete route-add route-delete) and
               byte_size(rev) in 1..19 and byte_size(target) in 1..80 and byte_size(value) in 1..80,

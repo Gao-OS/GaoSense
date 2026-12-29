@@ -9,7 +9,9 @@ installation, in-place firmware upgrades and physical NICs remain untested.
 
 ## Acceptance checks
 
-1. Boot with two isolated VirtIO adapters and allow automatic assignment.
+1. Boot with seven isolated VirtIO adapters. Let the stock
+   [automatic assignment](https://github.com/opnsense/core/blob/26.7/src/etc/inc/console.inc)
+   select LAN and WAN. Leave five adapters free for the next boot.
    Check the installed OPNsense release, stock configd socket, active PF
    and the stock HTTPS GUI on loopback. Verify the factory ownership
    of `/conf` and `config.xml` before import, after confirmation and on reboot.
@@ -50,7 +52,7 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    Check rollback ordering, the activity feed and the previous A answer.
    Request a lease from
    the [isolated LAN client](../test/opnsense/dhcp.py). Verify the reserved
-   address, router, DNS and restored 3600-second lifetime, including the
+   address, router, DNS, domain (option 15) and restored 3600-second lifetime, including the
    address in the authenticated lease view. Enable the watchdog and
    disable both Web edit flags for the next boot.
 7. Request a clean guest reboot on the same disk. Require a new boot time,
@@ -61,21 +63,44 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    change records survived. Check the saved Unbound revision, Dnsmasq
    fragment, live DNS response and running daemon. Trial and confirm restoration of the
    previous empty snapshot.
-8. Save the guest XML, stop and disable Dnsmasq, then deploy Unbound and
-   standalone Kea. Inject a failed Kea start with a changed lease lifetime.
-   Require automatic restoration, verify the A answer and complete a real
-   DHCP exchange with the original reservation and lease lifetime.
-   Use the root CLI to combine a new VLAN, the managed PF policy and an
-   updated A record. Verify live results before the XML changes and confirm
-   with one ticket. Check ownership and journal cleanup.
-9. Reboot again with the independent Kea startup flag. Recheck DNS, DHCP,
-   the lease view, VLAN, restored PF rule and editable policy. Sample the LAN,
-   VLAN, PF and deployed files. Remove only the test VLAN from the kernel and
-   verify drift is reported without recreating it or modifying XML.
-   Stop Kea and the watchdog, restore the guest XML,
-   remove managed fragments and return DHCP to Dnsmasq. Remove the PF opt-in
-   marker and reload the stock rules. Verify the hooks are gone. Uninstall
-   the package and recheck the LAN, stock configd, PF and the GUI.
+8. Save the guest XML, check all five spare MAC addresses and assign
+   the three OPT ports listed below. Stop and disable Dnsmasq, then deploy
+   Unbound and standalone Kea. Inject a failed Kea start with a changed lease
+   lifetime. Require automatic restoration, query the same host for A and
+   AAAA records and check the DHCP reservation, lease lifetime and domain
+   (option 15) in the ACK.
+9. Use the root CLI to combine four network operations, the managed PF
+   policy and a DNS update. Check the live results while the XML digest
+   is unchanged. Confirm with one ticket. Check the saved model rows,
+   file ownership and journal cleanup.
+10. Reboot with independent Kea enabled. Verify that the stock
+    [interface configuration](https://github.com/opnsense/core/blob/26.7/src/etc/inc/interfaces.inc)
+    rebuilt the links and IP alias. Recheck DNS, DHCP, the lease view, the
+    restored PF rule and the editable policy. Compare the drift report with
+    the actual interfaces, PF and deployed files.
+11. Destroy only the guest VLAN and require detection without any automatic
+    repair. Review and trial its repair, then cancel and check that the VLAN
+    disappears again. Review a fresh trial, confirm it and verify the VLAN
+    parent, tag and drift report. The original XML digest must survive both
+    trials.
+12. Stop Kea and the watchdog, remove the test links, restore the guest XML,
+    remove managed fragments and return DHCP to Dnsmasq. Remove the PF opt-in
+    marker and reload the stock rules. Verify the hooks are gone. Uninstall
+    the package and recheck the LAN, stock configd, PF and the GUI.
+
+### Network changes across the second reboot
+
+| Change | Guest fixture | Required after stock startup |
+| --- | --- | --- |
+| VLAN 43 | Existing LAN on vtnet0 or vtnet1 | vlan0.43 on the same parent |
+| Bridge | Unnumbered OPT1 and OPT2 | bridge13 up with exactly vtnet2 and vtnet3 |
+| Failover LAGG | Unassigned vtnet4 and vtnet5 | lagg13 up with vtnet4 as primary and vtnet5 as standby |
+| IP Alias | OPT3 on vtnet6 with 198.18.0.1/24 | Original primary followed by 198.18.0.77/32 |
+
+The bridge and LAGG stay down during the trial. OPNsense raises both
+on boot. The guest checks membership and failover priority. Traffic
+failover under physical link loss remains untested. The alias uses a
+dedicated subnet to keep a single DHCP server address on the LAN.
 
 The [fixed plugin callback](../opnsense/sysutils/gaosense/src/etc/inc/plugins.inc.d/gaosense.inc)
 uses [OPNsense discovery](https://github.com/opnsense/core/blob/26.7/src/etc/inc/plugins.inc)
@@ -96,7 +121,8 @@ with mode 0640.
 For live packet tests, see the separate FreeBSD VNET checks for
 [managed PF traffic](../test/freebsd/pf_preview.sh) and
 [network rollback](../test/freebsd/gateway_checks.sh). The QEMU guest
-has one isolated hub per interface and a private Unix socket per hub.
+has one isolated hub per interface. Only the first two hubs have private
+Unix sockets. Each spare hub has a single port and no peer.
 The DHCP client connects only to the hub identified by the guest as LAN.
 There is no TAP, routed host connection, port forward or uplink. A read-only CD carries the package and
 [guest checks](../test/opnsense/guest.sh). The [serial driver](../test/opnsense/serial.py)

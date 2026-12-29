@@ -38,6 +38,7 @@ def profiles(ok, password):
             "reservations": [{"mac": "02:00:00:00:00:42", "address": "192.168.1.42",
                               "hostname": "printer"}]}
 
+    pool["domain"] = "lab.example.test"
     for name, fields in (("unbound", record), ("unbound", dns), ("dnsmasq", pool), ("kea", pool)):
         print(f"\nGS-STEP Checking {name} native configuration parser", flush=True)
         params = json.dumps(fields)
@@ -53,6 +54,7 @@ def profiles(ok, password):
         elif name == "dnsmasq":
             check("192.168.1.210,192.168.1.229,255.255.255.0,3600" in body)
             check("option:router,192.168.1.9" in body)
+            check("dhcp-option=tag:gaosense,option:domain-name,lab.example.test" in body)
             check("192.168.1.42,printer,3600" in body)
         else:
             dhcp = json.loads(body)["Dhcp4"]
@@ -61,6 +63,8 @@ def profiles(ok, password):
             check(subnet["subnet"] == "192.168.1.0/24" and len(subnet["pools"]) == 2)
             check(subnet["reservations"][0]["ip-address"] == "192.168.1.42")
             check(subnet["option-data"][0]["data"] == "192.168.1.9")
+            check(any(opt["name"] == "domain-name" and opt["data"] == fields["domain"]
+                      for opt in subnet["option-data"]))
         publish = ["profile_publish", name, digest, params]
         check(ok(*publish) == {"service": name, "sha256": digest})
         check(request(password, publish) == ("error", "stale_preview"))

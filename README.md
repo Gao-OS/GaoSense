@@ -33,9 +33,9 @@ GAOSENSE_DEMO=1 mix phx.server
 Open [127.0.0.1:4080](http://127.0.0.1:4080/). The demo uses sample data and
 never contacts a gateway. No database, CDN or JavaScript build step is needed.
 
-![GaoSense network interfaces with sample data](docs/images/interfaces.png)
+![Interface rates and service health with sample data](docs/images/telemetry.png)
 
-[Mobile view](docs/images/interfaces-mobile.png) · [Services](docs/images/console.png) · [Architecture](docs/architecture.md)
+[Interface inventory](docs/images/interfaces.png) · [Mobile view](docs/images/interfaces-mobile.png) · [Services](docs/images/console.png) · [Architecture](docs/architecture.md)
 
 ## What works
 
@@ -55,12 +55,18 @@ All screenshots use sample data.
 
 ## OPNsense compatibility
 
-Version 0.13.0 extends [coordinated trials](opnsense/sysutils/gaosense#gateway-bundles)
-to two-port bridges, failover LAGGs and IPv4 host aliases. Queue up to eight
+Version 0.14.0 supports paired A and AAAA records in Unbound and optional
+DHCPv4 domain names in Kea and Dnsmasq. Monitor interface rates and recent
+service health in LiveView. The [OPNsense boot lab](docs/opnsense-lab.md)
+exercises two-port bridges, failover LAGGs and IPv4 host aliases across reboots.
+Queue up to eight
 changes including VLANs, gateways and static routes in **Changes → Network**.
-The [read-only drift report](opnsense/sysutils/gaosense#configuration-drift)
+The [drift report](opnsense/sysutils/gaosense#configuration-drift)
 compares declared network settings, managed PF and deployed service files
-with the gateway every 30 seconds. The firewall view groups draft rules
+with the gateway every 30 seconds. An operator can review and trial repairs
+for missing owned VLANs, IPv4 aliases and routes. Repairs leave the XML
+unchanged and roll back unless confirmed within 60 seconds.
+The firewall view groups draft rules
 and translations by interface.
 Review the topology, an optional managed PF policy and saved DNS or DHCP
 profiles in **Deployment**. One ticket controls the entire trial. Confirmation
@@ -109,18 +115,19 @@ Rerun `gaosense-import` after upgrading to refresh the classification of existin
 
 | [Pinned baseline](docs/action-migration.md) | Count | Scope |
 | --- | ---: | --- |
-| Native | 47 | Firmware metadata, IDS rulesets, SSH algorithm inventory, diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
+| Native | 60 | Firmware metadata, NTP and RRD reads, IDS rulesets, SSH algorithm inventory, diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
 | Partial | 34 | Socket counts, restricted arguments, single samples, catalog projection and EEx previews |
-| Local CLI | 179 | 43 service operations, 92 local reads, 37 previews and 7 gateway operations |
-| Catalog only | 106 | Browse definitions without execution |
+| Local CLI | 191 | 43 service operations, 79 local reads, 62 previews and 7 gateway operations |
+| Catalog only | 81 | Browse definitions without execution |
 
-260 of 366 baseline actions have handlers (71.0%). Local CLI counts privileged
+285 of 366 baseline actions have handlers (77.9%). The 62 local previews
+show impact without applying changes. Local CLI counts privileged
 operations, including the subset also available through Web approvals.
 CI checks all 366 definitions and the [migration report](docs/action-migration.md).
 A [separate check](test/release_actions.exs) compares the [26.7 core tag](https://github.com/opnsense/core/tree/821598263289e177b40971600f06f5a91d9faef3/src/opnsense/service/conf/actions.d).
 Its inventory includes 352 entries in `actions.d` and seven in the parent
-`actions_service.conf`. Of those 359 definitions, 252 match handlers
-(44 native, 34 partial, 174 local). Eight registered names are absent from that release.
+`actions_service.conf`. Of those 359 definitions, 277 match handlers
+(57 native, 34 partial, 186 local). Eight registered names are absent from that release.
 Installed plugins and updates can change the on-device totals. The boot lab
 prints aggregate counts from the installed files.
 The [local operator tools](opnsense/sysutils/gaosense#local-operator-commands)

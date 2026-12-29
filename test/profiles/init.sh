@@ -25,7 +25,7 @@ kea-dhcp4 -t /kea
 cat >/report <<'END'
 #!/bin/sh
 if [ "$1" = bound ]; then
-    echo "$ip $hostname $router $dns $lease" >>/tmp/leases
+    echo "$ip $hostname $router $dns $lease $domain" >>/tmp/leases
 fi
 END
 chmod 755 /report
@@ -35,14 +35,15 @@ probe() {
         ip link set veth0 down
         ip link set veth0 address 02:00:00:00:00:$suffix
         ip link set veth0 up
-        udhcpc -i veth0 -B -q -t 3 -T 2 -n -s /report
+        udhcpc -i veth0 -B -q -t 3 -T 2 -n -O 15 -s /report
     done
     cat /tmp/leases
     # The two dynamic clients can acquire the singleton pools in either order.
-    [ "$(sed -n 1p /tmp/leases)" = "192.168.1.42 printer 192.168.1.9 192.168.1.9 3600" ]
-    [ "$(sed -n 2p /tmp/leases)" = "192.168.1.43 fax 192.168.1.9 192.168.1.9 3600" ]
-    grep -Fxq "192.168.1.210  192.168.1.9 192.168.1.9 3600" /tmp/leases
-    grep -Fxq "192.168.1.235  192.168.1.9 192.168.1.9 3600" /tmp/leases
+    options='192.168.1.9 192.168.1.9 3600 lab.example.test'
+    [ "$(sed -n 1p /tmp/leases)" = "192.168.1.42 printer $options" ]
+    [ "$(sed -n 2p /tmp/leases)" = "192.168.1.43 fax $options" ]
+    grep -Fxq "192.168.1.210  $options" /tmp/leases
+    grep -Fxq "192.168.1.235  $options" /tmp/leases
     echo "$1 reservations, both pools and DHCP options passed"
 }
 
@@ -69,13 +70,14 @@ unbound -d -c /unbound.conf &
 unb=$!
 sleep 1
 query() {
-    nslookup -type=A -retry=2 -timeout=2 "$1" 127.0.0.1 >/tmp/answer
+    nslookup -type="$1" -retry=2 -timeout=2 "$2" 127.0.0.1 >/tmp/answer
     cat /tmp/answer
-    grep -Fxq "Address: $2" /tmp/answer
+    grep -Fxq "Address: $3" /tmp/answer
 }
-query edge.example.test 192.168.1.10
-query printer.example.test 192.168.1.42
-query web.corp.example.org 192.168.1.47
+query A edge.example.test 192.168.1.10
+query AAAA edge.example.test 2001:db8::77
+query A printer.example.test 192.168.1.42
+query A web.corp.example.org 192.168.1.47
 probe dnsmasq
 kill "$dns" "$unb"
 wait "$dns"

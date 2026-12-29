@@ -121,7 +121,8 @@ defmodule GaoSense.Configd.GatewayBundle do
 
   def prepare(_, _), do: {:error, :invalid_parameters}
 
-  defp authorize(s, ops, policy) do
+  @doc false
+  def authorize(s, ops, policy) do
     required = for %{"action" => action} <- ops, do: @actions[action]
     all = if policy, do: ["filter.reload" | required], else: required
 

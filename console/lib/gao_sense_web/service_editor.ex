@@ -16,7 +16,7 @@ defmodule GaoSenseWeb.ServiceEditor do
       autocomplete="off"
     >
       <%= if @profile == "unbound" do %>
-        <p>Define local A records or forward entire domains to a trusted IPv4 resolver.</p>
+        <p>Add one A and one AAAA record per name, or forward a domain to an IPv4 resolver.</p>
       <% else %>
         <label>
           DHCPv4 interface
@@ -65,6 +65,17 @@ defmodule GaoSenseWeb.ServiceEditor do
             />
           </label>
         </div>
+        <label>
+          DHCP domain name · optional
+          <input
+            type="text"
+            name="fields[domain]"
+            value={@fields["domain"]}
+            maxlength="254"
+            placeholder="lan.example.test"
+            spellcheck="false"
+          />
+        </label>
       <% end %>
       <.group
         :for={name <- ServiceDraft.groups(@profile)}
@@ -108,7 +119,7 @@ defmodule GaoSenseWeb.ServiceEditor do
   defp inputs("hosts"),
     do: [
       {"domain", "Fully qualified domain name", 254, "printer.example.test"},
-      {"address", "IPv4 address", 15, "192.0.2.10"},
+      {"address", "IPv4 or IPv6 address", 39, "2001:db8::10"},
       {"ttl", "TTL in seconds", nil, "300"}
     ]
 

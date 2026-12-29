@@ -39,6 +39,14 @@ defmodule GaoSense.Configd.NetworkConfig do
     with {:ok, xml, _} <- read(source), do: {:ok, xml}
   end
 
+  # A runtime-only confirmation holds the same native lock as a persistent
+  # edit but never stages a replacement, backup or intent to publish.
+  def while_current(source, expected, commit) do
+    locked(source, fn xml, _, held ->
+      if digest(xml) == expected and held.(), do: commit.(held), else: {:error, :config_changed}
+    end)
+  end
+
   defp project(xml, ops) when is_list(ops), do: NetworkBatch.edit(xml, ops)
   defp project(xml, op), do: NetworkXML.edit(xml, op)
 

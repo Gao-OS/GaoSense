@@ -212,6 +212,7 @@ defmodule GaoSense.Configd.Inspection do
     packages: ["/usr/local/sbin/pkg", "query", "%n %v %o %k %a"]
   }
   @pids %{
+    unbound_pid: "/var/run/unbound.pid",
     portal_pid: "/var/run/lighttpd-api-dispatcher.pid",
     charon_pid: "/var/run/charon.pid",
     radvd_pid: "/var/run/radvd.pid",
@@ -229,6 +230,9 @@ defmodule GaoSense.Configd.Inspection do
       _ -> throw(:unavailable)
     end
   end
+
+  def read(:passwd), do: regular("/etc/passwd", true)
+  def read(:groups), do: regular("/etc/group", true)
 
   def read(:upgrade_plan), do: regular("/tmp/pkg_upgrade.json", true)
   def read(:resolvers), do: regular("/etc/resolv.conf", false)
@@ -276,6 +280,7 @@ defmodule GaoSense.Configd.Inspection do
     command(["/usr/local/sbin/unbound-control", "-c", "/var/unbound/unbound.conf", verb])
   end
 
+  def read({:retention, id}), do: GaoSense.Configd.RetentionPlan.metadata(id)
   def read({:reporting, id}), do: GaoSense.Configd.ReportProbe.read(id, &command/1)
   def read(id), do: GaoSense.Configd.OperatorProbe.read(id, &command/1, &regular/2)
 

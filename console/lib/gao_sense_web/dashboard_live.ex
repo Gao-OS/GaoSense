@@ -25,6 +25,7 @@ defmodule GaoSenseWeb.DashboardLive do
        result: nil,
        filter: "all",
        query: "",
+       traffic_channel: nil,
        page: if(mode == :local, do: "interfaces", else: "services")
      )
      |> update_view(Poller.current())}
@@ -61,6 +62,16 @@ defmodule GaoSenseWeb.DashboardLive do
 
   def handle_event("search", %{"query" => query}, socket) when is_binary(query) do
     {:noreply, socket |> assign(:query, String.slice(query, 0, 80)) |> select_rows()}
+  end
+
+  def handle_event(
+        "traffic",
+        %{"channel" => name},
+        %{assigns: %{page: "interfaces", configd: true, data: data}} = socket
+      ) do
+    if name in GaoSenseWeb.Telemetry.names(data.observations),
+      do: {:noreply, assign(socket, traffic_channel: name)},
+      else: {:noreply, socket}
   end
 
   def handle_event("clear", _, socket) do
@@ -336,6 +347,16 @@ defmodule GaoSenseWeb.DashboardLive do
           active={@page == "monitor"}
           snapshot={@data.snapshot}
           error={@data.error}
+        />
+
+        <GaoSenseWeb.TelemetryPanel.panel
+          :if={@configd and @page == "interfaces" and @data.observations != []}
+          points={@data.observations}
+          channel={@traffic_channel}
+          events={@data.events}
+          stale={not is_nil(@data.error)}
+          enabled={@data.snapshot.settings[:counters] != false}
+          restricted={@data.snapshot.visibility == :restricted}
         />
 
         <section :if={@management and @page == "services"} class="panel ntp">

@@ -36,7 +36,7 @@ const OperatorPlan = {
   updated() {
     // On narrow screens the review sits below the form. Bring a newly
     // generated result into view without disturbing periodic refreshes.
-    const review = this.el.querySelector("#bundle-preflight") || this.el.querySelector("#trial-command, #policy-json, #service-review, #policy-preview, #bundle-json")
+    const review = this.el.querySelector("#bundle-preflight, #repair-review") || this.el.querySelector("#trial-command, #policy-json, #service-review, #policy-preview, #bundle-json")
     if (review && review !== this.review && review.getBoundingClientRect().bottom > window.innerHeight) {
       review.scrollIntoView({block: "center"})
     }
@@ -48,7 +48,23 @@ const OperatorPlan = {
   }
 }
 
+// Advisory only. The server's monotonic deadline and the watchdog still
+// enforce expiry if this tab sleeps, disconnects or loses its ticket.
+const TrialClock = {
+  mounted() {
+    const deadline = performance.now() + Number(this.el.dataset.remaining)
+    const tick = () => {
+      const seconds = Math.ceil((deadline - performance.now()) / 1000)
+      this.el.textContent = seconds > 0 ? `About ${seconds}s to rollback` : "Check gateway state"
+      if (seconds <= 0) clearInterval(this.timer)
+    }
+    this.timer = setInterval(tick, 500)
+    tick()
+  },
+  destroyed() { clearInterval(this.timer) }
+}
+
 const socket = new LiveView.LiveSocket("/live", Phoenix.Socket, {
-  params: {_csrf_token: csrf}, hooks: {OperatorPlan}
+  params: {_csrf_token: csrf}, hooks: {OperatorPlan, TrialClock}
 })
 socket.connect()

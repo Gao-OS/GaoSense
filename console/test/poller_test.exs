@@ -91,6 +91,31 @@ defmodule GaoSenseWeb.PollerTest do
     assert %{checked_at: ^later, history: [{^later, nil}, {^at, nil}]} = complete(pid)
   end
 
+  test "shared observations skip cached samples and restart after a failure", %{
+    poller: pid,
+    worker: worker
+  } do
+    sample =
+      Map.merge(@snapshot, %{
+        sampled_at: ~U[2026-01-01 00:00:00Z],
+        traffic: [%{name: "igb0", rx: 100, tx: 99}]
+      })
+
+    send(worker, {:reply, {:ok, sample}})
+    assert %{observations: [point]} = complete(pid)
+
+    for result <- [{:ok, sample}, {:error, :timeout}] do
+      :ok = Poller.refresh(pid)
+      send(started(), {:reply, result})
+      assert %{observations: [^point]} = complete(pid)
+    end
+
+    :ok = Poller.refresh(pid)
+    later = DateTime.add(sample.sampled_at, 30)
+    send(started(), {:reply, {:ok, %{sample | sampled_at: later}}})
+    assert %{observations: [%{at: ^later}]} = complete(pid)
+  end
+
   test "failed refresh preserves the last good snapshot and its timestamp", %{
     poller: pid,
     worker: worker

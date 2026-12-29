@@ -1,7 +1,7 @@
 <%= if hosts != [] do %>
 server:
 <%= for host <- hosts do %>
-    local-data: "<%= host.domain %>. <%= host.ttl %> IN A <%= host.address %>"
+    local-data: "<%= host.domain %>. <%= host.ttl %> IN <%= host.type %> <%= host.address %>"
 <% end %>
 <% end %>
 <%= for zone <- forwards do %>

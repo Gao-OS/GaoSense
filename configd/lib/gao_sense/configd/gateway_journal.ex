@@ -5,7 +5,7 @@ defmodule GaoSense.Configd.GatewayJournal do
   filesystem directory is private to the independent watchdog.
   """
   import Bitwise, only: [band: 2]
-  alias GaoSense.Configd.{GatewayAdapter, GatewayBundle, NetworkAdapter, PFAnchor}
+  alias GaoSense.Configd.{GatewayAdapter, GatewayBundle, GatewayRepair, NetworkAdapter, PFAnchor}
   @bytes 131_072
 
   @max 9_223_372_036_854_775_807
@@ -50,6 +50,7 @@ defmodule GaoSense.Configd.GatewayJournal do
   defp policy_of(%{"action" => "firewall"} = op), do: op
   defp policy_of(_), do: nil
 
+  def validate(%{"action" => "repair"} = op), do: GatewayRepair.validate(op)
   def validate(%{"action" => "bundle"} = op), do: GatewayBundle.validate(op)
 
   def validate(

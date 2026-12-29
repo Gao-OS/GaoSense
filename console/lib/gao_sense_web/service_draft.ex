@@ -27,6 +27,7 @@ defmodule GaoSenseWeb.ServiceDraft do
     %{
       "interface" => (List.first(interfaces) || %{})[:id] || "",
       "lease" => "3600",
+      "domain" => "",
       "dns" => if(demo, do: "192.0.2.1", else: ""),
       "pools" => [if(demo, do: pool, else: blank("pools"))],
       "reservations" => []
@@ -58,7 +59,8 @@ defmodule GaoSenseWeb.ServiceDraft do
 
   # LiveView sends numeric string keys and omits empty row groups.
   def change(expected, input) when is_map(input) do
-    fields = Map.merge(Map.filter(expected, fn {_, v} -> v == [] end), input)
+    empty = Map.filter(expected, fn {k, v} -> v == [] or (k == "domain" and v == "") end)
+    fields = Map.merge(empty, input)
     {:ok, read(expected, fields)}
   rescue
     _ -> :error
@@ -86,12 +88,18 @@ defmodule GaoSenseWeb.ServiceDraft do
     do: load("unbound", %{"hosts" => [params], "forwards" => []})
 
   def load(service, %{"start" => _, "end" => _} = params)
-      when service in ~w(dnsmasq kea) and map_size(params) == 5 do
-    {pool, common} = Map.split(params, ~w(start end))
-    load(service, Map.merge(common, %{"pools" => [pool], "reservations" => []}))
+      when service in ~w(dnsmasq kea) and map_size(params) in 5..6 do
+    if Map.drop(params, ~w(interface start end lease dns domain)) == %{} do
+      {pool, common} = Map.split(params, ~w(start end))
+      load(service, Map.merge(common, %{"pools" => [pool], "reservations" => []}))
+    end
   end
 
+  def load(service, %{"domain" => ""}) when service in ~w(dnsmasq kea), do: nil
+
   def load(service, params) when is_map(params) do
+    params = if service == "unbound", do: params, else: Map.put_new(params, "domain", "")
+
     case encode(service, params, :stored) do
       {:ok, _} -> params
       _ -> nil
@@ -107,8 +115,10 @@ defmodule GaoSenseWeb.ServiceDraft do
     true =
       Enum.all?(expected, fn {key, _} -> valid?(key, Map.fetch!(fields, key), interfaces) end)
 
-    true = service != "unbound" or fields["hosts"] != [] or fields["forwards"] != []
-    json = JSON.encode!(fields)
+    true = service != "unbound" or unique_records?(fields)
+    # Omit an empty optional suffix to preserve the previous wire format and hash.
+    params = if fields["domain"] == "", do: Map.delete(fields, "domain"), else: fields
+    json = JSON.encode!(params)
 
     if byte_size(json) <= 4096,
       do: {:ok, json},
@@ -117,16 +127,27 @@ defmodule GaoSenseWeb.ServiceDraft do
     _ -> {:error, "Check the required fields, names, addresses and durations."}
   end
 
+  defp unique_records?(%{"hosts" => hosts, "forwards" => forwards}) do
+    identities =
+      for row <- hosts do
+        name = row["domain"] |> String.downcase() |> String.trim_trailing(".")
+        {name, String.contains?(row["address"], ":")}
+      end
+
+    (hosts != [] or forwards != []) and Enum.uniq(identities) == identities
+  end
+
   defp valid?(group, rows, _) when is_map_key(@rows, group) do
     template = blank(group)
 
     is_list(rows) and length(rows) <= limit(group) and (group != "pools" or rows != []) and
       Enum.all?(rows, fn row ->
         map_size(row) == map_size(template) and
-          Enum.all?(template, fn {key, _} -> valid?(key, row[key], nil) end)
+          Enum.all?(template, fn {key, _} -> valid?(key, row[key], group) end)
       end)
   end
 
+  defp valid?("domain", "", context) when context == :stored or is_list(context), do: true
   defp valid?(_, v, _) when not is_binary(v) or byte_size(v) not in 1..254, do: false
   defp valid?("interface", id, :stored), do: Regex.match?(~r/\A(?:lan|opt[1-9][0-9]{0,4})\z/, id)
   defp valid?("interface", id, interfaces), do: Enum.any?(interfaces, &(&1.id == id))
@@ -148,6 +169,20 @@ defmodule GaoSenseWeb.ServiceDraft do
     byte_size(domain) <= 253 and String.contains?(domain, ".") and
       not Regex.match?(~r/\A[0-9.]+\z/, domain) and
       Enum.all?(String.split(domain, "."), &label?/1)
+  end
+
+  defp valid?("address", ip, "hosts") do
+    if String.contains?(ip, ":") do
+      with true <- Regex.match?(~r/\A[0-9A-Fa-f:]{2,39}\z/, ip),
+           {:ok, {prefix, _, _, _, _, _, _, _}} <-
+             :inet.parse_ipv6strict_address(String.to_charlist(ip)) do
+        prefix in 0x2000..0x3FFF or prefix in 0xFC00..0xFDFF
+      else
+        _ -> false
+      end
+    else
+      ipv4?(ip)
+    end
   end
 
   defp valid?(_, ip, _), do: ipv4?(ip)

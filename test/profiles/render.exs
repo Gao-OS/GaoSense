@@ -12,6 +12,7 @@ xml = """
 dns = %{
   "hosts" => [
     %{"domain" => "edge.example.test", "address" => "192.168.1.10", "ttl" => "300"},
+    %{"domain" => "edge.example.test", "address" => "2001:db8::77", "ttl" => "300"},
     %{"domain" => "printer.example.test", "address" => "192.168.1.42", "ttl" => "600"}
   ],
   "forwards" => [
@@ -24,6 +25,7 @@ dhcp = %{
   "interface" => "lan",
   "lease" => "3600",
   "dns" => "192.168.1.9",
+  "domain" => "lab.example.test",
   "pools" => [
     %{"start" => "192.168.1.210", "end" => "192.168.1.210"},
     %{"start" => "192.168.1.235", "end" => "192.168.1.235"}

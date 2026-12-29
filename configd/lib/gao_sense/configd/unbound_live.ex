@@ -17,7 +17,7 @@ defmodule GaoSense.Configd.UnboundLive do
     Map.get(sub, :unbound, %{
       dir: @dir,
       run: &LiveCommand.run/1,
-      query: &query/1,
+      query: &query/2,
       authorize: fn -> LiveCommand.authorized("unbound.restart") end
     })
   end
@@ -152,8 +152,8 @@ defmodule GaoSense.Configd.UnboundLive do
     removed_hosts = Enum.flat_map(replaced, &records/1) |> Enum.uniq() |> Kernel.--(hosts)
     removed_zones = Enum.flat_map(replaced, &zones/1) |> Enum.uniq() |> Kernel.--(zones)
 
-    with true <- env.query.("localhost.") == ["127.0.0.1"],
-         true <- Enum.all?(hosts, fn {name, ip} -> env.query.(name) == [ip] end),
+    with true <- env.query.("localhost.", :a) == ["127.0.0.1"],
+         true <- Enum.all?(hosts, fn {name, type, ip} -> env.query.(name, type) == [ip] end),
          {:ok, data} <- env.run.({:unbound, "forwards"}),
          lines = String.split(data, "\n") |> Enum.map(&String.split/1),
          true <- Enum.all?(zones, &forward?(lines, &1)),
@@ -166,9 +166,13 @@ defmodule GaoSense.Configd.UnboundLive do
   end
 
   defp records(data) do
-    for [_, host, ip] <- Regex.scan(~r/^    local-data: "([^ ]+) [0-9]+ IN A ([0-9.]+)"$/m, data),
-        do: {host, ip}
+    for [_, host, type, ip] <-
+          Regex.scan(~r/^    local-data: "([^ ]+) [0-9]+ IN (A|AAAA) ([0-9a-f.:]+)"$/m, data),
+        do: {host, family(type), ip}
   end
+
+  defp family("A"), do: :a
+  defp family("AAAA"), do: :aaaa
 
   defp zones(data) do
     for [_, name, ip] <-
@@ -186,8 +190,17 @@ defmodule GaoSense.Configd.UnboundLive do
       {:ok, data} ->
         Enum.all?(String.split(data, "\n"), fn line ->
           case String.split(line) do
-            [name, _, "IN", "A", ip] -> {name, ip} not in removed
-            _ -> true
+            [name, _, "IN", type, ip] when type in ["A", "AAAA"] ->
+              case :inet.parse_strict_address(String.to_charlist(ip)) do
+                {:ok, addr} ->
+                  {String.downcase(name, :ascii), family(type), to_string(:inet.ntoa(addr))} not in removed
+
+                _ ->
+                  false
+              end
+
+            _ ->
+              true
           end
         end)
 
@@ -196,10 +209,10 @@ defmodule GaoSense.Configd.UnboundLive do
     end
   end
 
-  defp query(host) do
+  defp query(host, type) do
     opts = [nameservers: [{{127, 0, 0, 1}, 53}], retry: 1, timeout: 600]
 
-    for addr <- :inet_res.lookup(String.to_charlist(host), :in, :a, opts, 800),
+    for addr <- :inet_res.lookup(String.to_charlist(host), :in, type, opts, 800),
         uniq: true,
         do: to_string(:inet.ntoa(addr))
   catch

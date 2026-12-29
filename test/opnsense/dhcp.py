@@ -14,7 +14,7 @@ COOKIE = bytes.fromhex("63825363")
 def frame(xid, kind):
     # BOOTP request with broadcast replies and pad to the minimum DHCP size.
     request = struct.pack("!BBBB4sHH16x6s202x", 1, 1, 6, 0, xid, 0, 0x8000, MAC)
-    options = COOKIE + bytes([53, 1, kind, 55, 4, 1, 3, 6, 51])
+    options = COOKIE + bytes([53, 1, kind, 55, 5, 1, 3, 6, 15, 51])
     if kind == 3:
         options += bytes([50, 4]) + RESERVED + bytes([54, 4]) + SERVER
     body = (request + options + b"\xff").ljust(300, b"\0")
@@ -39,7 +39,7 @@ def read(stream, size, deadline):
     return bytes(data)
 
 
-def response(stream, xid, kind, deadline, remaining):
+def response(stream, xid, kind, deadline, remaining, domain):
     while time.monotonic() < deadline:
         size, = struct.unpack("!I", read(stream, 4, deadline))
         if not 0 < size <= 65536:
@@ -74,11 +74,13 @@ def response(stream, xid, kind, deadline, remaining):
                     raise RuntimeError("wrong rollback lifetime")
                 if opts.get(3) != SERVER or opts.get(6) != SERVER:
                     raise RuntimeError("wrong router or DNS")
+                if domain is not None and opts.get(15) != domain:
+                    raise RuntimeError("wrong DHCP domain")
             return
     raise TimeoutError()
 
 
-def verify_lease(path, remaining=None):
+def verify_lease(path, remaining=None, domain=None):
     xid = os.urandom(4)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
         stream.settimeout(5)
@@ -87,7 +89,8 @@ def verify_lease(path, remaining=None):
             for _ in range(3):
                 stream.sendall(frame(xid, kind))
                 try:
-                    response(stream, xid, 2 if kind == 1 else 5, time.monotonic() + 10, remaining)
+                    response(stream, xid, 2 if kind == 1 else 5, time.monotonic() + 10,
+                             remaining, domain)
                     break
                 except TimeoutError:
                     continue

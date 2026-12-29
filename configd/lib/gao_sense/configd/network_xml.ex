@@ -31,6 +31,63 @@ defmodule GaoSense.Configd.NetworkXML do
     _ -> {:error, :network_config_conflict}
   end
 
+  # Only look up add arguments by the target shown on the drift report.
+  # The caller must also verify the entire owned row against the live
+  # adapter's device/primary address before using these arguments.
+  @doc false
+  def repair_input(tree, "vlan", target) do
+    [row] =
+      for item <- Config.select(tree, ~w(vlans vlan)), field(item, "vlanif") == target, do: item
+
+    ["vlan-add", field(row, "if"), field(row, "tag")]
+  end
+
+  def repair_input(tree, "vip", target) do
+    nic = assigned(tree, target)
+
+    [row] =
+      for item <- Config.select(tree, ~w(virtualip vip)),
+          field(item, "interface") == nic.tag,
+          field(item, "mode") == "ipalias",
+          not String.contains?(field(item, "subnet"), ":"),
+          do: item
+
+    ["vip-add", target, field(row, "subnet") <> "/" <> field(row, "subnet_bits")]
+  end
+
+  def repair_input(tree, "route", target) do
+    [route] =
+      for item <- Config.select(tree, ~w(staticroutes route)),
+          field(item, "network") == target,
+          do: item
+
+    gateway = field(route, "gateway")
+
+    [row] =
+      for item <- Config.select(tree, ~w(OPNsense Gateways gateway_item)),
+          field(item, "name") == gateway,
+          do: item
+
+    [] =
+      for item <- Config.select(tree, ~w(gateways gateway_item)),
+          field(item, "name") == gateway,
+          do: item
+
+    ["route-add", target, field(row, "gateway")]
+  end
+
+  # Reuse the deletion planner's identity, dependency and conflict checks.
+  # No splice or output file is produced. The inverse only exists in memory.
+  @doc false
+  def repairable?(tree, %{"action" => action} = op)
+      when action in ~w(vlan-add vip-add route-add) do
+    inverse = %{op | "action" => String.replace_suffix(action, "-add", "-delete")}
+    {_, _, :delete, _} = plan(tree, inverse)
+    true
+  rescue
+    _ -> false
+  end
+
   defp splice(op, {xml, tree}) do
     {path, index, patch, expected} = plan(tree, op)
     {Splice.edit(xml, path, index, patch), expected}

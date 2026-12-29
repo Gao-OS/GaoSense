@@ -16,6 +16,9 @@
 <% end %>
       "option-data": [
         {"name": "routers", "data": "<%= pool.router %>"},
+<%= if pool.domain do %>
+        {"name": "domain-name", "data": "<%= pool.domain %>"},
+<% end %>
         {"name": "domain-name-servers", "data": "<%= pool.dns %>"}
       ]
     }]

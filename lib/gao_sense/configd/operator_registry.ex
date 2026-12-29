@@ -9,7 +9,7 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "type" => "script_output",
          "allowed_groups" => "wheel,wwwonly"
        }},
-      {"captiveportal.status", :local, :filter,
+      {"captiveportal.status", :native, :observation,
        %{
          "command" => "/usr/local/sbin/pluginctl -s captiveportal status",
          "parameters" => "",
@@ -75,7 +75,7 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "parameters" => "%s",
          "type" => "script_output"
        }},
-      {"firmware.log.show", :local, :filter,
+      {"firmware.log.show", :native, :observation,
        %{
          "command" => "/usr/local/sbin/opnsense-update -G",
          "parameters" => "",
@@ -99,7 +99,7 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"firmware.status", :local, :filter,
+      {"firmware.status", :native, :observation,
        %{
          "command" => "/usr/local/opnsense/scripts/firmware/read.sh",
          "parameters" => "",
@@ -111,7 +111,7 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"health.fetch", :local, :filter,
+      {"health.fetch", :native, :observation,
        %{
          "command" => "/usr/local/opnsense/scripts/health/fetchData.py",
          "parameters" => "%s",
@@ -123,7 +123,7 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"ids.list.alertlogs", :local, :filter,
+      {"ids.list.alertlogs", :native, :observation,
        %{
          "command" => "/usr/local/opnsense/scripts/suricata/listAlertLogs.py",
          "parameters" => "",

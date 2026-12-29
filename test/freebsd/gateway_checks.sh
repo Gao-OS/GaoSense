@@ -307,15 +307,40 @@ persist 7 route-add 198.51.100.0/24 192.168.50.2
 routed
 guard confirm "$ticket"
 grep -qF '<gateway>GW_TEST</gateway>' "$xml"
-persist 8 route-delete 198.51.100.0/24 192.168.50.2
+
+# Rehearse runtime-only repair on the isolated network. A cancelled repair
+# restores the absence seen during review. Neither path may publish XML.
+repair_trial() {
+    review=$(guard repair_plan "$@")
+    digest=$(printf '%s\n' "$review" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
+    test "${#digest}" -eq 64
+    result=$(guard repair_trial "$@" "$digest")
+    ticket=$(printf '%s\n' "$result" | sed -n 's/.*"id":"\([a-f0-9]*\)".*/\1/p')
+    test "${#ticket}" -eq 48
+}
+saved=$(sha256 -q "$xml")
+jexec "$gw" route -n delete -net 198.51.100.0/24 192.168.50.2
+if routed; then exit 1; fi
+repair_trial 8 route 198.51.100.0/24
+routed
+guard cancel "$ticket"
+if routed; then exit 1; fi
+test "$saved" = "$(sha256 -q "$xml")"
+repair_trial 8 route 198.51.100.0/24
+routed
+guard confirm "$ticket"
+routed
+test "$saved" = "$(sha256 -q "$xml")"
+echo "Verified missing route repair cancellation and confirmation over TCP"
+persist 9 route-delete 198.51.100.0/24 192.168.50.2
 if routed; then exit 1; fi
 guard cancel "$ticket"
 routed
-persist 8 route-delete 198.51.100.0/24 192.168.50.2
+persist 9 route-delete 198.51.100.0/24 192.168.50.2
 guard confirm "$ticket"
 if routed || grep -qF '198.51.100.0/24' "$xml"; then exit 1; fi
 management 9
-guard status | grep -qF '"revision":9'
+guard status | grep -qF '"revision":10'
 test "$(find /conf/.gaosense -name 'config-*.xml' | wc -l | tr -d ' ')" = 5
 if grep -qF 'lab-only' "$root/journal"; then exit 1; fi
 grep -qF '<hostname>lab-only</hostname>' "$xml"
@@ -353,7 +378,7 @@ bundle() {
     test "$sum" = "$(sha256 -q "$xml")"
 }
 
-bundle 9 "$create"
+bundle 10 "$create"
 routed
 jexec "$gw" ifconfig vlan0.120 | grep -q 'vlan: 120 .*parent interface: gsl0'
 guard cancel "$ticket"
@@ -363,7 +388,7 @@ test ! -e /usr/local/etc/gaosense-services/bundle.json
 management 9
 echo "Verified VLAN and route cancellation before grouped XML publication"
 
-bundle 9 "$create"
+bundle 10 "$create"
 routed
 guard confirm "$ticket"
 grep -qF '<name>GS_LAN</name>' "$xml"
@@ -371,16 +396,16 @@ grep -qF '<gateway>GS_LAN</gateway>' "$xml"
 grep -qF '<vlanif>vlan0.120</vlanif>' "$xml"
 test "$(find /conf/.gaosense -name 'config-*.xml' | wc -l | tr -d ' ')" = 6
 test "$baseline" = "$(sha256 -q /conf/.gaosense/config-00000000000000000006.xml)"
-guard status | grep -qF '"revision":10'
+guard status | grep -qF '"revision":11'
 
 # The route still references the new gateway. A standalone deletion must fail.
 if printf '%s\n' '{"network":[{"action":"gateway-delete","target":"GS_LAN","address":"192.168.50.3"}],"policy":null,"services":[]}' |
-    guard bundle_plan 10; then exit 1; fi
+    guard bundle_plan 11; then exit 1; fi
 routed
-bundle 10 "$remove"
+bundle 11 "$remove"
 if routed || jexec "$gw" ifconfig vlan0.120; then exit 1; fi
 guard confirm "$ticket"
-guard status | grep -qF '"revision":11'
+guard status | grep -qF '"revision":12'
 test "$baseline" = "$(sha256 -q "$xml")"
 test ! -e /usr/local/etc/gaosense-services/bundle.json
 test "$(find /conf/.gaosense -name 'config-*.xml' | wc -l | tr -d ' ')" = 7
@@ -424,25 +449,35 @@ check_detached() {
     if jexec "$gw" ifconfig gsl0 | grep -qF 'inet 192.168.50.8 '; then exit 1; fi
     management 9
 }
-bundle 11 "$links"
+bundle 12 "$links"
 check_links
 guard cancel "$ticket"
 check_detached
 cmp /conf/gs-links.xml "$xml"
-bundle 11 "$links"
+bundle 12 "$links"
 check_links
 guard confirm "$ticket"
 grep -qF '<members>opt1,opt2</members>' "$xml"
 grep -qF '<members>gsl2,gsl3</members>' "$xml"
 grep -qF '<mode>ipalias</mode><subnet>192.168.50.8</subnet>' "$xml"
-bundle 12 "$unlink"
+saved=$(sha256 -q "$xml")
+jexec "$gw" ifconfig gsl0 inet 192.168.50.8 -alias
+if jexec "$gw" ifconfig gsl0 | grep -qF 'inet 192.168.50.8 '; then exit 1; fi
+management 9
+repair_trial 13 vip gsl0
+check_links
+guard confirm "$ticket"
+check_links
+test "$saved" = "$(sha256 -q "$xml")"
+echo "Verified missing VIP repair and primary TCP connectivity without XML publication"
+bundle 14 "$unlink"
 check_detached
 guard cancel "$ticket"
 check_links
-bundle 12 "$unlink"
+bundle 14 "$unlink"
 check_detached
 guard confirm "$ticket"
-guard status | grep -qF '"revision":13'
+guard status | grep -qF '"revision":15'
 cmp /conf/gs-links.xml "$xml"
 rm /conf/gs-links.xml
 test "$(find /conf/.gaosense -name 'config-*.xml' | wc -l | tr -d ' ')" = 9

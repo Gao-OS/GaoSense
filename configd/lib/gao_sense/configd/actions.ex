@@ -42,6 +42,10 @@ defmodule GaoSense.Configd.Actions do
     "actions_syslog.conf" => "998d09710c3fae1ecb4d6ed386d493e3a29ec501c0e08b286c2f76e99859349f",
     "actions_system.conf" => "070e5241f20a41c8943dffa1cdbc6bf7ece4648b124ae0bec56a7b170050c4b6",
     "actions_unbound.conf" => "b0d649a4b7f5871076623ac9eae1d475b99969af61931ffa5d195728f5b9d8be",
+    "actions_openssh.conf" => "7e9fa485e95dfc675594c4c0da0c625a5a1c22a87056bf06b1e1882e90559287",
+    "actions_openvpn.conf" => "963b4c5183c5f5a3094672a0b0c3025aeeaecac6c98b17e61cd7e97679d148a5",
+    "actions_wireguard.conf" =>
+      "2e3daf31096280d5303cec06501b3a07f0603e8fcdd253b68437f7b1c799d1e7",
     "actions_zfs.conf" => "72b8cc080b6a46a9c2c992485b68cff2a91d1720eb31dbc017e3490ed0e800e4"
   }
 

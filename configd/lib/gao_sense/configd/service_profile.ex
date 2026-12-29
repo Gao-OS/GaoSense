@@ -1,6 +1,6 @@
 defmodule GaoSense.Configd.ServiceProfile do
   @moduledoc """
-  Compile Unbound A records and forwarding zones, or DHCPv4 pools and
+  Compile Unbound A and AAAA records and forwarding zones, or DHCPv4 pools and
   reservations for a single assigned subnet. Unbound and dnsmasq consume
   include fragments. Kea consumes a full file in manual configuration mode.
 
@@ -58,7 +58,7 @@ defmodule GaoSense.Configd.ServiceProfile do
     _, _ -> {:error, :invalid_parameters}
   end
 
-  defp decode(params) when is_map(params) and map_size(params) in 2..5, do: {:ok, params}
+  defp decode(params) when is_map(params) and map_size(params) in 2..6, do: {:ok, params}
   defp decode(_), do: {:error, :invalid_parameters}
 
   defp compile("unbound", %{"domain" => _} = host, tree),
@@ -70,7 +70,8 @@ defmodule GaoSense.Configd.ServiceProfile do
     hosts = Enum.map(hosts, &record/1)
     local = local_addresses(tree)
     forwards = Enum.map(forwards, &forward(&1, local))
-    names = Enum.map(hosts ++ forwards, & &1.domain)
+    true = distinct?(Enum.map(hosts, &{&1.domain, &1.type}))
+    names = Enum.uniq(Enum.map(hosts, & &1.domain)) ++ Enum.map(forwards, & &1.domain)
     true = distinct?(names)
     false = registered?(tree, names)
     false = existing_zone?(tree, Enum.map(forwards, & &1.domain))
@@ -79,7 +80,8 @@ defmodule GaoSense.Configd.ServiceProfile do
   end
 
   defp compile(service, %{"start" => _, "end" => _} = fields, tree)
-       when service in ~w(dnsmasq kea) and map_size(fields) == 5 do
+       when service in ~w(dnsmasq kea) and map_size(fields) in 5..6 do
+    true = Map.drop(fields, ~w(interface start end lease dns domain)) == %{}
     {range, options} = Map.split(fields, ~w(start end))
     compile(service, Map.merge(options, %{"pools" => [range], "reservations" => []}), tree)
   end
@@ -95,8 +97,14 @@ defmodule GaoSense.Configd.ServiceProfile do
          } = fields,
          tree
        )
-       when service in ~w(dnsmasq kea) and map_size(fields) == 5 and
+       when service in ~w(dnsmasq kea) and map_size(fields) in 5..6 and
               length(pools) in 1..8 and length(reservations) <= 16 do
+    suffix =
+      case Map.fetch(fields, "domain") do
+        {:ok, name} -> domain(name)
+        :error when map_size(fields) == 5 -> nil
+      end
+
     {nic, device} = assignment(tree, id)
     router = field(nic, "ipaddr")
     local = ipv4(router)
@@ -111,7 +119,7 @@ defmodule GaoSense.Configd.ServiceProfile do
     bindings = Enum.map(reservations, &reservation/1)
     check_addresses(service, tree, ranges, bindings, net, broadcast, server)
     check_identities(tree, bindings)
-    if service == "dnsmasq", do: check_options(tree, id)
+    if service == "dnsmasq", do: check_options(tree, id, suffix)
 
     pool = %{
       device: device,
@@ -121,6 +129,7 @@ defmodule GaoSense.Configd.ServiceProfile do
       reservations: bindings,
       router: router,
       dns: dns,
+      domain: suffix,
       lease: seconds(lease, 600..604_800)
     }
 
@@ -140,8 +149,24 @@ defmodule GaoSense.Configd.ServiceProfile do
 
   defp record(%{"domain" => name, "address" => ip, "ttl" => ttl} = row)
        when map_size(row) == 3 do
-    ipv4(ip)
-    %{domain: domain(name), address: ip, ttl: seconds(ttl, 60..86_400)}
+    {type, address} = record_address(ip)
+    %{domain: domain(name), type: type, address: address, ttl: seconds(ttl, 60..86_400)}
+  end
+
+  defp record_address(ip) when byte_size(ip) in 2..39 do
+    if String.contains?(ip, ":") do
+      # No zone identifiers, local scope, multicast or embedded IPv4.
+      true = Regex.match?(~r/\A[0-9A-Fa-f:]+\z/, ip)
+
+      {:ok, {first, _, _, _, _, _, _, _} = addr} =
+        :inet.parse_ipv6strict_address(String.to_charlist(ip))
+
+      true = first in 0x2000..0x3FFF or first in 0xFC00..0xFDFF
+      {"AAAA", to_string(:inet.ntoa(addr))}
+    else
+      ipv4(ip)
+      {"A", ip}
+    end
   end
 
   defp forward(%{"domain" => name, "address" => ip} = row, local) when map_size(row) == 2 do
@@ -271,9 +296,11 @@ defmodule GaoSense.Configd.ServiceProfile do
 
   # In dnsmasq a tag derived from the interface or a host takes priority
   # over a range tag. Untagged defaults can coexist with our scoped options.
-  defp check_options(tree, id) do
+  defp check_options(tree, id, suffix) do
+    codes = if suffix, do: ~w(3 6 15), else: ~w(3 6)
+
     Enum.each(Config.select(tree, ~w(dnsmasq dhcp_options)), fn option ->
-      if field(option, "type") == "set" and field(option, "option") in ["3", "6"] do
+      if field(option, "type") == "set" and field(option, "option") in codes do
         interface = field(option, "interface")
         tagged = field(option, "tag") not in [nil, ""]
         false = interface == id or (interface in [nil, ""] and tagged)

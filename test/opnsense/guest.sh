@@ -148,6 +148,11 @@ check_dns() {
     /usr/bin/drill @127.0.0.1 edge.example.test A |
         awk -v want="$1" '$1=="edge.example.test." && $4=="A" && $5==want {ok=1} END {exit !ok}'
 }
+check_dual_dns() {
+    check_dns "$1"
+    /usr/bin/drill @127.0.0.1 edge.example.test AAAA |
+        awk '$1=="edge.example.test." && $4=="AAAA" && $5=="2001:db8::77" {ok=1} END {exit !ok}'
+}
 unbound_helper() {
     /usr/sbin/chroot -u unbound -g unbound -G unbound / /usr/local/libexec/gaosense-unbound "$1" >/dev/null
 }
@@ -220,6 +225,40 @@ FAILED_RESTART
     dhcp_client dnsmasq
 }
 
+check_links() {
+    # Only stock OPNsense brings these two unassigned devices up at boot.
+    step "Checking bridge13 membership and $1 state"
+    ifconfig bridge13 | awk -v want="$1" '
+        NR==1 {state=(/(<|,)UP(,|>)/ ? "up" : "down")}
+        $1=="member:" {members[$2]++; n++}
+        END {exit !(state==want && n==2 && members["vtnet2"] && members["vtnet3"])}'
+    step "Checking lagg13 failover primary and $1 state"
+    ifconfig lagg13 | awk -v want="$1" '
+        NR==1 {state=(/(<|,)UP(,|>)/ ? "up" : "down")}
+        $1=="laggproto" && $2=="failover" {failover=1}
+        $1=="laggport:" {n++; if (/MASTER/) primary=$2; else standby=$2}
+        END {exit !(state==want && failover && n==2 && primary=="vtnet4" && standby=="vtnet5")}'
+    step "Checking OPT3 primary and IP Alias VIP"
+    ifconfig -f inet:cidr vtnet6 inet | awk '
+        $1=="inet" {addr[++n]=$2}
+        END {exit !(n==2 && addr[1]=="198.18.0.1/24" && addr[2]=="198.18.0.77/32")}'
+}
+check_link_xml() {
+    step "Checking saved bridge LAGG and VIP definitions"
+    /usr/local/bin/python3 -I -B - "$xml" <<'PY'
+import sys
+from xml.etree import ElementTree
+tree = ElementTree.parse(sys.argv[1])
+for path, fields in (
+    ("bridges/bridged", dict(bridgeif="bridge13", members="opt1,opt2", proto="rstp")),
+    ("laggs/lagg", dict(laggif="lagg13", members="vtnet4,vtnet5", primary_member="vtnet4", proto="failover")),
+    ("virtualip/vip", dict(interface="opt3", mode="ipalias", subnet="198.18.0.77", subnet_bits="32")),
+):
+    saved, = [row for row in tree.findall(path) if all(row.findtext(k) == v for k, v in fields.items())]
+    if not saved.get("uuid"):
+        raise RuntimeError("missing model identifier")
+PY
+}
 # Only the throwaway image transitions from stock Dnsmasq to standalone
 # Kea. A deployment itself never edits the factory service enable flags.
 deploy_kea() {
@@ -227,6 +266,15 @@ deploy_kea() {
     root=/usr/local/etc/gaosense-services
     nic=$(lan 9)
     cp -p "$xml" /root/gs-dnsmasq.xml
+    step "Checking five isolated unnumbered VirtIO ports"
+    for i in 2 3 4 5 6; do
+        ifconfig "vtnet$i" | awk -v mac="52:54:00:12:00:0$((i+1))" '
+            $1=="ether" && $2==mac {valid=1}
+            $1=="inet" || $1=="inet6" {address=1}
+            END {exit !(valid && !address)}'
+    done
+    step "Preparing unnumbered OPT1 and OPT2 plus static OPT3 outside the DHCP LAN"
+    ifconfig vtnet6 inet 198.18.0.1/24 up
     /usr/local/etc/rc.d/dnsmasq stop
     /usr/local/bin/python3 -I -B - "$xml" <<'PY'
 from pathlib import Path
@@ -237,6 +285,17 @@ current = path.read_bytes()
 block, = re.findall(rb'<dnsmasq(?:\s[^>]*)?>.*?</dnsmasq>', current, re.S)
 if block.count(b'<enable>1</enable>') != 1:
     raise RuntimeError("factory DHCP service changed")
+interfaces, = [row for row in re.findall(rb'<interfaces>.*?</interfaces>', current, re.S)
+               if b"<wan>" in row and b"<lan>" in row]
+if re.search(rb"<opt[0-9]+\b", interfaces):
+    raise RuntimeError("factory interface assignments changed")
+# Supply only the physical assignments. GaoSense has to create all four
+# virtual devices/addresses through the trial and confirmation below.
+ports = (b'<opt1><enable>1</enable><if>vtnet2</if><descr>GSBR1</descr></opt1>'
+         b'<opt2><enable>1</enable><if>vtnet3</if><descr>GSBR2</descr></opt2>'
+         b'<opt3><enable>1</enable><if>vtnet6</if><descr>GSVIP</descr>'
+         b'<ipaddr>198.18.0.1</ipaddr><subnet>24</subnet></opt3>')
+current = current.replace(interfaces, interfaces.replace(b"</interfaces>", ports + b"</interfaces>"))
 path.write_bytes(current.replace(block, block.replace(b'<enable>1</enable>', b'<enable>0</enable>')))
 PY
     ownership
@@ -245,7 +304,12 @@ PY
     test -e /usr/local/lib/kea/hooks/libdhcp_lease_cmds.so
     printf '%s\n' kea-v1 > "$root/kea/enable-live"
     printf '%s\n' unbound-v1 > "$root/unbound/enable-live"
-    printf '%s\n' '{"domain":"edge.example.test","address":"192.168.1.12","ttl":"300"}' > /root/gs-dns.json
+    cat > /root/gs-dns.json <<'DNS'
+{"hosts":[
+    {"domain":"edge.example.test","address":"192.168.1.12","ttl":"300"},
+    {"domain":"edge.example.test","address":"2001:db8::77","ttl":"300"}
+],"forwards":[]}
+DNS
     review=$(gaosense-gateway profile_plan unbound < /root/gs-dns.json)
     sha=$(printf '%s\n' "$review" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
     gaosense-gateway profile_publish unbound "$sha" < /root/gs-dns.json > /dev/null
@@ -286,10 +350,10 @@ FAIL
     sha=$(printf '%s\n' "$review" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
     gaosense-gateway profile_restore kea 1 "$sha" > /dev/null
     rm "$root/kea/enable-live" "$root/unbound/enable-live"
-    check_dns 192.168.1.12
+    check_dual_dns 192.168.1.12
     /usr/local/etc/rc.d/gaosense_kea onestatus
     dhcp_client kea
-    step "Reviewing coordinated VLAN PF and DNS publication"
+    step "Reviewing VLAN bridge LAGG VIP PF and DNS publication"
     printf '%s\n' unbound-v1 > "$root/unbound/enable-live"
     sed -i '' 's/192\.168\.1\.12/192.168.1.13/' /root/gs-dns.json
     review=$(gaosense-gateway profile_plan unbound < /root/gs-dns.json)
@@ -297,7 +361,12 @@ FAIL
     gaosense-gateway profile_publish unbound "$sha" < /root/gs-dns.json >/dev/null
     /usr/local/bin/python3 -I -B -c '
 import json,sys
-network = [{"action":"vlan-add","target":sys.argv[1],"address":"43"}]
+network = [
+    {"action":"vlan-add","target":sys.argv[1],"address":"43"},
+    {"action":"bridge-add","target":"bridge13","address":"vtnet2,vtnet3"},
+    {"action":"lagg-add","target":"lagg13","address":"vtnet4,vtnet5"},
+    {"action":"vip-add","target":"vtnet6","address":"198.18.0.77/32"}
+]
 print(json.dumps(dict(network=network, policy=json.load(sys.stdin), services=["unbound"])))' \
         "$nic" < "$media/policy.json" > /root/gs-bundle.json
     state=$(gaosense-gateway status)
@@ -305,15 +374,17 @@ print(json.dumps(dict(network=network, policy=json.load(sys.stdin), services=["u
     review=$(gaosense-gateway bundle_plan "$rev" < /root/gs-bundle.json)
     sha=$(printf '%s\n' "$review" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
     before=$(sha256 -q "$xml")
-    step "Checking live VLAN PF and DNS before the XML swap"
+    step "Checking live network PF and DNS before the XML swap"
     trial bundle_trial "$rev" "$sha" < /root/gs-bundle.json
     test "$(sha256 -q "$xml")" = "$before"
     ifconfig vlan0.43 | grep -q "vlan: 43 .*parent interface: $nic"
+    check_links down
     same_policy
-    check_dns 192.168.1.13
-    step "Confirming all three with one operator ticket"
+    check_dual_dns 192.168.1.13
+    step "Confirming four network changes PF and DNS with one operator ticket"
     gaosense-gateway confirm "$ticket"
     grep -qF '<vlanif>vlan0.43</vlanif>' "$xml"
+    check_link_xml
     ownership
     test ! -e "$root/bundle.json" && test ! -e "$root/transaction.json" || exit 1
     rm "$root/unbound/enable-live"
@@ -363,6 +434,8 @@ import sys,json
 report=json.load(sys.stdin)
 checks={(i["kind"], i["target"]):i["state"] for i in report["items"]}
 for kind,dev,want in (("vlan","vlan0.43",sys.argv[1]),("interface",sys.argv[2],"ok"),
+                      ("bridge","bridge13","ok"),("lagg","lagg13","ok"),
+                      ("interface","vtnet6","ok"),("vip","vtnet6","ok"),
                       ("firewall","gaosense","ok"),("service","unbound","ok"),("service","kea","ok")):
     if checks.get((kind,dev)) != want:
         print("\nGS-STEP Unexpected observation for "+kind+" "+dev+" "+checks.get((kind,dev),"missing"),flush=True)
@@ -370,6 +443,31 @@ for kind,dev,want in (("vlan","vlan0.43",sys.argv[1]),("interface",sys.argv[2],"
 if sys.argv[1]=="drift" and report["status"]!="drift":
     sys.exit(1)
 ' "$want" "$nic"
+}
+repair_vlan() {
+    for decision in cancel confirm; do
+        step "Reviewing VLAN repair for $decision"
+        state=$(gaosense-gateway status)
+        rev=$(printf '%s\n' "$state" | sed -n 's/.*"revision":\([0-9]*\).*/\1/p')
+        review=$(gaosense-gateway repair_plan "$rev" vlan vlan0.43)
+        sha=$(printf '%s\n' "$review" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
+        test "${#sha}" = 64
+        if ifconfig vlan0.43 >/dev/null 2>&1; then exit 1; fi
+        step "Staging VLAN repair for $decision"
+        trial repair_trial "$rev" vlan vlan0.43 "$sha"
+        ifconfig vlan0.43 | grep -q "vlan: 43 .*parent interface: $nic"
+        test "$(sha256 -q "$xml")" = "$before"
+        gaosense-gateway "$decision" "$ticket"
+        test "$(sha256 -q "$xml")" = "$before"
+        if [ "$decision" = cancel ]; then
+            if ifconfig vlan0.43 >/dev/null 2>&1; then exit 1; fi
+            drift_check drift
+        else
+            ifconfig vlan0.43 | grep -q "vlan: 43 .*parent interface: $nic"
+            drift_check ok
+        fi
+    done
+    step "Verified VLAN repair cancellation and confirmation without rewriting XML"
 }
 stage_policy() {
     step "Planning the isolated TCP block rule"
@@ -547,10 +645,12 @@ third)
     case "$nic" in vtnet0|vtnet1) ;; *) exit 1 ;; esac
     "$watchdog" onestatus
     /usr/local/etc/rc.d/gaosense_kea status
-    check_dns 192.168.1.13
+    check_dual_dns 192.168.1.13
     wait_for same_policy
     grep -qF '<vlanif>vlan0.43</vlanif>' "$xml"
     ifconfig vlan0.43 | grep -q "vlan: 43 .*parent interface: $nic"
+    check_link_xml
+    check_links up
     gaosense-gateway audit | grep -qF '"action":"bundle.confirm"'
     gaosense-gateway policy_current | grep -qF '"port":"12345"'
     step "Verified coordinated VLAN XML editable PF policy and DNS after reboot"
@@ -563,11 +663,18 @@ third)
     test "$(sha256 -q "$xml")" = "$before"
     if ifconfig vlan0.43 >/dev/null 2>&1; then exit 1; fi
     step "Verified drift detection without configuration or kernel repair"
+    repair_vlan
     step "Stopping independent DHCP before restoring factory service settings"
     /usr/local/etc/rc.d/gaosense_kea stop
     rm /etc/rc.conf.d/gaosense_kea
     "$watchdog" onestop
-    if ifconfig vlan0.43 >/dev/null 2>&1; then ifconfig vlan0.43 destroy; fi
+    step "Removing disposable links and addresses"
+    ifconfig vlan0.43 destroy
+    ifconfig bridge13 destroy
+    ifconfig lagg13 destroy
+    ifconfig vtnet6 inet 198.18.0.77 -alias
+    ifconfig vtnet6 inet 198.18.0.1 -alias
+    for dev in vtnet2 vtnet3 vtnet4 vtnet5 vtnet6; do ifconfig "$dev" down; done
     cat /root/gs-dnsmasq.xml > "$xml"
     ownership
     rm /usr/local/etc/unbound.opnsense.d/gaosense.conf

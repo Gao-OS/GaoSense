@@ -115,7 +115,7 @@ defmodule GaoSenseWeb.NetworkPanel do
         candidate: if(assigns.active, do: socket.assigns.candidate),
         live: live,
         obsolete:
-          gate.working in ~w(policy_current plan bundle_plan status drift drift_refresh) and
+          gate.working in ~w(policy_current plan bundle_plan status drift drift_refresh repair_plan) and
             (socket.assigns.obsolete or changed or not assigns.active),
         gate: gate,
         trial: if(live, do: "restore", else: socket.assigns.trial),
@@ -254,6 +254,24 @@ defmodule GaoSenseWeb.NetworkPanel do
       when a.live or a.mode == :demo do
     {:noreply, socket |> assign(section: "drift", gate: EditTrial.new()) |> reset()}
   end
+
+  def handle_event(
+        "repair-select",
+        %{"kind" => kind, "target" => target, "nonce" => nonce},
+        %{assigns: %{section: "drift", live: true, error: nil, gate: gate, drift_filter: filter}} =
+          socket
+      )
+      when filter in ~w(all drift) and is_nil(gate.repair) and nonce == gate.nonce do
+    if row = DriftReport.repair(gate.drift, kind, target) do
+      {:noreply, assign(socket, :gate, %{EditTrial.new() | drift: gate.drift, repair: row})}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("repair-discard", _, %{assigns: %{section: "drift", gate: gate}} = socket)
+      when not is_nil(gate.repair),
+      do: {:noreply, assign(socket, :gate, %{EditTrial.new() | drift: gate.drift})}
 
   def handle_event(
         "drift-filter",
@@ -619,10 +637,20 @@ defmodule GaoSenseWeb.NetworkPanel do
           <p :if={@gate.feedback} role="status">{@gate.feedback}</p>
           <p :if={@gate.working} role="status">Waiting for the watchdog. Keep this window open.</p>
           <div :if={@gate.ticket} class="panel edit-active" id="active-trial">
-            <h2>Trial in progress</h2>
+            <div class="plan-head">
+              <h2>Trial in progress</h2>
+              <strong
+                id="trial-clock"
+                phx-hook="TrialClock"
+                phx-update="ignore"
+                data-remaining={max(0, @gate.deadline - EditTrial.now())}
+              >
+                Automatic rollback pending
+              </strong>
+            </div>
             <p><code>{@gate.summary}</code></p>
             <p>
-              Check reachability in a second session before confirming. Closing this view loses the approval. The watchdog rolls back after 60 seconds.
+              Check reachability in a second session before confirming. Closing this view loses the approval. The watchdog enforces the 60-second limit.
             </p>
             <.approval
               :if={!@gate.working}
@@ -648,14 +676,14 @@ defmodule GaoSenseWeb.NetworkPanel do
             </p>
             <.approval gate={@gate} target={@myself} actions={[{"status", "Check status"}]} />
           </section>
-          <p :if={@gate.revision && !@gate.ticket && @section != "network"}>
+          <p :if={@gate.revision && !@gate.ticket && @section not in ~w(network drift)}>
             {if @gate.durable,
               do: "Confirmed firewall changes persist across reboot.",
               else: "Firewall changes last until reboot."}
           </p>
         </div>
         <DriftReport.panel
-          :if={@section == "drift" and is_nil(@error)}
+          :if={@section == "drift" and is_nil(@error) and is_nil(@gate.ticket)}
           gate={@gate}
           live={@live}
           target={@myself}

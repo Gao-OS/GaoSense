@@ -119,7 +119,7 @@ and syncs a reverse undo stack to `transaction.json` before each activation.
 
 - [Unbound](../configd/lib/gao_sense/configd/unbound_live.ex) manages a persistent
   include and an unprivileged helper inside the daemon's configuration tree.
-  It checks configuration syntax, local answers and registered forwarding zones.
+  It checks configuration syntax, A and AAAA answers independently, and registered forwarding zones.
 - [Dnsmasq](../configd/lib/gao_sense/configd/dnsmasq_live.ex) verifies the parent
   configuration and checks that a new PID owns the DHCPv4 listener.
 - [Kea](../configd/lib/gao_sense/configd/kea_live.ex) requires both stock services
@@ -204,6 +204,17 @@ Only the root CLI and separately authenticated edit requests can read
 [the bounded result](../configd/lib/gao_sense/configd/drift_report.ex).
 The sampler cannot trigger repairs. The existing PF checkpoint recovery
 continues to operate independently.
+
+[Runtime repair](../configd/lib/gao_sense/configd/gateway_repair.ex) uses
+only a kind and a target from the caller. The watchdog resolves the original
+VLAN, static route or IPv4 alias from XML, then runs the normal ownership
+and dependency checks in memory. The network adapter must observe absence.
+A digest binds the watchdog revision, source bytes, operation and live
+baseline. Staging repeats the lookup and checks. Confirmation holds the
+XML lock while validating the trial and committing the boot-local journal.
+No XML write or persistent recovery intent is needed. The previous absence
+is restored on cancellation, timeout or a watchdog restart during the trial.
+A conflicting live state blocks further writes until verified recovery.
 
 The [writer](../configd/lib/gao_sense/configd/gateway.ex) saves an
 [undo record](../configd/lib/gao_sense/configd/gateway_journal.ex) before

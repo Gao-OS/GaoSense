@@ -68,15 +68,23 @@ defmodule GaoSenseWeb.EditClient do
   def exchange(socket, password, [verb | _] = args) do
     timeout =
       cond do
-        verb in ~w(profile_deploy batch_deploy bundle_plan bundle_trial confirm cancel) -> 180_000
-        verb in ~w(profile_preview batch_preview) -> 75_000
-        true -> 35_000
+        verb in ~w(profile_deploy batch_deploy bundle_plan bundle_trial repair_plan repair_trial confirm cancel) ->
+          180_000
+
+        verb in ~w(profile_preview batch_preview) ->
+          75_000
+
+        true ->
+          35_000
       end
 
     with data when byte_size(data) <= 150_000 <- JSON.encode!([1, password, args]),
          :ok <- :gen_tcp.send(socket, data),
          {:ok, raw} <- :gen_tcp.recv(socket, 0, timeout) do
       case JSON.decode!(raw) do
+        [1, "ok", result] when verb == "repair_plan" ->
+          GaoSenseWeb.DriftReport.plan(args, result)
+
         [1, "ok", result] when verb == "bundle_plan" ->
           NetworkBundle.decode(args, result)
 
@@ -93,7 +101,8 @@ defmodule GaoSenseWeb.EditClient do
         [1, "error", "invalid_ticket"] ->
           {:error, :expired}
 
-        [1, "error", reason] when reason in ["stale_preview", "stale_revision"] ->
+        [1, "error", reason]
+        when reason in ~w(stale_preview stale_revision network_config_conflict) ->
           {:error, :stale}
 
         [1, "error", reason] when reason in ["busy", "draining", "recovery_required"] ->
@@ -161,7 +170,7 @@ defmodule GaoSenseWeb.EditClient do
   end
 
   defp decode(verb, %{"id" => ticket, "remaining_ms" => ms, "revision" => rev})
-       when verb in ["persist", "firewall", "restore", "bundle_trial"] and is_binary(ticket) and
+       when verb in ~w(persist firewall restore bundle_trial repair_trial) and is_binary(ticket) and
               is_integer(ms) and
               ms in 1..60_000 and is_integer(rev) and rev >= 0 do
     if Regex.match?(~r/\A[0-9a-f]{48}\z/, ticket),

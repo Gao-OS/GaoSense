@@ -44,6 +44,22 @@ defmodule GaoSenseWeb.NetworkPanelTest do
   defp add(socket, kind, fields \\ %{}),
     do: socket |> event("kind", %{"kind" => kind}) |> submit(fields)
 
+  test "demo drift reports never offer or accept a repair", %{panel: panel} do
+    drift = section(panel, "drift")
+    html = render(drift)
+    assert html =~ "vlan0.37"
+    refute html =~ "Review repair"
+    refute html =~ "Change password"
+
+    assert event(drift, "repair-select", %{
+             "target" => "vlan0.37",
+             "kind" => "vlan",
+             "nonce" => drift.assigns.gate.nonce
+           }) == drift
+
+    assert event(drift, "approve", %{"decision" => "repair_plan"}) == drift
+  end
+
   test "all five operations prepare scoped commands and never request a ticket", %{panel: p} do
     for {op, args} <- [
           {"address-set", "igb0 192.0.2.9/24"},

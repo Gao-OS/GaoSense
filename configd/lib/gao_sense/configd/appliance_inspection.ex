@@ -7,6 +7,7 @@ defmodule GaoSense.Configd.ApplianceInspection do
   alias GaoSense.Configd.ResolverRead
 
   @pids %{
+    "unbound.status" => {:unbound_pid, ~r/\Aunbound\z/},
     "captiveportal.status" => {:portal_pid, ~r/\Alighttpd\z/},
     "ipsec.status" => {:charon_pid, ~r/\Acharon\z/},
     "radvd.status" => {:radvd_pid, ~r/\Aradvd\z/},

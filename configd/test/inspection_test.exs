@@ -49,7 +49,12 @@ defmodule GaoSense.Configd.InspectionTest do
         assert {:error, :invalid_parameters} =
                  Filter.invoke(name, ["--reset"], defs, fn _ -> flunk("probe") end)
       else
-        assert {:error, :denied} = Filter.invoke(name, [], defs, fn _ -> flunk("probe") end)
+        if GaoSense.Configd.ActionRegistry.lookup(name).handler == :observation do
+          assert {:error, :invalid_parameters} =
+                   Filter.invoke(name, ["--reset"], defs, fn _ -> flunk("probe") end)
+        else
+          assert {:error, :denied} = Filter.invoke(name, [], defs, fn _ -> flunk("probe") end)
+        end
       end
     end
   end

@@ -4,9 +4,9 @@ defmodule GaoSenseWeb.EditTrial do
   one-use form nonce. Bind each request to the last server-side review.
   """
 
-  alias GaoSenseWeb.{EditClient, NetworkBundle, NetworkPlan, Source}
+  alias GaoSenseWeb.{DriftReport, EditClient, NetworkBundle, NetworkPlan, Source}
 
-  @derive {Inspect, except: [:ticket, :bundle, :drift]}
+  @derive {Inspect, except: [:ticket, :bundle, :drift, :repair]}
   defstruct [
     :nonce,
     :revision,
@@ -15,6 +15,7 @@ defmodule GaoSenseWeb.EditTrial do
     :ticket,
     :bundle,
     :drift,
+    :repair,
     :deadline,
     :working,
     :feedback,
@@ -29,7 +30,8 @@ defmodule GaoSenseWeb.EditTrial do
       | nonce: Base.url_encode64(:crypto.strong_rand_bytes(16)),
         digest: nil,
         bundle: nil,
-        drift: nil
+        drift: nil,
+        repair: nil
     }
   end
 
@@ -59,6 +61,23 @@ defmodule GaoSenseWeb.EditTrial do
   end
 
   defp request(_, %{error: err}) when not is_nil(err), do: :ignore
+
+  defp request(action, %{section: "drift", gate: %{repair: row, drift: report} = s})
+       when is_map(row) do
+    revision = Integer.to_string(report["revision"])
+    args = [action, revision, row["kind"], row["target"]]
+
+    case {action, s.digest} do
+      {"repair_plan", nil} ->
+        {:ok, args, nil}
+
+      {"repair_trial", sha} when is_binary(sha) ->
+        {:ok, args ++ [sha], "Restore #{row["kind"]} #{row["target"]} · SHA-256 " <> sha}
+
+      _ ->
+        :ignore
+    end
+  end
 
   defp request(verb, %{section: "drift"}) when verb in ~w(drift drift_refresh),
     do: {:ok, [verb], nil}
@@ -134,6 +153,35 @@ defmodule GaoSenseWeb.EditTrial do
   def finish(%{working: verb}, {:error, :unknown}) when verb in ~w(drift drift_refresh),
     do: new("Cannot validate the drift report. Read a new snapshot.")
 
+  def finish(%{working: "repair_plan", repair: row, drift: report} = s, {:ok, plan}) do
+    args = ["repair_plan", Integer.to_string(report["revision"]), row["kind"], row["target"]]
+
+    with {:ok, ^plan} <- DriftReport.plan(args, plan),
+         true <- plan["expected"] == row["expected"] do
+      %{s | nonce: new().nonce, working: nil, digest: plan["sha256"]}
+    else
+      _ -> new("The repair plan changed. Read a new snapshot.")
+    end
+  end
+
+  def finish(
+        %{working: "repair_trial", drift: report} = s,
+        {:ok, %{id: _, remaining_ms: _, revision: rev} = trial}
+      ) do
+    if rev == Integer.to_string(report["revision"]) do
+      start_ticket(%{s | revision: rev}, trial)
+    else
+      new("Unexpected trial revision. Verify the gateway before making another request.")
+    end
+  end
+
+  def finish(%{working: verb}, {:error, reason})
+      when verb in ~w(repair_plan repair_trial) and reason in [:stale, :validation],
+      do:
+        new(
+          "Repair no longer matches the saved settings or runtime state. Request a fresh check."
+        )
+
   def finish(%{working: "status"}, {:ok, %{revision: rev, durable: durable}}),
     do: %{new() | revision: rev, durable: durable}
 
@@ -152,11 +200,10 @@ defmodule GaoSenseWeb.EditTrial do
 
   def finish(
         %{working: verb, revision: rev} = s,
-        {:ok, %{id: id, remaining_ms: ms, revision: rev}}
+        {:ok, %{id: _, remaining_ms: _, revision: rev} = trial}
       )
-      when verb in ~w(persist restore firewall bundle_trial) do
-    %{invalidate(s) | ticket: id, deadline: now() + ms, working: nil}
-  end
+      when verb in ~w(persist restore firewall bundle_trial),
+      do: start_ticket(s, trial)
 
   def finish(%{working: "cancel"}, :ok),
     do: new("Trial cancelled. The original state was restored.")
@@ -197,6 +244,9 @@ defmodule GaoSenseWeb.EditTrial do
 
   def finish(_, {:error, :snapshot}), do: new("No earlier managed policy is available.")
   def finish(_, _), do: new("Outcome unknown. Verify the gateway before making another request.")
+
+  defp start_ticket(s, %{id: id, remaining_ms: ms}),
+    do: %{invalidate(s) | ticket: id, deadline: now() + ms, working: nil}
 
   def now, do: System.monotonic_time(:millisecond)
 end

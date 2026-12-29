@@ -3,9 +3,9 @@
 set -eu
 [ "$(/usr/bin/id -u)" = 0 ] || exit 64
 case "$#:${1-}" in
-    1:status|1:drift|1:drift_refresh|1:history|1:policy_current|2:bundle_plan|3:bundle_trial|1:audit|2:profile_plan|3:profile_publish|2:leases|2:profile_history|3:profile_compare|4:profile_restore|2:profile_preview|3:profile_deploy|3:batch_preview|4:batch_deploy|1:drain|5:stage|5:persist|3:firewall|2:restore|2:confirm|2:cancel) ;;
+    1:status|1:drift|1:drift_refresh|4:repair_plan|5:repair_trial|1:history|1:policy_current|2:bundle_plan|3:bundle_trial|1:audit|2:profile_plan|3:profile_publish|2:leases|2:profile_history|3:profile_compare|4:profile_restore|2:profile_preview|3:profile_deploy|3:batch_preview|4:batch_deploy|1:drain|5:stage|5:persist|3:firewall|2:restore|2:confirm|2:cancel) ;;
     *)
-        echo 'Usage: gaosense-gateway status | drift | drift_refresh | history | audit | policy_current | bundle_plan REV | bundle_trial REV SHA256 | profile_plan NAME | profile_publish NAME SHA256 | leases NAME | profile_history NAME | profile_compare NAME ID | profile_restore NAME ID SHA256 | profile_preview NAME | profile_deploy NAME SHA256 | batch_preview unbound DHCP | batch_deploy unbound DHCP SHA256 | stage REV OP TARGET ADDRESS | persist REV OP TARGET VALUE | firewall REV SHA256 | restore REV | confirm ID | cancel ID' >&2
+        echo 'Usage: gaosense-gateway status | drift | drift_refresh | repair_plan REV KIND TARGET | repair_trial REV KIND TARGET SHA256 | history | audit | policy_current | bundle_plan REV | bundle_trial REV SHA256 | profile_plan NAME | profile_publish NAME SHA256 | leases NAME | profile_history NAME | profile_compare NAME ID | profile_restore NAME ID SHA256 | profile_preview NAME | profile_deploy NAME SHA256 | batch_preview unbound DHCP | batch_deploy unbound DHCP SHA256 | stage REV OP TARGET ADDRESS | persist REV OP TARGET VALUE | firewall REV SHA256 | restore REV | confirm ID | cancel ID' >&2
         exit 64
         ;;
 esac

@@ -73,6 +73,38 @@ an uncertain outcome. Disable the flag and revoke the action key when done.
 Upstream source for [firmware status](https://github.com/opnsense/core/blob/48ca8f6ecebc48f008502ae357315ab1094d610a/src/opnsense/mvc/app/controllers/OPNsense/Core/Api/FirmwareController.php)
 and [service dispatch](https://github.com/opnsense/core/blob/48ca8f6ecebc48f008502ae357315ab1094d610a/src/opnsense/mvc/app/controllers/OPNsense/Core/Api/ServiceController.php).
 
+## Local traffic and service health
+
+In the delegated local console, open **Interfaces** and select a device.
+The bars show average receive and transmit rates in bits per second between
+successive Configd samples. Each pair spans one observation interval. The
+calculation uses the actual elapsed time, including after a change to the
+sampling interval. A reread of the same cached sample adds no new bars.
+Missing or decreasing counters leave gaps. Enable counters under **Monitor**
+if collection is off.
+
+**Service health** shows the last 24 process observations for Unbound,
+Dnsmasq and Kea, oldest first. Green, amber and grey mark running, stopped
+and unknown states. Hover over a segment for its timestamp. Only direct
+changes between running and stopped count as transitions. With web approvals
+enabled, a separate line shows the latest deployment or rollback in the
+available event feed. Test DNS resolution and DHCP lease allocation separately.
+
+The shared window stays in memory. A failed poll marks it stale and the
+first successful poll starts a new window. The remote HTTPS monitor never
+reads the local counters or watchdog.
+
+## Local DNS and DHCP profiles
+
+Open **Manage → DNS & DHCP**. For Unbound, enter an IPv4 address for an A
+record or a global unicast or unique local IPv6 address for an AAAA record.
+To serve both families, add two rows with the same fully qualified name and
+one address of each family. Domain overrides still use an IPv4 resolver.
+
+For Dnsmasq or Kea, set **DHCP domain name** to advertise a domain such as
+`lan.example.test` to clients. Leave it empty to omit the option. Review
+the draft and check the rendered configuration before saving or deploying.
+
 ## Local network and firewall changes
 
 The **Changes** tab requires the delegated native console or demo mode.
@@ -123,3 +155,25 @@ Drift inspection does not apply changes.
 ![Sample drift report](images/drift.png)
 
 [Mobile drift report](images/drift-mobile.png)
+
+### Restoring a missing resource
+
+In the delegated local console with web approvals enabled, **Review repair**
+appears for a single identifiable missing VLAN, IPv4 alias or route in a
+complete drift report. An existing resource with different settings, a
+partial report or an inconclusive observation cannot start a repair.
+
+1. Select **Review repair** and verify the resource, saved settings and time.
+2. Enter the separate change password and choose **Check repair plan**.
+   The watchdog checks the current revision, ownership and runtime state.
+   The page discards a plan that differs from the selected observation.
+3. Review the returned digest. Authorize **Start 60s trial** separately.
+   The watchdog rechecks the plan before changing runtime state.
+4. Check connectivity and the restored resource from a second session.
+   Enter the change password again and choose **Confirm change** or
+   **Roll back**. Leaving the browser disconnected lets the timer expire.
+   Keep an independent console available and verify the final state.
+
+The ticket remains in the original LiveView. An unexpected reply or lost
+connection calls for checking the appliance before another attempt. No
+repair starts automatically. Request a new check after the trial ends.

@@ -56,7 +56,8 @@ defmodule GaoSense.Configd.LiveAdaptersTest do
         {:ok, ""}
 
       {:unbound, "hosts"} ->
-        {:ok, ""}
+        send(self(), :hosts_checked)
+        {:ok, Process.delete(:stale_hosts) || Process.get(:hosts, "")}
 
       {:unbound, "forwards"} ->
         zones = if Process.get(:served), do: "lab.example.org. IN forward 192.168.1.11", else: ""
@@ -76,10 +77,14 @@ defmodule GaoSense.Configd.LiveAdaptersTest do
     end
 
     query = fn
-      "localhost." ->
+      "localhost.", :a ->
         ["127.0.0.1"]
 
-      "edge.example.test." ->
+      "edge.example.test.", :aaaa ->
+        send(self(), :record_aaaa)
+        Process.get(:answer_v6, ["2001:db8::77"])
+
+      "edge.example.test.", :a ->
         send(self(), :record_query)
         Process.get(:answer, ["192.168.1.42"])
     end
@@ -105,6 +110,34 @@ defmodule GaoSense.Configd.LiveAdaptersTest do
     assert :ok = UnboundLive.rollback(sub, "", dns)
     refute Process.get(:runtime)
     assert File.ls!(sub.dir) == []
+  end
+
+  test "AAAA requires a live answer and rollback checks the removed family separately", %{
+    sub: sub,
+    dns: old
+  } do
+    sub = unbound(sub)
+    [v4] = @dns["hosts"]
+
+    {:ok, %{content: new}} =
+      ServiceProfile.render(
+        "unbound",
+        %{@dns | "hosts" => [v4, %{v4 | "address" => "2001:db8::77"}]},
+        @xml
+      )
+
+    assert {:ok, context} = UnboundLive.preflight(sub, "", new, @xml)
+    assert :ok = UnboundLive.activate(sub, "", new, context)
+    assert_received :record_aaaa
+    Process.put(:answer_v6, [])
+    assert {:error, :unavailable} = UnboundLive.preflight(sub, new, new, @xml)
+    Process.put(:stale_hosts, "EDGE.example.test. 60 IN AAAA 2001:0db8:0:0:0:0:0:77")
+    Process.put(:hosts, "edge.example.test. 60 IN A 192.168.1.42")
+    assert :ok = UnboundLive.rollback(sub, old, new)
+    assert_received :hosts_checked
+    assert_received :hosts_checked
+    Process.delete(:hosts)
+    assert :ok = UnboundLive.rollback(sub, "", old)
   end
 
   test "the live Unbound parent, boot copy and runtime copy are all checked",

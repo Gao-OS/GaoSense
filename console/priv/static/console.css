@@ -452,3 +452,33 @@ body {
   .gs .plan-tabs .queued-count {display:none}
   .gs .drift-toolbar .plan-kinds {display:grid}
 }
+.gs .repair-select {display:block;padding:6px 0;color:var(--accent);font-size:13px;font-weight:650;text-align:left}
+.gs #repair-review h3 {margin-top:16px;font-weight:640}
+.gs #repair-review code {overflow-wrap:anywhere}
+.gs .telemetry {display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:20px;margin:0 0 22px}
+.gs .telemetry .panel {padding:20px 25px}
+.gs .telemetry h2 {font-size:18px;letter-spacing:-.02em;font-weight:650}
+.gs .telemetry small,.gs .telemetry p,.gs .telemetry figcaption {font-size:12px;color:var(--subtle)}
+.gs .telemetry p {margin:14px 0 0}
+.gs .telemetry select {border:1px solid #cdd8df;border-radius:7px;padding:5px 8px;font:600 14px ui-monospace, monospace;color:var(--ink)}
+.gs .telemetry .rates {display:flex;gap:40px;margin:16px 0;font-size:13px;font-weight:600}
+.gs .rates strong {display:block;font-size:22px;font-weight:640;color:var(--ink);font-variant-numeric:tabular-nums}
+.gs .rates .dot {margin-right:7px;width:9px;height:9px}
+.gs .telemetry .rx {color:#007467;fill:#0a9482}
+.gs .telemetry .tx {color:#3c58a0;fill:#617bc5}
+.gs .telemetry figure svg {display:block;width:100%;height:106px}
+.gs .telemetry figcaption {display:flex;justify-content:space-between;gap:4px;margin-top:8px}
+.gs .health-row {margin-top:15px}
+.gs .health-row .plan-head strong {font-size:14px;font-weight:620;margin-right:auto}
+.gs .state-track {display:grid;grid-template-columns:repeat(24,1fr);gap:3px;margin:7px 0 0;direction:rtl}
+.gs .state-track span {height:7px;background:#acbecb;border-radius:2px}
+.gs .state-track .running {background:#0a9482}
+.gs .state-track .stopped {background:#de9839}
+@media(max-width:830px) {
+  .gs .telemetry {grid-template-columns:minmax(0,1fr);gap:15px;margin-bottom:15px}
+  .gs .telemetry .panel {padding:16px}
+  .gs .telemetry form {width:auto}
+  .gs .rates strong {font-size:18px}
+  .gs .telemetry .rates {gap:22px}
+}
+.gs #trial-clock {color:#8b520e;background:#fff2dc;padding:4px 10px;border-radius:16px;font:600 13px system-ui,sans-serif;font-variant-numeric:tabular-nums}

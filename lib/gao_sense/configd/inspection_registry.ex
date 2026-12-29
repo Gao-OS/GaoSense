@@ -42,7 +42,7 @@ defmodule GaoSense.Configd.InspectionRegistry do
           do: {name, :local, :filter, options(@scripts <> script, args, extra)}
 
     status =
-      {"unbound.status", :local, :filter,
+      {"unbound.status", :native, :observation,
        options("/usr/local/sbin/pluginctl -s unbound status", "", nil)}
 
     [status | reads ++ local]

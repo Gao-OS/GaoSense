@@ -6,3 +6,6 @@ dhcp-host=<%= host.mac %>,set:gaosense,tag:<%= pool.device %>,<%= host.address %
 <% end %>
 dhcp-option=tag:gaosense,option:router,<%= pool.router %>
 dhcp-option=tag:gaosense,option:dns-server,<%= pool.dns %>
+<%= if pool.domain do %>
+dhcp-option=tag:gaosense,option:domain-name,<%= pool.domain %>
+<% end %>

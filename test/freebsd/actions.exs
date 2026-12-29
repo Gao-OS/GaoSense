@@ -11,7 +11,7 @@ alias GaoSense.Configd.{ActionRegistry, Client}
 137 = Enum.count(actions, & &1.parameterized)
 
 counts = Enum.frequencies_by(actions, &ActionRegistry.support/1)
-%{native: 47, partial: 34, local: 179, catalog: 106} = counts
+%{native: 60, partial: 34, local: 191, catalog: 81} = counts
 IO.inspect(counts, label: "Pinned 366-action baseline")
 
 for a <- actions do
@@ -56,6 +56,16 @@ checks =
     {"system.trust.ext_sources", [], &("lab" in &1)},
     {"syslog.list.applications", [], &Enum.any?(&1, fn app -> app["program"] == "filterlog" end)},
     {"ids.list.installablerulesets", [], &(&1["count"] == 1)},
+    {"health.fetch", ["gs13-traffic"],
+     &match?(%{"samples" => [%{"values" => [120.0, nil]}]}, &1)},
+    {"ids.list.alertlogs", [], &Enum.any?(&1, fn row -> row["filename"] == "eve.json" end)},
+    {"ntpd.status", [], &match?(%{"ntpq_servers" => [%{"stratum" => 2}]}, &1)},
+    {"firmware.local", [], &Enum.any?(&1, fn row -> row["name"] == "pkg" end)},
+    {"firmware.health", [], &(&1["expected"] == "26.7.1_2")},
+    {"firmware.running", [],
+     &(&1["observation"] == "open_descriptors" and &1["busy"] in [nil, false])},
+    {"firmware.status", [], &(&1["events"] == ["request", "done"])},
+    {"firmware.log.show", [], &(&1["events"] == ["install"])},
     {"health.list", [], &Enum.any?(&1, fn row -> row["name"] == "gs13-traffic" end)},
     {"system.list.nameservers", [], &is_list/1},
     {"firmware.plugin", ["core"], &(&1["installed"] == true)},
@@ -113,6 +123,10 @@ checks =
     {"template.reload", ["OPNsense/Dnsmasq"],
      &(&1["content"] == "dnsmasq_enable=\"YES\"\ndnsmasq_skip=\"YES\"\n")}
   ] ++
+    for name <-
+          ~w(captiveportal.status ipsec.status netflow.aggregate.status radvd.status unbound.status) do
+      {name, [], &(&1["status"] in ["stopped", "unknown"])}
+    end ++
     for name <-
           ~w(monit.status ids.status netflow.status netflow.collect.status syslog.status dnsmasq.status hostwatch.status kea.status) do
       {name, [], &(&1["status"] == "running")}

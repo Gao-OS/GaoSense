@@ -1,6 +1,6 @@
 # os-gaosense
 
-Version 0.13.0 ships two independently supervised Elixir releases for an
+Version 0.14.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. All services are disabled on first install.
 
 | rc.d service | Runs as | Role |
@@ -116,6 +116,10 @@ Confirmed settings survive a daemon restart. Verify that `/var/db` is
 persistent on your appliance before relying on them across reboots.
 
 ### Native import
+
+After upgrading to 0.14.0, refresh the snapshot. Thirteen existing actions
+now have native handlers. A catalog saved with their old classifications
+will fail validation until refreshed.
 
 Once the separate daemon is selected, run `/usr/local/sbin/gaosense-import`
 as root on the lab appliance. The command takes no arguments. It reads
@@ -330,6 +334,31 @@ after a few seconds. Each result has a Unix timestamp and gateway revision.
   transient routes, unrelated PF rules and unconfigured devices are outside
   the comparison. No configuration is written by this sampler.
 
+#### Review and repair a missing resource
+
+Use **Changes** with Web approvals or the root CLI. Only missing VLANs,
+static IPv4 routes and single IPv4 host aliases with matching GaoSense
+model fields and UUIDs are eligible. Review the expected state and the
+current revision before requesting a trial. Specify the VLAN device, route
+prefix or alias interface exactly as shown in the report.
+
+```sh
+gaosense-gateway repair_plan "$rev" vlan vlan0.43
+gaosense-gateway repair_trial "$rev" vlan vlan0.43 "$reviewed_sha256"
+gaosense-gateway status
+gaosense-gateway confirm "$ticket"
+gaosense-gateway drift_refresh
+```
+
+For a route use `route 203.0.113.0/24`. For an IP alias use `vip vtnet0`.
+The trial rechecks the installed action, XML, live device and routing
+context. If the preview is stale or the target ambiguous, review again.
+Confirm only after verifying connectivity. Use `gaosense-gateway cancel "$ticket"`
+or let the 60-second deadline expire to revert. Confirmation
+records a new watchdog revision. It leaves `config.xml` and backups
+untouched. Unrecognized or changed devices, primary addresses, link
+groups, firewall rules and service file differences require separate review.
+
 ### Gateway bundles
 
 Use only an isolated appliance with a separate recovery console. Start the
@@ -454,21 +483,25 @@ replaces the entire selected private profile.
 | Profile | Fields | Native syntax check |
 | --- | --- | --- |
 | `unbound` | `hosts` with up to 16 objects containing `domain`, `address` and `ttl` (60–86400 seconds). `forwards` with up to 8 objects containing `domain` and `address`. Supply both arrays with at least one entry overall. | `unbound-checkconf` |
-| `dnsmasq` | `interface`, `dns`, `lease` (600–604800 seconds), `pools` with 1–8 `start` and `end` pairs, and `reservations` with up to 16 `mac`, `address` and `hostname` entries | `dnsmasq --test` |
+| `dnsmasq` | `interface`, `dns`, optional `domain`, `lease` (600–604800 seconds), `pools` with 1–8 `start` and `end` pairs, and `reservations` with up to 16 `mac`, `address` and `hostname` entries | `dnsmasq --test` |
 | `kea` | Same fields as Dnsmasq for a standalone DHCPv4 file | `kea-dhcp4 -t` |
 
 Use one enabled static LAN or OPT assignment per DHCP profile and supply
 an empty array for unused reservations. Keep reservations outside all
 dynamic ranges. Check the other DHCP servers and outstanding leases on the
 segment independently. Unbound forwarding uses plain DNS to IPv4 port 53.
-The original single-record and single-pool inputs remain supported.
+A host name can have one A and one AAAA record. For IPv6, supply an
+unscoped address in `2000::/3` or `fc00::/7`. An optional fully qualified
+`domain` sets DHCPv4 option 15 on the selected subnet or range tag. Omit
+the key to preserve previous output. The original single-record and
+single-pool inputs remain supported.
 
 ```json
-{"hosts":[{"domain":"edge.example.test","address":"192.168.1.10","ttl":"300"}],"forwards":[{"domain":"corp.example.org","address":"192.168.1.2"}]}
+{"hosts":[{"domain":"edge.example.test","address":"192.168.1.10","ttl":"300"},{"domain":"edge.example.test","address":"2001:db8::77","ttl":"300"}],"forwards":[{"domain":"corp.example.org","address":"192.168.1.2"}]}
 ```
 
 ```json
-{"interface":"lan","dns":"192.168.1.9","lease":"3600","pools":[{"start":"192.168.1.210","end":"192.168.1.229"}],"reservations":[{"mac":"02:00:00:00:00:42","address":"192.168.1.42","hostname":"printer"}]}
+{"interface":"lan","dns":"192.168.1.9","domain":"lab.example.test","lease":"3600","pools":[{"start":"192.168.1.210","end":"192.168.1.229"}],"reservations":[{"mac":"02:00:00:00:00:42","address":"192.168.1.42","hostname":"printer"}]}
 ```
 
 ```sh
@@ -542,7 +575,7 @@ Start with the stock resolver running on loopback port 53 and its local
 control service on port 953. GaoSense owns only
 `/usr/local/etc/unbound.opnsense.d/gaosense.conf` and its runtime copy
 `/var/unbound/etc/gaosense.conf`. A helper running as `unbound` checks
-syntax and reloads the resolver. Health checks cover localhost, each A
+syntax and reloads the resolver. Health checks cover localhost, each A and AAAA
 answer and the registration of forwarding rules. Test upstream reachability
 separately. The persistent include survives package removal. To retire it
 after completing recovery, stop the watchdog, archive the managed include

@@ -40,6 +40,9 @@ defmodule GaoSense.Configd.Filter do
          when handler in [
                 :filter,
                 :report,
+                :observation,
+                :retention_plan,
+                :access_plan,
                 :firmware_public,
                 :system_public,
                 :network_preview,
@@ -61,6 +64,15 @@ defmodule GaoSense.Configd.Filter do
             else
               dispatch(name, args, probe)
             end
+
+          :access_plan ->
+            GaoSense.Configd.AccessPlan.dispatch(name, args, probe)
+
+          :retention_plan ->
+            GaoSense.Configd.RetentionPlan.dispatch(name, args, probe)
+
+          :observation when name in ~w(firmware.health firmware.running) ->
+            GaoSense.Configd.ReportRead.dispatch(name, args, probe)
 
           :report ->
             GaoSense.Configd.ReportRead.dispatch(name, args, probe)

@@ -49,13 +49,13 @@ defmodule GaoSense.Configd.ReportRegistry do
          "parameters" => "-z %s",
          "type" => "script_output"
        }},
-      {"firmware.running", :local, :report,
+      {"firmware.running", :native, :observation,
        %{
          "command" => "/usr/local/opnsense/scripts/firmware/running.sh",
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"firmware.health", :local, :report,
+      {"firmware.health", :native, :observation,
        %{
          "command" =>
            "/usr/sbin/daemon -f /usr/local/opnsense/scripts/firmware/launcher.sh health",

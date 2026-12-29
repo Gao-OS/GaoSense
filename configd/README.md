@@ -39,7 +39,11 @@ kernel data or legacy output compatibility.
 | `interface.show.sockets`, `interface.dump.sockstat` | Protocol counts limited to visible kernel sockets or descriptors. Peer addresses, ports and processes are omitted. |
 | `interface.settings.gen_duid` | Preview DUIDs for a local MAC or an IPv4 neighbor already in the ARP table. No client file is installed. |
 | `services.list` | Independent of import. Discover installed programs from the fixed registry. Operations describe capabilities, subject to definition checks. |
-| `*.status` for eight [registered names](../docs/action-migration.md#native-47) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
+| `*.status` for eight [registered names](../docs/action-migration.md#native-60) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
+| `captiveportal.status`, `ipsec.status`, `netflow.aggregate.status`, `radvd.status`, `unbound.status` | Check the service PID and kernel process name. Missing processes under restricted visibility return unknown. The listener never opens Unbound's control channel. |
+| `ntpd.status`, `health.fetch NAME`, `ids.list.alertlogs` | Numeric NTP peer view, an hour of RRD averages for one exact report name, or file sizes and timestamps for Suricata alert logs. No alert contents. |
+| `firmware.local`, `firmware.health` | Local package metadata, or installed core version comparison and package locks. No update or integrity scan. |
+| `firmware.status`, `firmware.log.show`, `firmware.running` | Recognized event types only from the progress or retained log, or observed descriptor count. Under restricted visibility, no visible descriptor means an unknown busy flag (`null`). |
 | `interface.show.top [LIST]` | Rank up to 20 mapped interfaces by combined RX/TX byte deltas over one second. Optional comma-separated logical IDs or device names. No packet inspection or host rankings. |
 | `configd.environment` | Recognized locale values only (`LANG`, `LC_ALL`, `LC_CTYPE`) |
 | `system.ha.options`, `system.trust.ext_sources` | Nine core sync options shared by both baselines, or local certificate source IDs. No plugin evaluation or access to external locations. |
@@ -77,15 +81,16 @@ commands. The ordinary Configd listener only reads service status.
 definition and executable, performs one approved operation, then checks
 status. Operations take effect immediately. Check the actual service
 before retrying any unconfirmed request. Dnsmasq and Kea use their installed
-rc.d scripts. Unbound is limited to the local CLI and operates on the existing generated configuration
+rc.d scripts. Unbound lifecycle management is limited to the local CLI and operates on the existing generated configuration
 and checks its syntax before startup or restart. Service commands do not
 install configuration previews. Re-run `gaosense-import` after upgrading.
 
-The 26.7 release omits `allowed_groups` on several definitions. For 36
+The 26.7 release omits `allowed_groups` on several definitions. For 43
 otherwise identical signatures, GaoSense checks the SHA-256 digest of the
 entire source file against the stock 26.7 tag and compares every executable
-option. A modified or partial file loses this exception. The command text
-never supplies executable arguments. The root and web gates still apply.
+option. A modified or partial file loses this exception. The 26.7 WireGuard restart
+parameter variant requires the same source identity check. The command
+text never supplies executable arguments. The root and web gates still apply.
 The 26.7 two-argument `interface.route.del` signature is matched separately.
 The watchdog only accepts its own typed IPv4 operation. The 26.7
 `filter.list.non_mvc_rules` query returns a labeled legacy XML subset
@@ -182,7 +187,7 @@ to 100 and ranges from 1 to 200. Stock 26.7 lacks the Monit fetch definition.
 
 ### Maintenance previews
 
-Use `gaosense-filter ACTION [ARG]` locally as root. These 22 previews set
+Use `gaosense-filter ACTION [ARG]` locally as root. These 47 previews set
 `preview` to true. They take no locks, change no live state and never
 return an apply ticket. They cannot establish whether an operation will
 succeed. Recheck on the appliance before making any independent change.
@@ -198,6 +203,22 @@ succeed. Recheck on the appliance before making any independent change.
 | `filter.kill.state`, `filter.kill.table` | A hexadecimal `STATEID/CREATORID` pair (16 and 8 digits) or one table name. Return counters for the exact match. No PF flush, packet endpoints or alias-file changes. |
 | `interface.flush.arp`, `interface.remove.arp` | All complete entries or one numeric IPv4 address. Separate dynamic and permanent entries and flag ambiguous addresses. |
 | `wireguard.configure`, `openvpn.configure` | No argument. Compare configured MVC devices to kernel device presence and count unavailable WireGuard peer references. Never read key files or show peer identities. |
+
+The following entries are included in the 47 previews. Account and service
+plans can flag conflicts. No hook, signal or service operation follows
+a preview. File totals cover regular files directly in the selected
+directory and exclude symlinks. They report logical bytes. Actual disk space reclaimed may differ.
+
+| Action | Input and impact |
+| --- | --- |
+| `auth.add.user`, `auth.sync.user`, `auth.sync.group`, `auth.user.changed` | One exact name. Compare configured IDs to public passwd or group entries, find a free automation UID, or count configured memberships. No password data or unrelated account changes. |
+| `openssh.start`, `openssh.stop`, `openssh.restart` | SSH enable flag, port, process count and disconnect risk. |
+| `openvpn.start`, `openvpn.stop`, `openvpn.restart`, `wireguard.start`, `wireguard.stop`, `wireguard.restart` | One MVC instance UUID. Compare enabled state with device presence to derive proposed stop and start steps. No bulk or VHID selection. |
+| `kea.delete.lease` | One numeric IPv4 or IPv6 address. Report matching lease metadata and flag absent or ambiguous matches. |
+| `health.flush`, `ids.drop.alertlog` | One exact `.rrd` filename or `eve.json` with optional numeric suffix. Distinguish truncating an active alert log from deleting an archive. |
+| `interface.capture.archive`, `interface.capture.remove`, `interface.ping.remove` | One existing job UUID. Count matching files, excluding existing ZIP files for archive estimates. No payload access. |
+| `firmware.changelog.remove`, `firmware.cleanup`, `firmware.flush`, `firmware.log.clear` | Changelog files excluding the signed archive, cached package archives only, the solver result, or the updater log. No package removal or cache changes. |
+| `system.flush.config_history`, `unbound.qstats.reset` | Backup and event file totals or query database size and a restart warning. No database access, history deletion or resolver restart. |
 
 Three more local reports use the version 2 `/tmp/pkg_upgrade.json` cache.
 `firmware.connection` shows the previous connection and repository result,
@@ -318,6 +339,10 @@ The browser exposes only the listing.
 publish an operator-controlled snapshot without changing OPNsense files.
 Importing is optional. Neither the socket nor the web application accepts
 uploads, input paths, XML queries or command strings.
+
+After upgrading from 0.13, run `gaosense-import` again if using imported
+actions. Thirteen formerly local reads now have native support. A snapshot
+with the old support flags fails validation until a fresh import succeeds.
 
 | Layer | Support | Boundaries |
 | --- | --- | --- |

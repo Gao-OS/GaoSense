@@ -171,7 +171,8 @@ defmodule GaoSense.Configd.ActionRegistry do
                 GaoSense.Configd.OperatorRegistry.definitions() ++
                 GaoSense.Configd.ReportRegistry.definitions() ++
                 GaoSense.Configd.ReconcileRegistry.definitions() ++
-                GaoSense.Configd.MaintenanceRegistry.definitions() ++ @changes ++ @network
+                GaoSense.Configd.MaintenanceRegistry.definitions() ++
+                GaoSense.Configd.PreviewRegistry.definitions() ++ @changes ++ @network
   @definitions Enum.reduce(@additional, @standard, fn {name, mode, handler, options}, acc ->
                  [topic, _] = String.split(name, ".", parts: 2)
                  if Map.has_key?(acc, name), do: raise("Duplicate action #{name}")
@@ -221,6 +222,7 @@ defmodule GaoSense.Configd.ActionRegistry do
   # additionally require a byte-identical stock source file and the existing
   # root CLI or separately authenticated, allowlisted watchdog operation.
   @legacy_group ~w(
+    openssh.stop openvpn.stop wireguard.stop ids.drop.alertlog system.flush.config_history unbound.qstats.reset kea.delete.lease
     captiveportal.stop dnsmasq.stop filter.add.table filter.delete.table
     filter.flush.sources filter.flush.states filter.kill.state filter.kill.table
     hostwatch.stop ids.stop interface.capture.view interface.flush.arp
@@ -243,6 +245,12 @@ defmodule GaoSense.Configd.ActionRegistry do
       when (name == "interface.route.del" and options == @route_267) or
              (name == "filter.list.non_mvc_rules" and options == @legacy_267) ->
         :local
+
+      %{source: ^source, mode: :local, options: expected}
+      when stock_267 and name == "wireguard.restart" ->
+        if Map.replace!(expected, "parameters", "restart %s") == options,
+          do: :local,
+          else: :catalog
 
       %{source: ^source, mode: :local, options: expected}
       when stock_267 and name in @legacy_group ->

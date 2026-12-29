@@ -412,6 +412,98 @@ defmodule GaoSenseWeb.EditTrialTest do
     assert EditTrial.finish(EditTrial.new(), {:error, :unknown}).feedback
   end
 
+  defp repair(p) do
+    report = %{GaoSenseWeb.DriftReport.sample() | "revision" => 7}
+    open = p |> section("drift") |> decision("drift") |> reply({:ok, report})
+    row = hd(report["items"])
+    args = Map.put(Map.take(row, ~w(kind target)), "nonce", open.assigns.gate.nonce)
+    plan = row |> Map.delete("state") |> Map.merge(%{"revision" => 7, "sha256" => @digest})
+    {open, args, plan}
+  end
+
+  test "a repair is bound to one missing resource, a checked plan and a private trial", %{
+    panel: p
+  } do
+    {open, args, plan} = repair(p)
+    assert render(open) =~ "Review repair"
+    refute decision(open, "repair_plan", args).assigns.gate.working
+    selected = event(open, "repair-select", args)
+    assert render(selected) =~ "Check repair plan"
+    refute decision(selected, "repair_trial", %{"sha256" => @digest}).assigns.gate.working
+    waiting = decision(selected, "repair_plan")
+    checked = reply(waiting, {:ok, plan})
+    assert render(checked) =~ "Start 60s trial"
+    assert render(checked) =~ @digest
+
+    refute decision(checked, "repair_trial", %{"nonce" => selected.assigns.gate.nonce}).assigns.gate.working
+
+    discarded = event(checked, "repair-discard", %{})
+    refute decision(discarded, "repair_trial").assigns.gate.working
+    refute decision(section(checked, "network"), "persist").assigns.gate.working
+    trial = checked |> decision("repair_trial") |> reply(@trial)
+    html = render(trial)
+    assert html =~ "Restore vlan vlan0.37"
+    assert html =~ "Roll back"
+    refute html =~ @ticket
+    refute html =~ @secret
+    refute html =~ "Read snapshot"
+    assert trial |> decision("cancel") |> reply(:ok) |> render() =~ "Trial cancelled"
+    assert trial |> decision("confirm") |> reply(:ok) |> render() =~ "Change confirmed"
+  end
+
+  test "missing, mismatched, stale and unsupported repairs cannot advance", %{
+    panel: p,
+    state: state
+  } do
+    {open, args, plan} = repair(p)
+
+    for bad <- [
+          %{args | "target" => "other"},
+          %{args | "nonce" => "stale"},
+          %{args | "kind" => "route", "target" => "203.0.113.0/24"},
+          %{args | "kind" => "service", "target" => "unbound"}
+        ] do
+      refute event(open, "repair-select", bad).assigns.gate.repair
+    end
+
+    waiting = open |> event("repair-select", args) |> decision("repair_plan")
+
+    for bad <- [
+          %{plan | "target" => "other"},
+          %{plan | "kind" => "route"},
+          %{plan | "revision" => 8},
+          %{plan | "expected" => "different"},
+          %{plan | "actual" => "present"},
+          %{plan | "sha256" => "raw"},
+          Map.put(plan, "extra", @secret)
+        ] do
+      rejected = reply(waiting, {:ok, bad})
+      refute decision(rejected, "repair_trial").assigns.gate.working
+      refute render(rejected) =~ @secret
+    end
+
+    {:ok, away} = NetworkPanel.update(%{state | active: false}, waiting)
+    {:ok, back} = NetworkPanel.update(state, away)
+    refute reply(back, {:ok, plan}).assigns.gate.digest
+    refute reply(waiting, {:error, :stale}).assigns.gate.repair
+
+    assert exchange(["repair_plan", "7", "vlan", "vlan0.37"], [
+             1,
+             "error",
+             "network_config_conflict"
+           ]) == {:error, :stale}
+
+    assert exchange(["repair_plan", "7", "vlan", "vlan0.37"], [1, "ok", plan]) == {:ok, plan}
+
+    assert exchange(["repair_plan", "8", "vlan", "vlan0.37"], [1, "ok", plan]) ==
+             {:error, :unknown}
+
+    assert exchange(
+             ["repair_trial", "7", "vlan", "vlan0.37", @digest],
+             [1, "ok", %{id: @ticket, remaining_ms: 50_000, revision: 7}]
+           ) == @trial
+  end
+
   defp exchange(args, result) do
     opts = [:binary, active: false, packet: 4, ip: {127, 0, 0, 1}]
     {:ok, listener} = :gen_tcp.listen(0, opts)

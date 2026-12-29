@@ -128,8 +128,7 @@ defmodule GaoSense.Configd.ServiceProfileTest do
              String.duplicate("a.", 127) <> "x"
            ]},
           {"ttl", ["59", "86401", "+300", "0300", "300\n"]},
-          {"address",
-           ["192.168.01.2", "127.0.0.1", "0.0.0.0", "224.0.0.1", "2001:db8::1", "1.2.3.4\n"]}
+          {"address", ["192.168.01.2", "127.0.0.1", "0.0.0.0", "224.0.0.1", "::1", "1.2.3.4\n"]}
         ],
         value <- bad do
       assert {:error, :invalid_parameters} = render("unbound", Map.put(@host, key, value), xml)
@@ -205,6 +204,62 @@ defmodule GaoSense.Configd.ServiceProfileTest do
     for svc <- ~w(kea dnsmasq) do
       assert {:ok, old} = render(svc, @pool)
       assert {:ok, ^old} = render(svc, %{@dhcp | "pools" => [@range], "reservations" => []})
+    end
+  end
+
+  test "a name accepts one canonical address of each family but no ambiguous overrides" do
+    v6 = %{@host | "domain" => "pc.example.test", "address" => "2001:0DB8:0::1"}
+    both = %{@dns | "hosts" => [@host, v6]}
+    assert {:ok, %{content: body}} = render("unbound", both)
+    assert body =~ "pc.example.test. 300 IN A 192.168.1.130"
+    assert body =~ "pc.example.test. 300 IN AAAA 2001:db8::1"
+    assert {:ok, _} = render("unbound", %{v6 | "address" => "fd42::abcd"})
+
+    assert {:error, :invalid_parameters} =
+             render("unbound", %{@dns | "hosts" => [v6, %{v6 | "address" => "fd42::1"}]})
+
+    for ip <-
+          ~w(:: ::1 ::ffff:192.0.2.1 fe80::1 fc00::1%em0 ff02::1 2001:::1 2001::1/64) ++
+            ["fd42::1\n"] do
+      assert {:error, :invalid_parameters} = render("unbound", %{v6 | "address" => ip})
+    end
+  end
+
+  test "optional DHCP domain is canonical and scoped to the managed subnet or tag" do
+    params = Map.put(@dhcp, "domain", "Lab.EXAMPLE.test.")
+    assert {:ok, %{content: file}} = render("kea", params)
+    [subnet] = JSON.decode!(file)["Dhcp4"]["subnet4"]
+    assert %{"name" => "domain-name", "data" => "lab.example.test"} in subnet["option-data"]
+    assert {:ok, %{content: file}} = render("dnsmasq", params)
+    assert file =~ "dhcp-option=tag:gaosense,option:domain-name,lab.example.test\n"
+
+    xml =
+      String.replace(
+        @xml,
+        "</dnsmasq>",
+        "<dhcp_options><interface>lan</interface><type>set</type><option>15</option></dhcp_options></dnsmasq>"
+      )
+
+    assert {:error, :invalid_parameters} = render("dnsmasq", params, xml)
+    assert {:ok, _} = render("dnsmasq", @dhcp, xml)
+
+    for svc <- ~w(kea dnsmasq) do
+      assert {:ok, _} = render(svc, Map.put(@pool, "domain", "lab.example.test"))
+
+      assert {:error, :invalid_parameters} =
+               render(svc, Map.put(@dhcp, "unknown", "lab.example.test"))
+
+      for domain <- [
+            nil,
+            "",
+            "localhost",
+            "-x.example",
+            "site.test\nport=0",
+            "192.0.2.1",
+            "a.test,b.test"
+          ] do
+        assert {:error, :invalid_parameters} = render(svc, %{params | "domain" => domain})
+      end
     end
   end
 
@@ -328,7 +383,7 @@ defmodule GaoSense.Configd.ServiceProfileTest do
           %{@dhcp | "reservations" => [@printer, %{@fax | "address" => "192.168.1.201"}]},
           %{@dhcp | "reservations" => [Map.put(@printer, "extra", "bad")]},
           %{@dhcp | "reservations" => [Map.delete(@printer, "mac")]},
-          Map.put(@dhcp, "domain", "example.org")
+          Map.put(@dhcp, "domain_search", "example.org")
         ] do
       assert {:error, :invalid_parameters} = render(svc, bad)
     end
