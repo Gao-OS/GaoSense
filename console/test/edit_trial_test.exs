@@ -622,6 +622,7 @@ defmodule GaoSenseWeb.EditTrialTest do
     panel: p
   } do
     for {kind, target, expected} <- [
+          {"loopback", "lo37", "Unassigned loopback"},
           {"bridge", "bridge0", "igb2,igb3"},
           {"lagg", "lagg0", "igb4,igb5"},
           {"interface6", "igb0", "2001:db8::1/64"},
@@ -642,6 +643,7 @@ defmodule GaoSenseWeb.EditTrialTest do
       selected = event(open, "repair-select", args)
 
       case kind do
+        "loopback" -> assert render(selected) =~ "unnumbered loopback"
         "interface6" -> assert render(selected) =~ "saved IPv6 address"
         "route6" -> assert render(selected) =~ "IPv6 destination"
         _ -> assert render(selected) =~ "down state"
@@ -657,6 +659,27 @@ defmodule GaoSenseWeb.EditTrialTest do
              |> decision("repair_trial")
              |> reply(@trial)
              |> render() =~ "Restore #{kind} #{target}"
+    end
+  end
+
+  test "loopback repair only offers an absent, unassigned clone" do
+    for {name, expected} <- [
+          {"lo0", "Unassigned loopback"},
+          {"lo01", "Unassigned loopback"},
+          {"lo1", "Assigned loopback"},
+          {"lo1000", "Unassigned loopback"},
+          {"em0", "Unassigned loopback"}
+        ] do
+      row = %{
+        "kind" => "loopback",
+        "target" => name,
+        "state" => "drift",
+        "actual" => "Absent",
+        "expected" => expected
+      }
+
+      report = %{GaoSenseWeb.DriftReport.sample() | "items" => [row]}
+      refute GaoSenseWeb.DriftReport.repair(report, "loopback", name)
     end
   end
 

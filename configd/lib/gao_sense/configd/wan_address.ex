@@ -20,6 +20,12 @@ defmodule GaoSense.Configd.WanAddress do
         write(s, [])
         {:ok, nil}
 
+      {saved, {:retire, ip}} ->
+        {expired, keep} = Enum.split_with(saved, &(&1["address"] == ip))
+        Enum.each(present(s, expired), &remove(s, &1))
+        if expired != [], do: write(s, keep)
+        {:ok, nil}
+
       {saved, lease} ->
         old = present(s, saved)
         apply_lease(s, old, lease)
@@ -115,21 +121,8 @@ defmodule GaoSense.Configd.WanAddress do
   end
 
   defp apply_lease(s, old, lease) do
-    all = probe(s)
     dev = lease.lan
-    {:ok, nic} = Probe.ethernet(all, dev)
-    true = nic.mac == lease.mac
-    true = Enum.all?(old, &(&1["dev"] == dev and &1["mac"] == nic.mac))
-    allowed = Enum.map(old, &(&1["address"] <> "/64"))
-    true = Enum.sort(Enum.map(IPv6.addresses(nic), &elem(&1, 0))) == Enum.sort(allowed)
     target = IPv6.network(lease.address <> "/64")
-
-    false =
-      Enum.any?(all, fn {name, iface} ->
-        name != dev and
-          Enum.any?(IPv6.addresses(iface), fn {_, net, _} -> IPv6.overlap?(net, target) end)
-      end)
-
     {same, others} = Enum.split_with(old, &(&1["address"] == lease.address))
     true = length(others) <= 1
     now = s.clock.()
@@ -140,22 +133,45 @@ defmodule GaoSense.Configd.WanAddress do
 
     next = %{
       "dev" => dev,
-      "mac" => nic.mac,
+      "mac" => lease.mac,
       "address" => lease.address,
       "preferred" => now + preferred,
       "expires" => now + ttl
     }
 
+    keep =
+      current && current["expires"] <= lease.expires && current["preferred"] <= lease.preferred &&
+        (current == next or
+           (current["expires"] - now > div(@horizon, 2) and current["preferred"] - now > 30))
+
+    unless keep do
+      true = IPv6.dad?(dev, s.run)
+      if is_nil(current), do: check_routes(s, target)
+    end
+
+    # Recheck the target and ownership after potentially slow DAD and route probes.
+    all = probe(s)
+    {:ok, nic} = Probe.ethernet(all, dev)
+    true = nic.mac == lease.mac
+    true = Enum.all?(old, &(&1["dev"] == dev and &1["mac"] == nic.mac))
+    allowed = Enum.map(old, &(&1["address"] <> "/64"))
+    true = Enum.sort(Enum.map(IPv6.addresses(nic), &elem(&1, 0))) == Enum.sort(allowed)
+
+    false =
+      Enum.any?(all, fn {name, iface} ->
+        name != dev and
+          Enum.any?(IPv6.addresses(iface), fn {_, net, _} -> IPv6.overlap?(net, target) end)
+      end)
+
+    if current do
+      [{^current, flags}] = match_live(all, [current], s.clock.())
+      true = flags in [[], ["deprecated"]]
+    end
+
     installed =
-      if current && current["expires"] <= lease.expires && current["preferred"] <= lease.preferred &&
-           (current["expires"] == lease.expires or
-              (current["expires"] - now > div(@horizon, 2) and current["preferred"] - now > 30)) do
-        [{^current, flags}] = match_live(all, [current], now)
-        true = flags in [[], ["deprecated"]]
+      if keep do
         current
       else
-        true = IPv6.dad?(dev, s.run)
-        if is_nil(current), do: check_routes(s, target)
         # Never round the validity up after a slow route or DAD probe.
         write(s, [next | old])
         elapsed = s.clock.() - now

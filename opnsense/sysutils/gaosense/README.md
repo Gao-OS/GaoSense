@@ -359,7 +359,8 @@ after a few seconds. Each result has a Unix timestamp and gateway revision.
 
 - The network comparison covers enabled static IPv4 and IPv6 /64 assignments, VLAN
   tags, parents, protocols and priorities, bridge members, failover LAGG
-  ports and primary, IPv4 aliases, and named IPv4 and IPv6 static routes.
+  ports and primary, loopback presence, IPv4 aliases and named IPv4 and
+  IPv6 static routes.
 - PF compares the reserved anchor with its confirmed rules and checks the
   delegation hooks. Services compare the installed managed files against
   their deployment journals, including the Unbound chroot copy. An
@@ -386,6 +387,16 @@ gaosense-gateway status
 gaosense-gateway confirm "$ticket"
 gaosense-gateway drift_refresh
 ```
+
+For a missing loopback use `loopback lo37`. This restores one unnumbered,
+down clone from a unique version 1.0.0 OPNsense loopback declaration.
+Only `lo1` through `lo999` are eligible. The watchdog rejects existing
+devices, references outside the declaration, ambiguous IDs and `lo0`.
+Keep the clone down and unassigned throughout review. The watchdog writes
+a fresh ownership marker to the interface description. If that marker is
+lost, an address appears or the device becomes active, rollback refuses
+to destroy the device. Inspect the clone from a separate console before
+continuing. This repair never removes undeclared interfaces.
 
 For a bridge or failover LAGG use `bridge bridge13` or `lagg lagg13`.
 Both restore the declared membership on an unassigned, down clone.

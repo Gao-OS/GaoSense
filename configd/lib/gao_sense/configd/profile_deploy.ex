@@ -189,14 +189,15 @@ defmodule GaoSense.Configd.ProfileDeploy do
   defp stack_entries(store, refs) do
     with {:ok, stack} <- load(store),
          entries = Enum.reverse(stack),
-         true <-
-           Enum.map(entries, fn e ->
-             [e["name"], digest(e["old"]), digest(e["new"])]
-           end) == refs do
+         true <- references(entries) == refs do
       {:ok, entries}
     else
       _ -> {:error, :storage}
     end
+  end
+
+  defp references(entries) do
+    for e <- entries, do: [e["name"], digest(e["old"]), digest(e["new"])]
   end
 
   @doc false
@@ -248,10 +249,12 @@ defmodule GaoSense.Configd.ProfileDeploy do
   end
 
   @doc false
-  def bundle_undo(store, audit, refs) do
+  def bundle_undo(store, audit, refs, mode \\ :live) do
+    if mode == :boot and pending?(store), do: settle(store)
+
     with {:ok, stack} <- load(store),
          true <- length(stack) <= length(refs),
-         {:ok, _} <- stack_entries(store, Enum.take(refs, length(stack))) do
+         true <- references(Enum.reverse(stack)) == Enum.take(refs, length(stack)) do
       if stack == [], do: :ok, else: compensate(store, audit, stack)
     else
       _ -> {:error, :storage}

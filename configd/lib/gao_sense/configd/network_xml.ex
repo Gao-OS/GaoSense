@@ -43,6 +43,15 @@ defmodule GaoSense.Configd.NetworkXML do
     ["vlan-add", field(row, "if"), field(row, "tag")]
   end
 
+  def repair_input(tree, "loopback", target) do
+    [_] =
+      for row <- Config.select(tree, ~w(OPNsense Interfaces loopbacks loopback)),
+          "lo" <> field(row, "deviceId") == target,
+          do: row
+
+    ["loopback-add", target, "unassigned"]
+  end
+
   def repair_input(tree, "bridge", target) do
     [row] =
       Enum.filter(Config.select(tree, ~w(bridges bridged)), &(field(&1, "bridgeif") == target))
@@ -106,6 +115,35 @@ defmodule GaoSense.Configd.NetworkXML do
   # Reuse the deletion planner's identity, dependency and conflict checks.
   # No splice or output file is produced. The inverse only exists in memory.
   @doc false
+  def repairable?(tree, %{"action" => "loopback-add", "target" => name}) do
+    path = ~w(OPNsense Interfaces loopbacks)
+    [model] = Config.select(tree, path)
+    %{"version" => "1.0.0"} = model.attrs
+    rows = children(model)
+    true = length(rows) in 1..256
+
+    declared =
+      for %Config{tag: "loopback", attrs: %{"uuid" => id}} = row <- rows do
+        true = Regex.match?(~r/\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/, id)
+        unit = field(row, "deviceId")
+        true = Regex.match?(~r/\A[1-9][0-9]{0,4}\z/, unit)
+        true = String.to_integer(unit) <= 65535
+        {"lo" <> unit, id, row}
+      end
+
+    true = length(declared) == length(rows)
+    true = length(Enum.uniq_by(declared, &elem(&1, 0))) == length(rows)
+    true = length(Enum.uniq_by(declared, &elem(&1, 1))) == length(rows)
+    {^name, uuid, row} = List.keyfind(declared, name, 0)
+    ["description", "deviceId"] = Enum.sort(Enum.map(children(row), & &1.tag))
+    true = field(row, "description") not in [nil, ""]
+    # Exclude the row itself, including its operator-supplied description.
+    unused!(update(tree, path, &remove(&1, row)), [name, uuid])
+    true
+  rescue
+    _ -> false
+  end
+
   def repairable?(tree, %{"action" => "address6-add", "target" => dev, "address" => addr}) do
     # Primary addresses have no model UUID. Require the unique static pair
     # on this enabled NIC and the same dependency checks as a deletion.

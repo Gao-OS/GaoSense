@@ -113,6 +113,11 @@ defmodule GaoSense.Configd.NetworkAdapter do
 
   def validate(_), do: @invalid
 
+  defp check(%{"action" => "loopback-add", "target" => name, "address" => "unassigned"})
+       when is_binary(name) and byte_size(name) in 3..5 do
+    if Regex.match?(~r/\Alo[1-9][0-9]{0,2}\z/, name), do: :ok, else: @invalid
+  end
+
   defp check(%{"action" => action, "target" => target, "address" => address})
        when action in @addresses6,
        do: if(nic?(target) and IPv6.static?(address), do: :ok, else: @invalid)
@@ -168,6 +173,9 @@ defmodule GaoSense.Configd.NetworkAdapter do
   end
 
   defp check(_), do: @invalid
+
+  defp valid_context?(%{"action" => "loopback-add", "owner" => token}) when is_binary(token),
+    do: Regex.match?(~r/\A[0-9a-f]{32}\z/, token)
 
   defp valid_context?(%{"action" => "address6-add", "previous" => ""}), do: true
 
@@ -233,6 +241,12 @@ defmodule GaoSense.Configd.NetworkAdapter do
       status -> write(op, status, goal, runner)
     end
   end
+
+  defp write(%{"action" => "loopback-add"} = op, _, :after, runner),
+    do: configure(op, :after, Link.create(op), runner)
+
+  defp write(%{"action" => "loopback-add", "target" => dev} = op, _, :before, runner),
+    do: configure(op, :before, [dev, "destroy"], runner)
 
   defp write(%{"action" => "address6-set", "target" => dev} = op, status, goal, runner) do
     {add, remove} =
@@ -378,6 +392,10 @@ defmodule GaoSense.Configd.NetworkAdapter do
     with {:ok, interfaces} <- Probe.interfaces(command(runner)) do
       observe(Map.delete(op, "baseline"), interfaces, runner)
     end
+  end
+
+  defp observe(%{"action" => "loopback-add"} = op, nics, _) do
+    Link.loopback(op, nics)
   end
 
   defp observe(%{"action" => action} = op, nics, runner)

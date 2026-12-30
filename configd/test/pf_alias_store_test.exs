@@ -1,7 +1,7 @@
 defmodule GaoSense.Configd.PFAliasStoreTest do
   use ExUnit.Case, async: true
   alias GaoSense.AliasCatalog
-  alias GaoSense.Configd.{EditControl, PFAliasStore, PFCheckpoint}
+  alias GaoSense.Configd.{EditControl, PFAliasStore, PFCheckpoint, PrivateFiles}
 
   @moduletag :tmp_dir
   @row %{"name" => "Web", "type" => "port", "values" => ["443"]}
@@ -30,6 +30,40 @@ defmodule GaoSense.Configd.PFAliasStoreTest do
     assert {:ok, %{"revision" => 3}} = PFAliasStore.save(store, empty, @json)
     assert {:error, :stale_revision} = PFAliasStore.save(store, next, "[]")
     assert ["aliases.json"] = File.ls!(store.dir)
+  end
+
+  defp during_stage(change) do
+    fn dir, bytes, publish ->
+      PrivateFiles.temporary(dir, bytes, fn temp ->
+        change.(temp)
+        publish.(temp)
+      end)
+    end
+  end
+
+  test "a restore during the first save or an update keeps the restored revision",
+       %{store: store, key: key, path: file} do
+    # The restored aliases can even match the old contents.
+    Enum.reduce([3, 5], key, fn revision, expected ->
+      {:ok, restored} = AliasCatalog.snapshot(revision, [])
+      stage = during_stage(fn _ -> :ok = PrivateFiles.replace(file, JSON.encode!(restored)) end)
+      assert {:error, :stale_revision} = PFAliasStore.save(store, expected, @json, stage)
+      assert {:ok, ^restored} = PFAliasStore.read(store)
+      assert ["aliases.json"] = File.ls!(store.dir)
+      restored["sha256"]
+    end)
+  end
+
+  test "damaged staged bytes or changed file permissions stop publication",
+       %{store: store, key: key, path: file} do
+    assert {:ok, %{"sha256" => next}} = PFAliasStore.save(store, key, @json)
+    bytes = File.read!(file)
+
+    for change <- [fn tmp -> File.write!(tmp, "{}") end, fn _ -> File.chmod!(file, 0o640) end] do
+      assert {:error, :storage} = PFAliasStore.save(store, next, "[]", during_stage(change))
+      assert File.read!(file) == bytes
+      assert ["aliases.json"] = File.ls!(store.dir)
+    end
   end
 
   test "bad JSON, duplicate keys, ambiguous names, unsupported types and oversized sets cannot publish",

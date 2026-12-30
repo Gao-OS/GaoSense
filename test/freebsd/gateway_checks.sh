@@ -627,5 +627,26 @@ guard wan_refresh | grep -qF '"status":"disabled"'
 if jexec "$gw" ifconfig gsb0 | grep -qF '2001:db8:'; then exit 1; fi
 test "$(sha256 -q "$xml")" = "$original_pd"
 echo "Verified WAN DHCPv6-PD exchange, live LAN renumbering, renewal and withdrawal"
+# Check the non-publishing repair path against the native OPNsense model.
+cat > "$xml" <<'XML'
+<opnsense><interfaces/><OPNsense><Interfaces><loopbacks version="1.0.0">
+<loopback uuid="61a50000-0000-4000-8000-000000000037"><deviceId>37</deviceId>
+<description>Lab lo37</description></loopback></loopbacks></Interfaces></OPNsense></opnsense>
+XML
+saved=$(sha256 -q "$xml")
+if guard repair_plan 24 loopback lo0; then exit 1; fi
+repair_trial 24 loopback lo37
+jexec "$gw" ifconfig lo37 | grep -qF 'description: GaoSense-'
+guard cancel "$ticket"
+if jexec "$gw" ifconfig lo37 2>/dev/null; then exit 1; fi
+repair_trial 24 loopback lo37
+guard confirm "$ticket"
+guard status | grep -qF '"revision":25'
+jexec "$gw" ifconfig lo37 | grep -qF 'description: GaoSense-'
+if guard repair_plan 25 loopback lo37; then exit 1; fi
+test "$(sha256 -q "$xml")" = "$saved"
+jexec "$gw" ifconfig lo37 destroy
+jexec "$gw" ifconfig lo0
+echo "Verified missing loopback repair, cancellation and confirmation without XML publication"
 checking_bundles=no
 jexec "$gw" "$rc" onestop

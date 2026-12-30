@@ -87,7 +87,10 @@ expires the address if the watchdog stops.
 On a prefix change, the watchdog installs the new address, waits for DAD
 and then removes the previous address. A failed check of the new address
 causes a rollback attempt while the previous address still has its original
-deadline. A zero-lifetime reply for the current prefix withdraws it.
+deadline. An explicit zero lifetime for the current prefix withdraws it
+immediately, even when the same reply offers a replacement. In that case
+a failed replacement leaves the LAN unnumbered until a successful retry.
+
 After a restart, the watchdog solicits again. Its private boot-local
 journal at /var/run/gaosense-gateway/wan.json records address ownership
 through interrupted updates. The MAC, interface, flags and remaining

@@ -24,6 +24,9 @@ defmodule GaoSense.Configd.GatewayRepairTest do
   command:/usr/local/etc/rc.configure_interface
   parameters:%s
   type:script
+  [loopback.configure]
+  command:/usr/local/sbin/pluginctl -c loopback
+  type:script
   [bridge.configure]
   command:/usr/local/opnsense/scripts/interfaces/reconfigure_bridges.php
   type:script
@@ -312,6 +315,61 @@ defmodule GaoSense.Configd.GatewayRepairTest do
     start(ctx)
     assert_receive {:undo, ^op}, 1_000
     assert File.read!(ctx.config_path) == xml
+  end
+
+  @loopback """
+  <Interfaces><loopbacks version="1.0.0">
+  <loopback uuid="61a50000-0000-4000-8000-000000000037">
+  <deviceId>37</deviceId><description>private lo37</description>
+  </loopback></loopbacks></Interfaces>
+  """
+
+  test "loopback review binds the declaration and restores only the attempted clone", ctx do
+    pid = start(ctx)
+    xml = String.replace(ctx.xml, "</OPNsense>", @loopback <> "</OPNsense>")
+    :ok = PrivateFiles.replace(ctx.config_path, xml)
+    plan = ~w(repair_plan 0 loopback lo37)
+    assert {:ok, %{sha256: sha, expected: "Unassigned loopback"}} = Gateway.request(pid, plan)
+    trial = ~w(repair_trial 0 loopback lo37) ++ [sha]
+    :ok = PrivateFiles.replace(ctx.config_path, String.replace(xml, "private", "other"))
+    assert {:error, :stale_preview} = Gateway.request(pid, trial)
+    :ok = PrivateFiles.replace(ctx.config_path, xml)
+    File.write!(ctx.defs, String.replace(@actions, "-c loopback", "-c other"))
+    assert {:error, :denied} = Gateway.request(pid, trial)
+    refute_received {:apply, _}
+    File.write!(ctx.defs, @actions)
+    assert {:ok, %{id: id}} = Gateway.request(pid, trial, :web)
+    assert_received {:apply, %{"action" => "loopback-add", "owner" => first} = op}
+    assert {:ok, :cancelled} = Gateway.request(pid, ["cancel", id])
+    assert_received {:undo, ^op}
+    assert {:ok, _} = Gateway.request(pid, trial)
+    assert_received {:apply, %{"owner" => second} = retry}
+    refute first == second
+    assert :ok = stop_supervised(Gateway)
+    start(ctx)
+    assert_receive {:undo, ^retry}, 1_000
+    assert File.read!(ctx.config_path) == xml
+  end
+
+  test "loopback review refuses missing, duplicate, referenced and malformed declarations", ctx do
+    pid = start(ctx)
+    plan = ~w(repair_plan 0 loopback lo37)
+    assert {:error, _} = Gateway.request(pid, plan)
+    xml = String.replace(ctx.xml, "</OPNsense>", @loopback <> "</OPNsense>")
+
+    for altered <- [
+          String.replace(xml, "</interfaces>", "<opt3><if>lo37</if></opt3></interfaces>"),
+          String.replace(xml, "</system>", "<group>em1,lo37</group></system>"),
+          String.replace(xml, @loopback, @loopback <> @loopback),
+          String.replace(xml, "<deviceId>37", "<deviceId>037"),
+          String.replace(xml, "61a50000", "malformed"),
+          String.replace(xml, "</loopback>", "<extra>1</extra></loopback>")
+        ] do
+      :ok = PrivateFiles.replace(ctx.config_path, altered)
+      assert {:error, _} = Gateway.request(pid, plan)
+    end
+
+    refute_received {:apply, _}
   end
 
   test "rejects reassigned, altered or busy members on a missing clone", ctx do

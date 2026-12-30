@@ -206,7 +206,8 @@ defmodule GaoSense.Configd.EditControl do
     do: request.(args)
 
   defp dispatch([verb, rev, kind, target | rest] = args, request, _)
-       when kind in ~w(vlan vip route bridge lagg interface6 route6) and byte_size(rev) in 1..19 and
+       when kind in ~w(vlan vip route bridge lagg loopback interface6 route6) and
+              byte_size(rev) in 1..19 and
               byte_size(target) in 1..64 and
               ((verb == "repair_plan" and rest == []) or
                  (verb == "repair_trial" and length(rest) == 1 and byte_size(hd(rest)) == 64)),

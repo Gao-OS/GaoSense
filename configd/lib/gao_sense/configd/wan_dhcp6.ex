@@ -57,9 +57,8 @@ defmodule GaoSense.Configd.WanDHCP6 do
   def exchange(cfg, previous, now, send_receive) do
     cond do
       previous == nil or now >= previous.expires ->
-        with {:ok, offer} <- query(1, cfg, 0, send_receive),
-             {:ok, reply} <- query(3, cfg, offer.prefix, send_receive),
-             true <- offer.prefix == reply.prefix do
+        with {:ok, %{prefix: offered}} <- query(1, cfg, 0, send_receive),
+             {:ok, %{prefix: ^offered} = reply} <- query(3, cfg, offered, send_receive) do
           {:ok, reply}
         else
           _ -> {:error, :no_binding}
@@ -141,7 +140,17 @@ defmodule GaoSense.Configd.WanDHCP6 do
         ip = n + (cfg.subnet <<< 64) + 1
         words = for <<(word::16 <- <<ip::128>>)>>, do: word
         address = words |> List.to_tuple() |> :inet.ntoa() |> to_string()
-        {:ok, %{prefix: n, address: address, preferred: p, valid: v, t1: renew, t2: rebind}}
+
+        {:ok,
+         %{
+           prefix: n,
+           address: address,
+           preferred: p,
+           valid: v,
+           t1: renew,
+           t2: rebind,
+           withdrawn: retired != []
+         }}
     end
   end
 

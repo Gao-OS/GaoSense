@@ -60,7 +60,10 @@
   The gateway checks the network definitions used by [coordinated trials](../opnsense/sysutils/gaosense#gateway-bundles).
   `filter.reload` updates the reserved GaoSense anchor only.
   The local CLI supports 15 [network previews](../configd#network-configuration-previews).
-  Bridge, LAGG and VIP also gate selected live operations through the watchdog.
+  Bridge, LAGG, VIP and RA also gate selected live operations through the watchdog.
+  Loopback supports [runtime repair](../opnsense/sysutils/gaosense#review-and-repair-a-missing-resource)
+  of one missing unassigned device. Alias refresh and new IPv6 events also gate
+  managed PF and WAN changes. The seven overlaps count once each.
   The [maintenance tools](../configd#maintenance-previews) add 112 previews covering packages, storage, PF, ARP, VPN, SSH, accounts, data retention and DHCP.
   Local change previews also cover DNS, link events, pending assignments, diagnostic jobs, NetFlow,
   alias refreshes, shaping, CARP, HA synchronization, Unbound, Web GUI restart and trust stores.

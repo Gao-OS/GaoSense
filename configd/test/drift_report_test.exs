@@ -64,6 +64,43 @@ defmodule GaoSense.Configd.DriftReportTest do
     }
   end
 
+  test "compares loopback declarations without exposing descriptions or offering assigned devices",
+       %{input: ctx} do
+    models = """
+    <Interfaces><loopbacks version="1.0.0">
+    <loopback><deviceId>37</deviceId><description>PRIVATE</description></loopback>
+    <loopback><deviceId>38</deviceId></loopback></loopbacks></Interfaces>
+    """
+
+    xml =
+      @xml
+      |> String.replace("</OPNsense>", models <> "</OPNsense>")
+      |> String.replace("</interfaces>", "<opt3><if>lo38</if></opt3></interfaces>")
+
+    :ok = PrivateFiles.replace(ctx.source.path, xml)
+    report = DriftReport.sample(ctx, &run/2)
+    refute inspect(report) =~ "PRIVATE"
+
+    assert [
+             %{expected: "Unassigned loopback", actual: "Absent", target: "lo37"},
+             %{expected: "Assigned loopback", actual: "Absent", target: "lo38"}
+           ] =
+             Enum.filter(report.items, &(&1.kind == "loopback"))
+
+    runner = fn
+      "/sbin/ifconfig", _ ->
+        {:ok, @live <> "lo37: flags=8008<LOOPBACK,MULTICAST> metric 0 mtu 16384\n"}
+
+      path, args ->
+        run(path, args)
+    end
+
+    assert Enum.any?(
+             DriftReport.sample(ctx, runner).items,
+             &(&1.target == "lo37" and &1.state == :ok)
+           )
+  end
+
   test "compares declared addresses, logical bridge members, failover priority and FIB", %{
     input: ctx
   } do

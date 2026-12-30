@@ -87,9 +87,11 @@ gaosense-gateway alias_read
 
 The file `/usr/local/etc/gaosense-policy/aliases.json` is private to root
 and has mode 0600. An absent file reports revision zero. The watchdog
-validates the full set and checks the revision and contents through the
-digest before an atomic replacement. A stale or unconfirmed save requires
-a fresh read. Only the latest set is stored. Back it up separately. A
+validates the full set, writes and syncs a private copy, then rechecks
+the staged bytes and the original library revision, contents and permissions
+before atomic replacement. A stale or unconfirmed save requires a fresh
+read. Only the latest set is stored. Back it up separately. Stop the watchdog
+before restoring a backup so there is only one writer. A
 corrupt library blocks catalog operations while confirmed PF recovery
 continues to use its own checkpoint.
 

@@ -110,6 +110,7 @@ defmodule GaoSense.Configd.DriftReport do
 
     devices =
       for {kind, path} <- [
+            {"loopback", ~w(OPNsense Interfaces loopbacks loopback)},
             {"vlan", ~w(vlans vlan)},
             {"bridge", ~w(bridges bridged)},
             {"lagg", ~w(laggs lagg)},
@@ -189,6 +190,17 @@ defmodule GaoSense.Configd.DriftReport do
             do: expected,
             else: "Changed"
       end
+    end)
+  end
+
+  defp device("loopback", entry, names, nics) do
+    dev = "lo" <> field(entry, "deviceId")
+    true = Regex.match?(~r/\Alo[1-9][0-9]{0,2}\z/, dev)
+    assigned = dev in Map.values(names)
+    expected = if assigned, do: "Assigned loopback", else: "Unassigned loopback"
+
+    compare("loopback", dev, expected, nics, fn nic ->
+      if Bitwise.band(nic.flags, 8) == 8, do: expected, else: "Different device"
     end)
   end
 

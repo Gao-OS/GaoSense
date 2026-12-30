@@ -62,6 +62,10 @@ Separately, a static IPv6 segment can use a single trial for an
 Kea6 service can also install [downstream routes](docs/delegated-prefixes.md).
 The [packet lab](test/profiles) exercises both IPv6 daemons on an isolated link.
 
+The [Changes panel](opnsense/sysutils/gaosense#review-and-repair-a-missing-resource)
+can trial the restoration of a missing unassigned loopback. Confirmation
+keeps the device without rewriting the declaration in `config.xml`.
+
 The watchdog retains [up to eight managed firewall versions](docs/policy-history.md).
 Save aliases separately, inspect their filter and NAT dependencies and
 trial a refresh using the current policy. Keep a backup before migrating
@@ -138,7 +142,7 @@ Rerun `gaosense-import` after upgrading to refresh the classification of existin
 | Catalog only | 16 | Browse definitions without execution |
 
 350 of 366 baseline actions have handlers (95.6%). The 127 local previews
-show impact without applying changes. Six also gate selected live operations
+show impact without applying changes. Seven also gate selected live operations
 through the watchdog. Coverage includes partial implementations and previews. Local CLI counts privileged
 operations, including the subset also available through Web approvals.
 CI checks all 366 definitions and the [migration report](docs/action-migration.md).

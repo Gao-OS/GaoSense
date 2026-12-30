@@ -7,6 +7,7 @@ defmodule GaoSense.Configd.GatewayBundleTest do
     Gateway,
     GatewayBundle,
     GatewayJournal,
+    NetworkBatch,
     PFCheckpoint,
     PrivateFiles,
     ProfileDeploy,
@@ -354,6 +355,69 @@ defmodule GaoSense.Configd.GatewayBundleTest do
     File.rm!(Path.join([ctx.profiles.dir, "kea6", "enable-live"]))
     assert {:error, :unconfirmed} = Gateway.request(pid, ["confirm", id])
     assert File.read!(ctx.xml) == @xml6
+    refute ProfileDeploy.pending?(ctx.profiles)
+  end
+
+  test "cold boot rejects a mismatched undo stack before changing any service", ctx do
+    json = setup6(ctx)
+    pid = start(ctx)
+    trial(pid, json)
+    s = :sys.get_state(pid)
+    stop_supervised!(Gateway)
+    File.rm!(ctx.path)
+    path = Path.join(ctx.profiles.dir, "transaction.json")
+    bytes = File.read!(path)
+    File.chmod!(ctx.profiles.dir, 0o750)
+    assert {:error, :storage} = GatewayBundle.boot(s)
+    refute_received {:undo, _}
+    File.chmod!(ctx.profiles.dir, 0o700)
+
+    [ra | tail] = JSON.decode!(bytes)
+    :ok = PrivateFiles.replace(path, JSON.encode!([%{ra | "new" => "other draft"} | tail]))
+
+    assert {:error, :recovery_required} = GatewayBundle.boot(s)
+    refute_received {:undo, _}
+    assert BundleJournal.pending?(ctx.profiles)
+    assert ProfileDeploy.pending?(ctx.profiles)
+
+    :ok = PrivateFiles.replace(path, bytes)
+    start(ctx)
+    assert_received {:undo, "radvd"}
+    refute BundleJournal.pending?(ctx.profiles)
+    refute ProfileDeploy.pending?(ctx.profiles)
+  end
+
+  test "a cold boot persists abort before undo even when a later XML write matches", ctx do
+    setup6(ctx)
+    pid = start(ctx)
+    trial(pid, input(%{network: [@gateway6, @route6], services: @group, policy: nil}))
+    s = :sys.get_state(pid)
+    stop_supervised!(Gateway)
+    op = s.record.pending
+    assert :ok = BundleJournal.intent(ctx.profiles, op, nil)
+    File.rm!(ctx.path)
+    {:ok, candidate} = NetworkBatch.edit(@xml6, op["network"])
+
+    path = Path.join([ctx.profiles.dir, "radvd", "live"])
+    saved = File.read!(path)
+    :ok = PrivateFiles.replace(path, "external")
+    assert {:error, :recovery_required} = GatewayBundle.boot(s)
+    assert_received {:undo, "kea6"}
+    assert_received {:undo, "unbound"}
+    assert {:ok, %{"phase" => "trial"}} = BundleJournal.read(ctx.profiles)
+
+    :ok = PrivateFiles.replace(path, saved)
+    :ok = PrivateFiles.replace(ctx.xml, candidate)
+    start(ctx)
+
+    for name <- @group do
+      sub = %{dir: Path.join(ctx.profiles.dir, name), uid: ctx.profiles.uid}
+      assert {:ok, ""} = ProfileDeploy.committed(sub)
+      assert Host.live(sub) == ""
+    end
+
+    assert File.read!(ctx.xml) == candidate
+    refute BundleJournal.pending?(ctx.profiles)
     refute ProfileDeploy.pending?(ctx.profiles)
   end
 

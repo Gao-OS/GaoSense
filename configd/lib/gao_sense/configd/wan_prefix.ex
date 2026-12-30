@@ -62,7 +62,7 @@ defmodule GaoSense.Configd.WanPrefix do
               install(s, xml, lease)
 
             %{address: addr} = offer ->
-              install(s, xml, %{
+              next = %{
                 key: key,
                 address: addr,
                 lan: cfg.lan,
@@ -72,7 +72,10 @@ defmodule GaoSense.Configd.WanPrefix do
                 renew: now + offer.t1,
                 rebind: now + offer.t2,
                 expires: now + offer.valid
-              })
+              }
+
+              # A zero-lifetime predecessor is no longer eligible for rollback.
+              with :ok <- retire(s, lease, offer), do: install(s, xml, next)
           end
         else
           {:error, reason} when reason in [:no_binding, :invalid_parameters, :denied] ->
@@ -103,6 +106,12 @@ defmodule GaoSense.Configd.WanPrefix do
   defp stop(s, mode) do
     with {:ok, nil} <- WanAddress.sync(s, nil), do: {:ok, %{status: mode}, nil}
   end
+
+  defp retire(s, %{address: ip}, %{withdrawn: true}) do
+    with {:ok, nil} <- WanAddress.sync(s, {:retire, ip}), do: :ok
+  end
+
+  defp retire(_, _, _), do: :ok
 
   defp request(_, _, _, %{renew: deadline}, now) when now < deadline, do: {:ok, :unchanged}
   defp request(s, cfg, ctx, lease, now), do: s.request.(cfg.wan, ctx.link, cfg, lease, now)

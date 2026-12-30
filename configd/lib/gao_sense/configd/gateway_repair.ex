@@ -19,7 +19,8 @@ defmodule GaoSense.Configd.GatewayRepair do
   @conflict {:error, :network_config_conflict}
 
   def prepare(s, kind, target)
-      when kind in ~w(vlan vip route bridge lagg interface6 route6) and byte_size(target) in 1..64 do
+      when kind in ~w(vlan vip route bridge lagg loopback interface6 route6) and
+             byte_size(target) in 1..64 do
     with {:ok, xml} <- NetworkConfig.snapshot(s.source),
          {:ok, tree} <- Config.parse(xml),
          [action, dev, value] = args <- NetworkXML.repair_input(tree, kind, target),
@@ -32,7 +33,13 @@ defmodule GaoSense.Configd.GatewayRepair do
          {:ok, ^xml} <- NetworkConfig.snapshot(s.source) do
       revision = s.record.revision
       before = digest(xml)
-      sha = digest(:erlang.term_to_binary({:repair_v1, revision, before, op}, [:deterministic]))
+      # A clone gets a fresh ownership marker on every attempt. The reviewed
+      # absence, XML snapshot and requested device stay identical.
+      reviewed = Map.delete(op, "owner")
+
+      sha =
+        digest(:erlang.term_to_binary({:repair_v1, revision, before, reviewed}, [:deterministic]))
+
       trial = %{"action" => "repair", "repair" => op, "before" => before, "address" => sha}
 
       review = %{
@@ -64,7 +71,7 @@ defmodule GaoSense.Configd.GatewayRepair do
         } = row
       )
       when map_size(row) == 4 and
-             action in ~w(vlan-add route-add vip-add bridge-add lagg-add address6-add route6-add) do
+             action in ~w(vlan-add route-add vip-add bridge-add lagg-add loopback-add address6-add route6-add) do
     if Enum.all?([before, sha], &(is_binary(&1) and Regex.match?(~r/\A[a-f0-9]{64}\z/, &1))),
       do: NetworkAdapter.validate(op),
       else: @invalid
@@ -80,6 +87,8 @@ defmodule GaoSense.Configd.GatewayRepair do
 
   defp expected(%{"action" => action} = op) when action in ~w(route-add route6-add),
     do: "#{op["address"]} via #{op["device"]}"
+
+  defp expected(%{"action" => "loopback-add"}), do: "Unassigned loopback"
 
   defp expected(%{"action" => "bridge-add"} = op), do: op["address"] <> " unassigned, down"
 

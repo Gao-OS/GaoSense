@@ -32,6 +32,7 @@ defmodule GaoSense.Configd.GatewayBundle do
     "gateway-delete" => "interface.routes.configure",
     "vlan-add" => "interface.vlan.configure",
     "vlan-delete" => "interface.vlan.configure",
+    "loopback-add" => "interface.loopback.configure",
     "bridge-add" => "interface.bridge.configure",
     "bridge-delete" => "interface.bridge.configure",
     "lagg-add" => "interface.lagg.configure",
@@ -359,7 +360,7 @@ defmodule GaoSense.Configd.GatewayBundle do
         result =
           case outcome do
             :published -> finalize(s, op)
-            :unpublished -> ProfileDeploy.recover(s.profiles, s.audit)
+            :unpublished -> abort_at_boot(s, op)
             _ -> :error
           end
 
@@ -368,5 +369,12 @@ defmodule GaoSense.Configd.GatewayBundle do
       _ ->
         {:error, :storage}
     end
+  end
+
+  # Persist the abort before touching any service. A second crash and a
+  # later matching XML write must not turn a partial undo into a commit.
+  defp abort_at_boot(s, op) do
+    with {:ok, _, _} <- BundleJournal.abort(s.profiles, op),
+         do: ProfileDeploy.bundle_undo(s.profiles, s.audit, op["profiles"], :boot)
   end
 end

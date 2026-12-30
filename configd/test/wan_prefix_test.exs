@@ -66,6 +66,18 @@ defmodule GaoSense.Configd.WanPrefixTest do
     assert_received {:sent, 3}
   end
 
+  test "withdrawals or changes to an unbound offer do not establish a lease" do
+    {:ok, c} = WanDHCP6.config(JSON.encode!(@cfg))
+
+    for value <- [prefix(@a, 0, 0), prefix(@b)] do
+      assert {:error, :no_binding} =
+               WanDHCP6.exchange(c, nil, 10, fn
+                 <<1, _::binary>> = request -> answer(request, c, prefix(@a))
+                 <<3, _::binary>> = request -> answer(request, c, value)
+               end)
+    end
+  end
+
   test "no reply can select a different server, aggregate, subnet length or hidden extra option" do
     {:ok, c} = WanDHCP6.config(JSON.encode!(@cfg))
 
@@ -256,6 +268,52 @@ defmodule GaoSense.Configd.WanPrefixTest do
              refresh(%{s | request: fn _, _, _, _, _ -> {:error, :no_binding} end}, lease)
 
     assert Process.get(:live) == before
+  end
+
+  test "a revoked prefix is never kept as a fallback if replacement DAD fails", %{s: s} do
+    {:ok, _, lease} = refresh(s)
+    Process.put(:clock, clock() + 20)
+    Process.put(:reply, prefix(@a, 0, 0) <> prefix(@b))
+    Process.put(:duplicate, @new)
+    assert {:error, :unconfirmed} = refresh(s, lease)
+    assert_received {:remove, @ip}
+    assert_received {:remove, @new}
+    assert Process.get(:live) == %{}
+    assert JSON.decode!(File.read!(s.file)) == [1, []]
+
+    Process.delete(:duplicate)
+    assert {:ok, %{status: :bound}, %{address: @new}} = refresh(s, lease)
+    assert Map.keys(Process.get(:live)) == [@new]
+    refute_received {:remove, @ip}
+  end
+
+  test "a renewal cannot overwrite a different owner's alias after probing DAD", %{s: s} do
+    {:ok, _, lease} = refresh(s)
+    assert_received {:install, @ip}
+    journal = File.read!(s.file)
+    Process.put(:clock, clock() + 20)
+    foreign = %{@ip => {clock() + 120, clock() + 180}}
+
+    runner = fn path, args ->
+      if path == "/sbin/sysctl", do: Process.put(:live, foreign)
+      run(path, args)
+    end
+
+    assert {:error, :wan_conflict} = refresh(%{s | run: runner}, lease)
+    refute_received {:install, _}
+    refute_received {:remove, _}
+    assert Process.get(:live) == foreign
+    assert File.read!(s.file) == journal
+  end
+
+  test "a renewed preferred lifetime takes effect even if the valid deadline is unchanged", %{
+    s: s
+  } do
+    {:ok, _, lease} = refresh(s)
+    Process.put(:clock, clock() + 20)
+    Process.put(:reply, prefix(@a, 75, 100))
+    assert {:ok, _, renewed} = refresh(s, lease)
+    assert Process.get(:live) == %{@ip => {renewed.preferred, lease.expires}}
   end
 
   test "expired ownership and mismatched lifetimes cannot authorize removal", %{s: s} do

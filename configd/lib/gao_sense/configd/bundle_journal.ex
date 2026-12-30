@@ -29,6 +29,15 @@ defmodule GaoSense.Configd.BundleJournal do
   def progress(store, trial) do
     op = Map.put(trial, "publishing", false)
 
+    # A warm restart can interrupt a trial before start/2 writes its record.
+    case abort(store, op) do
+      :missing when not :erlang.map_get("publishing", trial) -> {:ok, 0, false}
+      :missing -> {:error, :storage}
+      result -> result
+    end
+  end
+
+  def abort(store, op) do
     case read(store) do
       {:ok, %{"op" => ^op, "phase" => "trial", "count" => count, "pf" => pf}} ->
         # Undo must not need another allocation when a progress write failed.
@@ -39,8 +48,8 @@ defmodule GaoSense.Configd.BundleJournal do
         # writer could subsequently produce identical XML.
         with :ok <- save(store, op, count, pf, "trial", nil), do: {:ok, count, pf}
 
-      :missing when not :erlang.map_get("publishing", trial) ->
-        {:ok, 0, false}
+      :missing ->
+        :missing
 
       _ ->
         {:error, :storage}
@@ -64,6 +73,7 @@ defmodule GaoSense.Configd.BundleJournal do
   def read(store) do
     with {:ok, <<sha::binary-size(64), bytes::binary>>} <-
            PrivateFiles.read(path(store), store.uid, 1_100_000),
+         :ok <- PrivateFiles.directory(store),
          ^sha <- digest(bytes),
          %{
            "op" => %{"publishing" => false} = op,

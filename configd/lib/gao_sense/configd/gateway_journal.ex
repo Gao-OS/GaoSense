@@ -53,6 +53,9 @@ defmodule GaoSense.Configd.GatewayJournal do
   def validate(%{"action" => "repair"} = op), do: GatewayRepair.validate(op)
   def validate(%{"action" => "bundle"} = op), do: GatewayBundle.validate(op)
 
+  # A loopback repair never carries XML publication intent.
+  def validate(%{"network" => %{"action" => "loopback-add"}}), do: {:error, :invalid_parameters}
+
   def validate(
         %{"network" => op, "before" => old, "after" => new, "publishing" => phase} = record
       )

@@ -342,19 +342,22 @@ do not publish configuration, remove unlisted devices, generate shell
 commands, start services or reserve a ticket. They count as local CLI
 handlers with preview scope. The separate watchdog owns live changes.
 
-Four of these same definitions also authorize bounded operations through
-[coordinated trials](../opnsense/sysutils/gaosense#gateway-bundles). Each
+Five of these definitions also authorize bounded operations through
+[coordinated trials](../opnsense/sysutils/gaosense#gateway-bundles) or
+[runtime repair](../opnsense/sysutils/gaosense#review-and-repair-a-missing-resource). Each
 name counts once, even when both paths are available.
 
-| Required definition | Watchdog bundle operations |
+| Required definition | Watchdog operations |
 | --- | --- |
 | `radvd.configure` | Deploy the reviewed private RA profile in a coordinated trial |
 | `interface.bridge.configure` | `bridge-add` and `bridge-delete` for a pair of eligible ports with existing logical assignments |
 | `interface.lagg.configure` | `lagg-add` and `lagg-delete` for two unused physical ports in failover mode, primary first |
+| `interface.loopback.configure` | Restore one missing, unassigned `lo1` through `lo999` from the native model using a runtime repair |
 | `interface.vip.configure` | `vip-add` and `vip-delete` for a single on-link IPv4 /32 alias on a static interface |
 
 The watchdog rechecks the inventory and kernel state, stages the requested
-operations and publishes the XML only after confirmation. These operations
+operations and publishes bundle XML only after confirmation. A runtime
+repair leaves the XML untouched. These operations
 do not import arbitrary CLI previews or reconfigure all existing devices.
 
 | Action | Preview |

@@ -7,8 +7,8 @@ defmodule GaoSenseWeb.DriftReport do
   alias GaoSenseWeb.NetworkIPv6
   import GaoSenseWeb.OperatorApproval, only: [approval: 1]
 
-  @kinds ~w(interface interface6 vlan route route6 bridge lagg vip firewall service config)
-  @repairs ~w(vlan vip route bridge lagg interface6 route6)
+  @kinds ~w(interface interface6 vlan route route6 bridge lagg loopback vip firewall service config)
+  @repairs ~w(vlan vip route bridge lagg loopback interface6 route6)
   @states ~w(ok drift unknown)
   @status @states ++ ~w(pending checking)
   @filters [{"all", "All"}, {"drift", "Changed"}, {"unknown", "Unknown"}, {"ok", "Matched"}]
@@ -77,6 +77,9 @@ defmodule GaoSenseWeb.DriftReport do
   end
 
   def repair(_, _, _), do: nil
+
+  defp restorable?("loopback", device, expected),
+    do: expected == "Unassigned loopback" and Regex.match?(~r/\Alo[1-9][0-9]{0,2}\z/, device)
 
   defp restorable?("interface6", device, cidr) do
     GaoSenseWeb.NetworkPlan.physical?(device) and NetworkIPv6.static?(cidr)
@@ -174,6 +177,9 @@ defmodule GaoSenseWeb.DriftReport do
           <p>Observed · Absent · {time(@report["checked_at"], true)}</p>
           <p :if={@gate.repair["kind"] in ~w(bridge lagg)}>
             The trial recreates the link in the down state. Check member ports and their order before confirming.
+          </p>
+          <p :if={@gate.repair["kind"] == "loopback"}>
+            The trial creates one unnumbered loopback. Leave it down and unassigned until confirmation.
           </p>
           <p :if={@gate.repair["kind"] == "interface6"}>
             Check the saved IPv6 address and /64 on this physical port. Verify address readiness before confirming.

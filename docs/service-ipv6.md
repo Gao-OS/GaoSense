@@ -197,7 +197,14 @@ An activation failure triggers recovery in reverse order. Check the
 actual client lease, route, DNS and advertisements. The network trial
 requires confirmation within 60 seconds, including activation time.
 Cancellation or expiry restores the previous state. After the XML rename,
-recovery finishes committing the group. A service-only batch commits when
+recovery finishes committing the group. If a cold boot finds the XML
+unpublished, the watchdog records the abort before undoing any service.
+Further restarts resume that rollback even if another writer later installs
+matching XML. A service journal whose order or digests disagree with the
+bundle blocks recovery. Preserve both `bundle.json` and `transaction.json`
+for inspection in that case.
+
+A service-only batch commits when
 the watchdog removes the undo journal after all checks pass. Close the
 deployment window by removing the live markers after either operation.
 

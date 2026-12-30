@@ -5,6 +5,40 @@ defmodule GaoSense.Configd.NetworkAdapter.Link do
 
   @mac ~r/\A(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\z/
 
+  # A name alone is never proof of ownership. A fresh token lives in the
+  # private write-ahead record before the clone is created. An interrupted
+  # create without a matching description requires manual inspection.
+  def loopback(%{"target" => name} = op, interfaces) do
+    unused(Map.delete(interfaces, name), name)
+
+    case interfaces[name] do
+      nil ->
+        owned =
+          Map.put_new_lazy(op, "owner", fn ->
+            Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+          end)
+
+        {:ok, owned, :before, []}
+
+      %{flags: flags, metric: "0", mtu: 16384, lines: lines} when flags in [0x8008, 0x8048] ->
+        expected = marker(op)
+        [^expected] = for "description: " <> label <- lines, do: label
+
+        true =
+          Enum.all?(lines, fn row ->
+            row == "groups: lo" or
+              String.starts_with?(row, ["description: ", "options=", "nd6 options="])
+          end)
+
+        {:ok, op, :after, []}
+    end
+  rescue
+    _ -> {:error, :drift}
+  end
+
+  def create(%{"action" => "loopback-add", "target" => name} = op),
+    do: [name, "create", "description", marker(op)]
+
   # The aggregate stays unassigned and down. Never bring up an isolated
   # port, change its MTU, or let ifconfig pick the clone name. The marker
   # precedes port attachment so a failed second attachment is reversible.
@@ -19,6 +53,9 @@ defmodule GaoSense.Configd.NetworkAdapter.Link do
 
     [name, "create", "description", marker(op) | ports]
   end
+
+  defp marker(%{"action" => "loopback-add", "owner" => token}), do: "GaoSense-" <> token
+  defp marker(%{"action" => "loopback-add"}), do: nil
 
   defp marker(op),
     do: "GaoSense-" <> op["target"] <> "-" <> String.replace(op["address"], ",", "-")
