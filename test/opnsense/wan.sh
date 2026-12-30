@@ -8,6 +8,17 @@ wan_client_idle() {
     return 0
 }
 
+# Bringing a virtio interface up and completing IPv6 DAD are asynchronous.
+# Require one usable scoped address before attaching any of the four peers.
+wan_link_ready() {
+    ifconfig "$1" | awk '
+        $1 == "inet6" && $2 ~ /^fe80:/ {
+            n++
+            if ($0 !~ /tentative|duplicated|detached|deprecated/) ready++
+        }
+        END {exit !(n == 1 && ready == 1)}'
+}
+
 wan_setup() {
     step "Installing the package on a separate Nano disk"
     ASSUME_ALWAYS_YES=yes pkg add "$media/gaosense.pkg"
@@ -78,13 +89,31 @@ PY
     "$watchdog" onestart
     wait_for guard_ready
     gaosense-gateway wan_drain | grep -qF '"status":"paused"'
-    step "Checking downstream link local addresses and exclusive listeners"
     for dev in vtnet3 vtnet4 vtnet5 vtnet6; do
-        ifconfig "$dev" | grep -F 'inet6 fe80:' | grep -Ev 'tentative|duplicated|detached|deprecated' >/dev/null
+        step "Waiting for IPv6 address readiness on $dev"
+        if ! wait_for wan_link_ready "$dev"; then
+            counts=$(ifconfig "$dev" | awk '
+                $1=="inet6" && $2 ~ /^fe80:/ {n++}
+                /tentative/ {t++}
+                /duplicated/ {d++}
+                /detached/ {a++}
+                END {print n+0, "link local", t+0, "tentative", d+0, "duplicate", a+0, "detached"}')
+            step "$dev has $counts"
+            exit 1
+        fi
     done
-    if pgrep -x kea-dhcp6 >/dev/null || pgrep -x radvd >/dev/null; then exit 1; fi
-    wan_client_idle
-    if sockstat -6 -l -P udp -p 547 | grep -q 'udp6'; then exit 1; fi
+    step "Checking exclusive DHCPv6 and RA access"
+    # A queued factory reload may have finished during the address checks.
+    # Only quiesce the known stock daemons on this disposable Nano image.
+    if pgrep -x dnsmasq >/dev/null; then /usr/local/etc/rc.d/dnsmasq stop; fi
+    if pgrep -x radvd >/dev/null; then /usr/local/sbin/pluginctl -s radvd stop; fi
+    if pgrep -x dhcp6c >/dev/null; then pkill -TERM -x dhcp6c; fi
+    if ! wait_for wan_client_idle; then step "Stock client or UDP 546 still active"; exit 1; fi
+    if pgrep -x kea-dhcp6 >/dev/null; then step "Existing Kea6 process"; exit 1; fi
+    if pgrep -x radvd >/dev/null; then step "Existing RA process"; exit 1; fi
+    listeners=$(sockstat -6 -l -P udp -p 547)
+    if printf '%s\n' "$listeners" | grep -q udp6; then step "UDP 547 in use"; exit 1; fi
+    step "Writing fresh dual provider configuration"
     test ! -e "$cfg"
     cat > "$cfg" <<'JSON'
 {"version":3,"grace":300,"services":true,
