@@ -105,7 +105,7 @@ def run(uid, mode):
         raise RuntimeError("unexpected access to edit socket")
 
     # The private test input is piped from the guest root shell, never argv.
-    check(mode in ("trial", "activate", "rollback", "live", "revoked"))
+    check(mode in ("trial", "activate", "rollback", "live", "revoked", "wan", "wan-disabled"))
     password = sys.stdin.readline().rstrip("\n")
     login = sys.stdin.readline().rstrip("\n")
     policy = sys.stdin.read()
@@ -120,6 +120,21 @@ def run(uid, mode):
             print(f"\nGS-STEP Operator check returned {data}", flush=True)
         check(result == "ok")
         return data
+
+    if mode in ("wan", "wan-disabled"):
+        check(request(login, ["wan_overview"]) == ("error", "denied"))
+        for raw in ("wan_status", "wan_refresh", "wan_drain"):
+            check(request(password, [raw]) == ("error", "invalid_request"))
+        view = ok("wan_overview")
+        check(set(view) == {"status", "checked_at", "renew_at", "expires", "services",
+                            "lans", "deprecated", "controls", "sha256"})
+        check(view["status"] == "paused" and view["controls"] is (mode == "wan"))
+        args = ["wan_apply", "drain", view["sha256"]]
+        check(request(login, args) == ("error", "denied"))
+        if mode == "wan":
+            check(ok(*args)["status"] == "paused")
+        check(request(password, args) == ("error", "stale_preview"))
+        return
 
     if mode in ("live", "revoked"):
         for action in ("filter.diag.info", "interface.gateways.list", "unbound.stats"):

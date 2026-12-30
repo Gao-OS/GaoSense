@@ -1,6 +1,6 @@
 # os-gaosense
 
-Version 0.19.0 ships two independently supervised Elixir releases for an
+Version 0.20.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. All services are disabled on first install.
 
 | rc.d service | Runs as | Role |
@@ -117,9 +117,10 @@ persistent on your appliance before relying on them across reboots.
 
 ### Native import
 
-After upgrading to 0.19.0, refresh the snapshot. Twenty existing actions
-now have native read handlers. A catalog saved with their old classifications
-will fail validation until refreshed.
+After upgrading to 0.20.0, refresh the snapshot. The template flags and
+action classifications changed. Reimport before invoking actions, then
+republish the report groups you use. For private configuration generations
+and rollback, see [gaosense-template](../../../docs/templates.md).
 
 Once the separate daemon is selected, run `/usr/local/sbin/gaosense-import`
 as root on the lab appliance. The command takes no arguments. It reads
@@ -776,8 +777,9 @@ The [network deployment order](../../../docs/network-order.md) is part
 of the reviewed change. For a dynamic delegation, configure the separate
 [WAN client](../../../docs/wan-prefix.md). Version 2 supports up to four
 LANs, bounded deprecation and optional [DNS, stateless DHCPv6 and RA
-coordination](../../../docs/wan-services.md). This requires local setup and
-never grants the web console access to the WAN client.
+coordination](../../../docs/wan-services.md). The console can read the last
+check with operator approval. A [separate local grant](../../../docs/wan-prefix.md#web-approval)
+permits refresh and withdrawal. WAN settings remain under local control.
 
 **These are live runtime changes. Test only in a disposable lab with independent
 console access.** Reserve each address beforehand. Keep it outside

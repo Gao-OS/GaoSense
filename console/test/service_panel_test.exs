@@ -1,6 +1,6 @@
 defmodule GaoSenseWeb.ServicePanelTest do
   use ExUnit.Case, async: false
-  alias GaoSenseWeb.{EditClient, ServiceActivity, ServicePanel, ServicePlan, Source}
+  alias GaoSenseWeb.{EditClient, ServiceActivity, ServicePanel, ServicePlan, Source, WanOverview}
 
   @secret String.duplicate("s", 32)
   @login String.duplicate("p", 32)
@@ -109,6 +109,198 @@ defmodule GaoSenseWeb.ServicePanelTest do
     assert p.assigns.working
     {:noreply, p} = ServicePanel.handle_async(:manage, {:ok, result}, p)
     p
+  end
+
+  @wan_lan %{
+    "device" => "igb0",
+    "address" => "2001:db8:101::1/64",
+    "preferred_until" => 1_700_000_120,
+    "kernel_expires" => 1_700_000_240
+  }
+  @wan_old %{@wan_lan | "address" => "2001:db8:100::1/64", "preferred_until" => 1_699_999_999}
+  @wan %{
+    "status" => "bound",
+    "checked_at" => 1_700_000_000,
+    "renew_at" => 1_700_000_600,
+    "expires" => 1_700_001_200,
+    "services" => true,
+    "controls" => true,
+    "lans" => [@wan_lan],
+    "deprecated" => [@wan_old],
+    "sha256" => @digest
+  }
+  @paused %{
+    @wan
+    | "status" => "paused",
+      "lans" => [],
+      "deprecated" => [],
+      "renew_at" => nil,
+      "expires" => nil
+  }
+
+  defp read_wan(p, data \\ @wan) do
+    p
+    |> section("wan")
+    |> approve("wan_overview")
+    |> reply(WanOverview.decode(["wan_overview"], data))
+  end
+
+  defp review_wan(p, action), do: event(p, "wan-review", %{"action" => action})
+
+  test "WAN status is private, password protected and read-only without a separate grant", %{
+    panel: p,
+    state: state
+  } do
+    initial = section(p, "wan")
+    assert render(initial) =~ "Read status"
+    refute render(initial) =~ @wan_lan["address"]
+    refute approve(initial, "wan_overview", %{"_operator_password" => @login}).assigns.working
+    refute approve(initial, "wan_apply").assigns.working
+    refute approve(p, "wan_overview").assigns.working
+
+    loaded = read_wan(p, %{@wan | "controls" => false})
+    html = render(loaded)
+    assert html =~ "Read only"
+    assert html =~ "2023-11-14 22:13:20 UTC"
+    assert html =~ "Managed services"
+    assert html =~ "Deprecated"
+    assert html =~ @wan_old["address"]
+    assert html =~ @wan_lan["address"]
+    refute html =~ "Review withdrawal"
+    refute html =~ @secret
+    refute html =~ @digest
+    refute inspect(loaded.assigns.wan) =~ @digest
+    refute review_wan(loaded, "drain").assigns.review
+
+    refute approve(loaded, "wan_apply", %{"action" => "refresh", "sha256" => @digest}).assigns.working
+
+    {:ok, demo} = ServicePanel.update(%{state | mode: :demo}, loaded)
+    refute demo.assigns.wan
+    refute render(demo) =~ "Read status"
+    refute approve(demo, "wan_overview").assigns.working
+    Application.put_env(:gao_sense_web, :web_edits, false)
+    refute approve(loaded, "wan_overview").assigns.working
+  end
+
+  test "WAN operations bind the second approval to the reviewed action, digest and current view",
+       %{panel: p, state: state} do
+    read = read_wan(p)
+    refute approve(read, "wan_apply").assigns.working
+    refute review_wan(read, "restart").assigns.review
+
+    for {action, label, result} <- [
+          {"drain", "Confirm withdrawal", @paused},
+          {"refresh", "Confirm refresh", @wan}
+        ] do
+      reviewed = review_wan(read, action)
+      assert render(reviewed) =~ label
+      assert render(reviewed) =~ "immediately"
+      refute render(reviewed) =~ @digest
+
+      assert WanOverview.command(reviewed.assigns.wan, reviewed.assigns.review) ==
+               {:ok, ["wan_apply", action, @digest]}
+
+      refute approve(reviewed, "wan_apply", %{"nonce" => read.assigns.gate.nonce}).assigns.working
+      refute approve(reviewed, "wan_apply", %{"_operator_password" => @login}).assigns.working
+      refute approve(reviewed, "wan_overview").assigns.working
+      cancelled = event(reviewed, "discard", %{})
+      refute cancelled.assigns.review
+      assert cancelled.assigns.wan == read.assigns.wan
+      refute approve(cancelled, "wan_apply").assigns.working
+
+      pending = approve(reviewed, "wan_apply")
+      refute pending.assigns.wan
+      assert pending == approve(pending, "wan_apply")
+      new = reply(pending, WanOverview.decode(["wan_apply", action, @digest], result))
+      assert new.assigns.wan.status == result["status"]
+      refute new.assigns.review
+      refute approve(new, "wan_apply").assigns.working
+      assert render(reply(pending, {:error, :stale})) =~ "WAN state changed"
+      assert render(reply(pending, {:error, :unknown})) =~ "Operation unconfirmed"
+      {:ok, hidden} = ServicePanel.update(%{state | active: false}, pending)
+      refute reply(hidden, {:ok, read.assigns.wan}).assigns.wan
+    end
+  end
+
+  test "WAN expiry drops the overview and confirmation and cannot clear a newer read", %{
+    panel: p,
+    state: state
+  } do
+    old = read_wan(p)
+    current = read_wan(p)
+    review = review_wan(current, "drain")
+    assert {:ok, ^review} = ServicePanel.update(%{wan_expired: old.assigns.wan.ref}, review)
+    {:ok, expired} = ServicePanel.update(%{wan_expired: current.assigns.wan.ref}, review)
+    refute expired.assigns.wan
+    refute expired.assigns.review
+    refute render(expired) =~ @wan_lan["address"]
+    assert render(expired) =~ "snapshot expired"
+    refute approve(expired, "wan_apply").assigns.working
+    late = put_in(review.assigns.wan.deadline, System.monotonic_time(:millisecond) - 1)
+    refute approve(late, "wan_apply").assigns.working
+    refute section(review, "leases").assigns.wan
+    {:ok, outage} = ServicePanel.update(%{state | error: :timeout}, review)
+    refute outage.assigns.wan
+    refute approve(outage, "wan_apply").assigns.working
+  end
+
+  test "WAN decoding rejects malformed and oversharing responses before rendering" do
+    for status <- ~w(pending disabled paused withdrawn error) do
+      assert {:ok, %{status: ^status}} =
+               WanOverview.decode(["wan_overview"], %{@paused | "status" => status})
+    end
+
+    assert {:ok, %{checked_at: nil}} =
+             WanOverview.decode(["wan_overview"], %{
+               @paused
+               | "status" => "pending",
+                 "checked_at" => nil
+             })
+
+    for data <- [
+          Map.put(@wan, "client", @secret),
+          Map.delete(@wan, "controls"),
+          %{@wan | "services" => "true"},
+          %{@wan | "controls" => 1},
+          %{@wan | "status" => "error"},
+          %{@wan | "checked_at" => nil},
+          %{@wan | "expires" => 0},
+          %{@wan | "renew_at" => -1},
+          %{@wan | "sha256" => String.upcase(@digest)},
+          %{@wan | "sha256" => @digest <> "\n"},
+          %{@wan | "lans" => []},
+          %{@wan | "lans" => [@wan_lan, @wan_lan]},
+          %{@wan | "deprecated" => [@wan_lan]},
+          %{@wan | "deprecated" => [%{@wan_old | "device" => "igb2"}]},
+          %{@wan | "deprecated" => List.duplicate(@wan_old, 5)},
+          %{@paused | "status" => @secret},
+          %{@paused | "renew_at" => 100}
+        ] do
+      assert {:error, :unknown} = WanOverview.decode(["wan_overview"], data)
+    end
+
+    for row <- [
+          Map.put(@wan_lan, "mac", @secret),
+          %{@wan_lan | "device" => "igb0\n"},
+          %{@wan_lan | "device" => nil},
+          %{@wan_lan | "address" => "fe80::1/64"},
+          %{@wan_lan | "address" => "2001:db8::2/64"},
+          %{@wan_lan | "address" => "2001:db8::1/48"},
+          %{@wan_lan | "preferred_until" => "soon"},
+          %{@wan_lan | "kernel_expires" => 50},
+          %{@wan_lan | "kernel_expires" => 1_700_001_201}
+        ] do
+      assert {:error, :unknown} = WanOverview.decode(["wan_overview"], %{@wan | "lans" => [row]})
+    end
+
+    for args <- [
+          ["wan_apply", "drain", @digest],
+          ["wan_apply", "refresh", "bad"],
+          ["wan_apply", "restart", @digest],
+          ["wan_overview", "extra"]
+        ] do
+      assert {:error, :unknown} = WanOverview.decode(args, @wan)
+    end
   end
 
   test "validation and publication need separate approvals bound to the same reviewed fields", %{
@@ -999,6 +1191,8 @@ defmodule GaoSenseWeb.ServicePanelTest do
            {:error, :unknown}},
           {["batch_deploy", "unbound", "kea", @digest],
            %{sha256: @hash, services: ["unbound", "kea"], status: "running"}, {:error, :unknown}},
+          {["wan_overview"], Map.put(@wan, "raw", @secret), {:error, :unknown}},
+          {["wan_apply", "drain", @digest], @wan, {:error, :unknown}},
           {["audit"], [], {:ok, []}}
         ] do
       server =

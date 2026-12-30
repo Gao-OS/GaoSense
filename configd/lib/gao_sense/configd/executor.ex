@@ -71,7 +71,13 @@ defmodule GaoSense.Configd.Executor do
 
   defp dispatch(:interface_extra, name, args, catalog, _) do
     with {:ok, sample} <- sample() do
-      fresh(InterfaceExtra.invoke(name, args, sample, catalog.config))
+      reply = InterfaceExtra.invoke(name, args, sample, catalog.config)
+
+      # A collection change can race a multi-second observation.
+      if name in ["interface.show.top", "interface.stream.traffic"] and
+           not Settings.status(Settings).counters,
+         do: {:error, :unavailable},
+         else: fresh(reply)
     end
   end
 

@@ -14,7 +14,7 @@ defmodule GaoSense.Configd.ActionRegistry do
     {"system.show.vmstat_mem", :native, :system, "/usr/bin/vmstat", "-m -z --libxo json"},
     {"system.sysctl.values", :native, :system, "/usr/local/opnsense/scripts/system/sysctl.py",
      "--values %s"},
-    {"system.cpu.stream", :partial, :system, "/usr/local/opnsense/scripts/system/cpu.py",
+    {"system.cpu.stream", :native, :system, "/usr/local/opnsense/scripts/system/cpu.py",
      "--interval %s"},
     {"interface.show.protocol", :native, :interface, "/usr/bin/netstat -s --libxo json", ""},
     {"interface.show.traffic", :native, :interface,
@@ -30,7 +30,7 @@ defmodule GaoSense.Configd.ActionRegistry do
      "/usr/local/opnsense/scripts/interfaces/list_ndp.py", "%s"},
     {"configd.actions", :native, :inventory, "configd.actions", "%s"},
     {"configd.lookup", :native, :inventory, "configd.lookup", "%s"},
-    {"template.list", :partial, :templates, "template.list", ""},
+    {"template.list", :native, :templates, "template.list", ""},
     {"template.reload", :partial, :templates, "template.reload", "%s"}
   ]
 

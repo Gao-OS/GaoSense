@@ -26,6 +26,8 @@ defmodule GaoSense.Configd.Gateway do
     PFAliasStore,
     PFAnchor,
     PFCheckpoint,
+    WanAddress,
+    WanControl,
     WanServices
   }
 
@@ -56,7 +58,7 @@ defmodule GaoSense.Configd.Gateway do
       do: GenServer.call(pid, {{verb, :crypto.hash(:sha256, ticket)}, now(), origin}, 175_000)
 
   def request(pid, [verb | _] = args, origin)
-      when verb in ~w(profile_deploy batch_deploy profile_preview batch_preview bundle_plan bundle_trial drain pd_refresh pd_drain wan_refresh wan_drain),
+      when verb in ~w(profile_deploy batch_deploy profile_preview batch_preview bundle_plan bundle_trial drain pd_refresh pd_drain wan_refresh wan_drain wan_apply),
       do: GenServer.call(pid, {args, now(), origin}, 175_000)
 
   def request(pid, args, origin), do: GenServer.call(pid, {args, now(), origin}, 30_000)
@@ -74,6 +76,8 @@ defmodule GaoSense.Configd.Gateway do
         wan: opts[:wan],
         wan_status: %{status: :pending},
         wan_lease: nil,
+        wan_review: nil,
+        wan_recovery: false,
         wan_paused: false,
         pd: opts[:pd],
         pd_status: %{status: :pending},
@@ -110,11 +114,6 @@ defmodule GaoSense.Configd.Gateway do
           do: Logger.error("Service rollback unconfirmed. Check the private deployment journal.")
       end
 
-      # No client lease survives a writer restart. A previous deployment
-      # must be withdrawn before a new exchange, even if renewal is blocked.
-      if state.wan && WanServices.sync(state.wan, [], []) != :ok,
-        do: Logger.error("WAN services need recovery. Check the boot-local journal.")
-
       if state.checkpoint, do: send(self(), :reconcile)
       if state.wan, do: Process.send_after(self(), :wan_tick, 5_000)
       if state.pd, do: Process.send_after(self(), :pd_tick, 5_000)
@@ -129,9 +128,13 @@ defmodule GaoSense.Configd.Gateway do
              else: Process.sleep(4_000)
         end).()
 
-        {:ok, revert(state, :restart)}
+        restored = revert(state, :restart)
+
+        if restored.record.pending && restored.wan,
+          do: {:ok, %{restored | wan_recovery: true}},
+          else: {:ok, recover_wan(restored)}
       else
-        {:ok, state}
+        {:ok, recover_wan(state)}
       end
     else
       {:error, reason} -> {:stop, reason}
@@ -175,18 +178,26 @@ defmodule GaoSense.Configd.Gateway do
   end
 
   def handle_info(:wan_tick, s) do
-    cleanup = WanServices.expire(s.wan)
-
     next =
-      if s.draining or s.wan_paused or s.record.pending != nil or not s.policy_ready or
-           blocked?(s),
-         do: s,
-         else: elem(run_wan(s, :refresh), 1)
+      cond do
+        s.draining or (s.record.pending != nil and wan_recovering?(s)) ->
+          s
 
-    next =
-      if cleanup == :ok,
-        do: next,
-        else: %{next | wan_status: %{status: :error, reason: :recovery_required}}
+        s.wan_recovery ->
+          recover_wan(s)
+
+        WanServices.expire(s.wan) != :ok ->
+          wan_recovery_required(s)
+
+        s.wan_paused and s.wan_status.status == :error ->
+          elem(run_wan(s, :drain), 1)
+
+        s.wan_paused or not wan_available?(s) ->
+          s
+
+        true ->
+          elem(run_wan(s, :refresh), 1)
+      end
 
     if s.wan, do: Process.send_after(self(), :wan_tick, 10_000)
     {:noreply, next}
@@ -194,7 +205,8 @@ defmodule GaoSense.Configd.Gateway do
 
   def handle_info(:pd_tick, s) do
     next =
-      if s.draining or s.pd_paused or s.record.pending != nil or not s.policy_ready or
+      if s.draining or s.pd_paused or s.record.pending != nil or wan_recovering?(s) or
+           not s.policy_ready or
            blocked?(s),
          do: s,
          else: elem(run_pd(s, :refresh), 1)
@@ -210,10 +222,48 @@ defmodule GaoSense.Configd.Gateway do
 
   def handle_info(_, state), do: {:noreply, state}
 
-  defp run_wan(s, operation) do
+  defp wan_recovering?(s),
+    do: s.wan_recovery or (s.wan_paused and s.wan_status.status == :error)
+
+  defp wan_available?(s) do
+    not (s.draining or wan_recovering?(s) or s.record.pending != nil or
+           not s.policy_ready or blocked?(s))
+  end
+
+  # Even an unreachable upstream must not strand a partially published
+  # generation. Quiesce services before removing attributable aliases.
+  defp recover_wan(%{wan: nil} = s), do: s
+
+  defp recover_wan(s) do
+    with :ok <- WanServices.sync(s.wan, [], []),
+         {:ok, nil} <- WanAddress.sync(s.wan, nil) do
+      status = if s.wan_paused, do: :paused, else: :pending
+      %{s | wan_recovery: false, wan_lease: nil, wan_review: nil, wan_status: %{status: status}}
+    else
+      _ ->
+        unless s.wan_recovery,
+          do: Logger.error("WAN recovery pending. Check the boot-local journals.")
+
+        wan_recovery_required(s)
+    end
+  end
+
+  defp wan_recovery_required(s) do
+    %{
+      s
+      | wan_recovery: true,
+        wan_lease: nil,
+        wan_review: nil,
+        wan_status: %{status: :error, reason: :recovery_required}
+    }
+  end
+
+  defp run_wan(s, operation, approved? \\ fn _xml -> true end) do
     authority = fn ->
       with :ok <- allowed(s, "interface.newipv6"),
-           do: NetworkConfig.snapshot(s.source)
+           {:ok, xml} <- NetworkConfig.snapshot(s.source),
+           true <- approved?.(xml) or {:error, :stale_preview},
+           do: {:ok, xml}
     end
 
     {reply, summary, lease} =
@@ -225,19 +275,24 @@ defmodule GaoSense.Configd.Gateway do
           {{:error, reason}, %{status: :error, reason: reason}, nil}
 
         {:error, reason} = error ->
-          if reason in [:denied, :invalid_parameters] && s.wan,
-            do: WanServices.sync(s.wan, [], [])
-
-          {error, %{status: :error, reason: reason}, s.wan_lease}
+          if reason in [:denied, :invalid_parameters] && s.wan &&
+               WanServices.sync(s.wan, [], []) != :ok do
+            {{:error, :recovery_required}, %{status: :error, reason: :recovery_required}, nil}
+          else
+            {error, %{status: :error, reason: reason}, s.wan_lease}
+          end
       end
 
-    {reply,
-     %{
-       s
-       | wan_status: Map.put(summary, :checked_at, System.system_time(:second)),
-         wan_paused: operation == :drain or (s.wan_paused and match?({:error, _}, reply)),
-         wan_lease: lease
-     }}
+    next = %{
+      s
+      | wan_status: Map.put(summary, :checked_at, System.system_time(:second)),
+        wan_paused: operation == :drain or (s.wan_paused and match?({:error, _}, reply)),
+        wan_lease: if(operation == :drain, do: nil, else: lease)
+    }
+
+    if reply == {:error, :recovery_required},
+      do: {reply, wan_recovery_required(next)},
+      else: {reply, next}
   end
 
   defp run_pd(s, operation) do
@@ -285,7 +340,7 @@ defmodule GaoSense.Configd.Gateway do
   defp recover_services(%{policy_ready: true, profiles: %{live: _}, audit: audit} = s)
        when not is_nil(audit) do
     Enum.reduce(~w(kea6 radvd), s, fn name, state ->
-      if blocked?(state) do
+      if wan_recovering?(state) or blocked?(state) do
         state
       else
         case GaoSense.Configd.IPv6Live.recover_once(
@@ -318,13 +373,20 @@ defmodule GaoSense.Configd.Gateway do
       policy_persistent: not is_nil(s.checkpoint),
       policy_ready: s.policy_ready,
       recovery_required:
-        (s.record.pending == nil and blocked?(s)) or not s.policy_ready or
+        wan_recovering?(s) or (s.record.pending == nil and blocked?(s)) or not s.policy_ready or
           (s.record.pending != nil and s.deadline == nil),
       draining: s.draining
     }
 
     {:reply, {:ok, info}, s}
   end
+
+  defp dispatch(["wan_overview"], %{origin: :web} = s),
+    do: WanControl.overview(s, wan_available?(s))
+
+  defp dispatch(["wan_apply", verb, ticket], %{origin: :web} = s)
+       when verb in ~w(refresh drain) and byte_size(ticket) == 64,
+       do: WanControl.apply_review(s, verb, ticket, wan_available?(s), &run_wan/3)
 
   defp dispatch(["wan_status"], %{origin: :local} = s), do: {:reply, {:ok, s.wan_status}, s}
   defp dispatch(["pd_status"], %{origin: :local} = s), do: {:reply, {:ok, s.pd_status}, s}
@@ -338,7 +400,8 @@ defmodule GaoSense.Configd.Gateway do
       s.record.pending != nil ->
         {:reply, {:error, :busy}, s}
 
-      not s.policy_ready or blocked?(s) ->
+      not s.policy_ready or blocked?(s) or
+          (wan_recovering?(s) and op in ~w(wan_refresh pd_refresh)) ->
         {:reply, {:error, :recovery_required}, s}
 
       true ->
@@ -424,7 +487,7 @@ defmodule GaoSense.Configd.Gateway do
         s.draining -> {:error, :draining}
         not s.policy_ready -> {:error, :recovery_required}
         s.record.pending != nil -> {:error, :busy}
-        blocked?(s) -> {:error, :recovery_required}
+        wan_recovering?(s) or blocked?(s) -> {:error, :recovery_required}
         is_nil(s.audit) -> {:error, :unavailable}
         true -> service_request(args, s)
       end
@@ -575,7 +638,7 @@ defmodule GaoSense.Configd.Gateway do
     cond do
       s.draining -> {:error, :draining}
       s.record.pending != nil -> {:error, :busy}
-      not s.policy_ready or blocked?(s) -> {:error, :recovery_required}
+      not s.policy_ready or wan_recovering?(s) or blocked?(s) -> {:error, :recovery_required}
       rev != Integer.to_string(s.record.revision) -> {:error, :stale_revision}
       s.record.revision == 9_223_372_036_854_775_807 -> {:error, :storage}
       true -> :ok

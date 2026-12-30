@@ -2,7 +2,9 @@
 
 import os
 import re
+import signal
 import socket
+import stat
 import struct
 import sys
 import time
@@ -101,6 +103,7 @@ def guest(vm, phase, directory):
             "mount -t cd9660 -o ro /dev/cd0 /tmp/gslab && "
             f"/bin/sh /tmp/gslab/guest.sh {phase} {ACCEL} || {{ echo; echo GS-ERROR; }}'\r")
     until = time.monotonic() + (680 if KVM else 1750)
+    armed = False
     while True:
         result = vm.expect([r"\nGS-STEP ([a-zA-Z0-9._ /-]{1,120})\r*\n",
                             rf"\nGS-DONE {phase}\r*\n", r"\nGS-ERROR\r*\n"],
@@ -109,6 +112,8 @@ def guest(vm, phase, directory):
             label = vm.match.group(1)
             print("   ", label, flush=True)
             client = re.fullmatch(r"DHCP client on vtnet([01])(?: remaining ([0-9]+))?", label)
+            if label == "Unconfirmed LAN alias present for power cut":
+                armed = True
             if label == "Observe managed router advertisement":
                 observe_ra(os.path.join(directory, "ra.sock"))
                 print("    Verified managed RA, on-link /64, RDNSS and lifetimes", flush=True)
@@ -122,6 +127,8 @@ def guest(vm, phase, directory):
                 print("    Verified DHCP reservation, router, DNS, domain and lifetime", flush=True)
                 vm.send("GS-LEASED\r")
         elif result == 1:
+            if phase == "first" and not armed:
+                raise RuntimeError("missing power loss checkpoint")
             vm.expect(r"#\s", timeout=30)
             return
         else:
@@ -151,14 +158,34 @@ def diagnostic(output):
         print("  guest |", line)
 
 
+def start_vm(directory):
+    return pexpect.spawn("qemu-system-x86_64", qemu_args(), cwd=directory,
+                         encoding="utf-8", codec_errors="replace", echo=False)
+
+
+def power_cut(vm, directory):
+    # Kill only the emulator we spawned, keeping the same disposable disk.
+    vm.kill(signal.SIGKILL)
+    vm.expect(pexpect.EOF, timeout=30)
+    vm.close()
+    if vm.signalstatus != signal.SIGKILL:
+        raise RuntimeError("emulator did not stop at the power loss checkpoint")
+    for name in ("nic0.sock", "nic1.sock", "ra.sock"):
+        path = os.path.join(directory, name)
+        if os.path.lexists(path):
+            if not stat.S_ISSOCK(os.lstat(path).st_mode):
+                raise RuntimeError("unexpected lab path after power cut")
+            os.unlink(path)
+
+
 def main(directory):
-    vm = pexpect.spawn("qemu-system-x86_64", qemu_args(), cwd=directory,
-                       encoding="utf-8", codec_errors="replace", echo=False)
+    vm = start_vm(directory)
     try:
         login(vm)
         guest(vm, "first", directory)
-        print("Requesting a clean OPNsense reboot", flush=True)
-        vm.send("/sbin/shutdown -r now\r")
+        print("Cutting guest power during the unconfirmed LAN trial", flush=True)
+        power_cut(vm, directory)
+        vm = start_vm(directory)
         login(vm)
         guest(vm, "second", directory)
         print("Rebooting with independent Kea enabled", flush=True)

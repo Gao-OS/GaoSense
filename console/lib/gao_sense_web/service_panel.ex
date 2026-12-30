@@ -6,9 +6,11 @@ defmodule GaoSenseWeb.ServicePanel do
   import GaoSenseWeb.ServiceEditor, only: [editor: 1]
   import GaoSenseWeb.ServiceRecords, only: [versions: 1, leases: 1, picker: 1]
   alias GaoSenseWeb.{EditClient, Poller, ServiceActivity, ServiceDraft, ServicePlan, Source}
+  alias GaoSenseWeb.{WanOverview, WanPanel}
 
   @sections [
     {"profile", "DNS & DHCP"},
+    {"wan", "Dynamic IPv6"},
     {"versions", "Versions"},
     {"leases", "Leases"},
     {"service", "Lifecycle"},
@@ -37,6 +39,16 @@ defmodule GaoSenseWeb.ServicePanel do
   end
 
   @impl true
+  def update(%{wan_expired: ref}, socket) do
+    case socket.assigns.wan do
+      %WanOverview{ref: ^ref} ->
+        {:ok, invalidate(socket, "IPv6 snapshot expired. Read status again.")}
+
+      _ ->
+        {:ok, socket}
+    end
+  end
+
   def update(%{mode: mode, active: active, snapshot: snapshot, error: error} = incoming, socket) do
     live = mode == :local and Source.edits?()
     context = ServicePlan.context(mode, snapshot)
@@ -74,6 +86,7 @@ defmodule GaoSenseWeb.ServicePanel do
     assign(socket,
       gate: %{nonce: Base.url_encode64(:crypto.strong_rand_bytes(16))},
       review: nil,
+      wan: nil,
       checked: nil,
       notice: notice
     )
@@ -86,7 +99,7 @@ defmodule GaoSenseWeb.ServicePanel do
     do: {:noreply, socket}
 
   def handle_event("section", %{"section" => section}, socket)
-      when section in ~w(profile versions leases service activity audit) do
+      when section in ~w(profile wan versions leases service activity audit) do
     profile =
       if section == "leases" and socket.assigns.profile not in ~w(kea dnsmasq),
         do: "dnsmasq",
@@ -100,12 +113,26 @@ defmodule GaoSenseWeb.ServicePanel do
              (section == "leases" and profile in ~w(dnsmasq kea)),
       do: {:noreply, socket |> assign(:profile, profile) |> reset()}
 
-  def handle_event("discard", _, socket), do: {:noreply, invalidate(socket)}
+  def handle_event("discard", _, socket),
+    do: {:noreply, socket |> invalidate() |> assign(:wan, socket.assigns.wan)}
 
   # The audit store belongs to the watchdog and remains readable during a sampler outage.
   def handle_event(_, _, %{assigns: %{available: false, section: section}} = socket)
       when section != "audit",
       do: {:noreply, socket}
+
+  def handle_event(
+        "wan-review",
+        %{"action" => action},
+        %{assigns: %{section: "wan", live: true, review: nil, wan: wan}} = socket
+      ) do
+    with true <- Source.edits?(),
+         {:ok, _} <- WanOverview.command(wan, action) do
+      {:noreply, socket |> invalidate() |> assign(wan: wan, review: action)}
+    else
+      _ -> {:noreply, invalidate(socket)}
+    end
+  end
 
   def handle_event(
         event,
@@ -208,7 +235,7 @@ defmodule GaoSenseWeb.ServicePanel do
          {:ok, args} <- request(decision, a) do
       {:noreply,
        socket
-       |> assign(working: {decision, nonce}, notice: nil, audit: nil)
+       |> assign(working: {decision, nonce}, notice: nil, audit: nil, wan: nil)
        |> start_async(:manage, fn -> EditClient.request(password, args) end)}
     else
       _ ->
@@ -224,6 +251,11 @@ defmodule GaoSenseWeb.ServicePanel do
   end
 
   # All operands come from the reviewed assigns, never from the password form.
+  defp request("wan_overview", %{section: "wan", review: nil}), do: {:ok, ["wan_overview"]}
+
+  defp request("wan_apply", %{section: "wan", wan: wan, review: action}),
+    do: WanOverview.command(wan, action)
+
   defp request("service", %{section: "service", review: {name, verb}} = a) do
     if allowed?(a, name, verb), do: {:ok, ["service", name, verb]}, else: :error
   end
@@ -302,6 +334,41 @@ defmodule GaoSenseWeb.ServicePanel do
     else
       {:noreply, invalidate(socket, "View changed. Check the audit log before retrying.")}
     end
+  end
+
+  defp finish(socket, decision, {:ok, {:ok, %WanOverview{} = report}})
+       when decision in ~w(wan_overview wan_apply) do
+    if connected?(socket),
+      do:
+        send_update_after(
+          socket.assigns.myself,
+          [wan_expired: report.ref],
+          WanOverview.remaining(report)
+        )
+
+    notice =
+      case socket.assigns.review do
+        "drain" -> "Withdrawal complete. Automatic checks are paused."
+        "refresh" -> "WAN check complete. Review the updated status."
+        nil -> nil
+      end
+
+    socket |> invalidate(notice) |> assign(:wan, report)
+  end
+
+  defp finish(socket, decision, {:ok, {:error, reason}})
+       when decision in ~w(wan_overview wan_apply) do
+    notice =
+      case reason do
+        :stale -> "The WAN state changed. Read status and review the operation again."
+        :denied -> "Access denied. Check the change password and local permissions."
+        :busy -> message(:busy)
+        :unavailable -> message(:unavailable)
+        _ when decision == "wan_overview" -> "Cannot verify IPv6 status. Check the gateway."
+        _ -> "Operation unconfirmed. Check the gateway and audit log before retrying."
+      end
+
+    invalidate(socket, notice)
   end
 
   defp finish(socket, "profile_plan", {:ok, {:ok, preview}}),
@@ -448,7 +515,7 @@ defmodule GaoSenseWeb.ServicePanel do
           </span>
         </div>
         <ServiceActivity.summary
-          :if={@section != "activity" and @available}
+          :if={@section not in ~w(activity wan) and @available}
           processes={@processes}
           events={@events}
           busy={!!@working}
@@ -470,6 +537,14 @@ defmodule GaoSenseWeb.ServicePanel do
         </div>
         <div :if={(@section != "activity" and (@available or @section == "audit")) && !@working}>
           <%= case @section do %>
+            <% "wan" -> %>
+              <WanPanel.overview
+                live={@live}
+                report={@wan}
+                review={@review}
+                gate={@gate}
+                target={@myself}
+              />
             <% "profile" -> %>
               <div class="plan-grid">
                 <section class="panel plan-edit">

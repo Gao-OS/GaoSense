@@ -117,6 +117,15 @@ defmodule GaoSense.Configd.EditControl do
     :exit, _ -> JSON.encode!([1, "error", "unconfirmed"])
   end
 
+  defp dispatch(["wan_overview"] = args, request, _), do: request.(args)
+
+  defp dispatch(["wan_apply", verb, ticket] = args, request, _)
+       when verb in ~w(refresh drain) and byte_size(ticket) == 64 do
+    if Regex.match?(~r/\A[0-9a-f]{64}\z/, ticket),
+      do: request.(args),
+      else: {:error, :invalid_request}
+  end
+
   defp dispatch(["status"] = args, request, _), do: request.(args)
 
   defp dispatch([verb] = args, request, _) when verb in ~w(drift drift_refresh),

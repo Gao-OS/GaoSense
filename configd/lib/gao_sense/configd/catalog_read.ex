@@ -99,12 +99,24 @@ defmodule GaoSense.Configd.CatalogRead do
   end
 
   defp dispatch("configd.environment", [], read) do
-    # Project only recognizable locale settings. No environment enumeration.
-    for key <- ["LANG", "LC_ALL", "LC_CTYPE"],
-        value = read.({:locale, key}),
-        Regex.match?(~r/\A(?:C|POSIX|[a-z]{2}_[A-Z]{2})(?:\.[uU][tT][fF]-?8)?\z/, value),
-        into: %{},
-        do: {key, value}
+    # Never enumerate inherited variables. A proxy can carry credentials,
+    # so only advertise whether one was set.
+    locales =
+      for key <- ~w(LANG LC_ALL LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES),
+          value = read.({:environment, key}),
+          is_binary(value) and byte_size(value) <= 16,
+          Regex.match?(~r/\A(?:C|POSIX|[a-z]{2}_[A-Z]{2})(?:\.[uU][tT][fF]-?8)?\z/, value),
+          into: %{},
+          do: {key, value}
+
+    proxy =
+      for key <- ~w(http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY),
+          value = read.({:environment, key}),
+          is_binary(value) and value != "",
+          into: %{},
+          do: {key, true}
+
+    Map.merge(locales, proxy)
   end
 
   defp dispatch("syslog.list.applications", [], read) do
@@ -121,15 +133,8 @@ defmodule GaoSense.Configd.CatalogRead do
     (stock ++ extensions) |> Enum.uniq_by(& &1.program) |> Enum.sort_by(& &1.program)
   end
 
-  defp dispatch("system.trust.ext_sources", [], read) do
-    # A location can point outside the appliance. Never follow the path or
-    # evaluate the configured regular expression.
-    for {name, data} <- read.(:trust_sources),
-        [_, section] <- Regex.scan(~r/^\[location\]\s*\n([^\[]*)/m, data),
-        Regex.match?(~r/^base\s*=\s*\S/m, section),
-        Regex.match?(~r/^pattern\s*=\s*\S/m, section),
-        do: Path.rootname(name)
-  end
+  defp dispatch("system.trust.ext_sources", args, read) when args in [[], ["inventory"]],
+    do: GaoSense.Configd.TrustSources.list(read.(:trust_sources), args, read)
 
   defp dispatch("ids.list.installablerulesets", [], read) do
     # Reverse lexical order determines which manifest owns each filename.
@@ -190,7 +195,8 @@ defmodule GaoSense.Configd.CatalogRead do
     end
   end
 
-  defp read({:locale, name}), do: System.get_env(name)
+  defp read({:environment, name}), do: System.get_env(name)
+  defp read(:public_certificates), do: GaoSense.Configd.TrustSources.read()
 
   defp read({kind, _} = key) when kind in [:pkg_info, :remote_packages, :annotations],
     do: Inspection.read(key)

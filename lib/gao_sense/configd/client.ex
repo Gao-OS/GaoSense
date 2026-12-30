@@ -33,6 +33,33 @@ defmodule GaoSense.Configd.Client do
 
   def invoke(_, _, _), do: {:error, :invalid_request}
 
+  @doc """
+  Pull a bounded series of CPU or traffic samples. Each demand opens one
+  ordinary request so import and collection policy are rechecked per sample.
+  Stopping enumeration leaves no subscription. The first error ends the stream.
+  """
+  def stream(name, seconds \\ 1, count \\ 5, path \\ @path)
+
+  def stream(name, seconds, count, path)
+      when name in ["system.cpu.stream", "interface.stream.traffic"] and
+             seconds in 1..3 and count in 1..30 and is_binary(path) do
+    args = [Integer.to_string(seconds)]
+
+    {:ok,
+     Stream.unfold(count, fn
+       0 ->
+         nil
+
+       left ->
+         case invoke(name, args, path) do
+           {:ok, _} = row -> {row, left - 1}
+           {:error, _} = error -> {error, 0}
+         end
+     end)}
+  end
+
+  def stream(_, _, _, _), do: {:error, :invalid_parameters}
+
   def overview(path \\ @path), do: call(path, ["system.overview"], &object/1)
   def services(path \\ @path), do: call(path, ["services.list"], &rows/1)
   def history(path \\ @path), do: call(path, ["settings.history"], &revisions/1)

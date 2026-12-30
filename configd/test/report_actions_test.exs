@@ -67,15 +67,68 @@ defmodule GaoSense.Configd.ReportActionsTest do
     end
   end
 
+  test "trust inventory reads the fixed public certificate source once and never returns PEM or paths" do
+    options = [key: {:namedCurve, :secp256r1}, digest: :sha256]
+    identity = :public_key.pkix_test_data(%{root: options, intermediates: [], peer: options})
+    der = identity[:cert]
+    pem = :public_key.pem_encode([{:Certificate, der, :not_encrypted}])
+    config = "[location]\nbase=/usr/local/md/domains\npattern=pubcert.pem\ndescription=private"
+    other = "[location]\nbase=/other\npattern=.*"
+    malformed = config <> "\nbase=/other"
+
+    read = fn
+      :trust_sources -> [{"corp.conf", config}, {"other.conf", other}, {"bad.conf", malformed}]
+      :public_certificates -> [pem, pem]
+    end
+
+    assert {:ok, ["corp", "other"]} = CatalogRead.invoke("system.trust.ext_sources", [], read)
+
+    assert {:ok, %{sources: ["corp"], restricted: ["other"], certificates: [item]} = result} =
+             CatalogRead.invoke("system.trust.ext_sources", ["inventory"], read)
+
+    assert item.sha256 == Base.encode16(:crypto.hash(:sha256, der), case: :lower)
+    refute String.contains?(JSON.encode!(result), ["private", "/other", "BEGIN"])
+
+    for invalid <- [
+          "not a certificate",
+          pem <> "-----BEGIN PRIVATE KEY-----",
+          String.duplicate(pem, 9)
+        ] do
+      bad = fn
+        :trust_sources -> [{"corp.conf", config}]
+        :public_certificates -> [invalid]
+      end
+
+      assert {:error, :invalid_response} =
+               CatalogRead.invoke("system.trust.ext_sources", ["inventory"], bad)
+    end
+
+    restricted = fn :trust_sources -> [{"other.conf", other}] end
+
+    assert {:ok, %{sources: [], restricted: ["other"], certificates: []}} =
+             CatalogRead.invoke("system.trust.ext_sources", ["inventory"], restricted)
+
+    for arg <- ["/other", "inventory/../", "raw"] do
+      assert {:error, :invalid_parameters} =
+               CatalogRead.invoke("system.trust.ext_sources", [arg], fn _ -> flunk() end)
+    end
+  end
+
   test "public catalogs select only reviewed fields, never paths, credentials or other environment variables" do
     read = fn
-      {:locale, "LANG"} ->
+      {:environment, "LANG"} ->
         "zh_CN.UTF-8"
 
-      {:locale, "LC_CTYPE"} ->
+      {:environment, "LC_CTYPE"} ->
         "private"
 
-      {:locale, "LC_ALL"} ->
+      {:environment, "http_proxy"} ->
+        "https://secret:private@example.invalid"
+
+      {:environment, "LC_TIME"} ->
+        "C.UTF-8"
+
+      {:environment, _} ->
         nil
 
       :opendns ->
@@ -97,7 +150,7 @@ defmodule GaoSense.Configd.ReportActionsTest do
     assert {:ok, %{"LANG" => "zh_CN.UTF-8"} = locale} =
              CatalogRead.invoke("configd.environment", [], read)
 
-    assert map_size(locale) == 1
+    assert locale == %{"LANG" => "zh_CN.UTF-8", "LC_TIME" => "C.UTF-8", "http_proxy" => true}
 
     assert {:ok, %{"certs" => "Certificates and Authorities"}} =
              CatalogRead.invoke("system.ha.options", [], read)

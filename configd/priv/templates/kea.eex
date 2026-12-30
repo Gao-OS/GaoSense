@@ -1,0 +1,2 @@
+<%= if enabled do %>kea_enable="YES"
+kea_setup="<%= if setup, do: "/usr/local/opnsense/scripts/kea/setup.sh", else: "/usr/local/sbin/pluginctl -c kea_sync" %>"<% else %>kea_enable="NO"<% end %>

@@ -14,6 +14,15 @@ defmodule GaoSense.Configd.ReportTables do
   FROM timeserie WHERE mtime >= datetime('now', '-1 hour')
     AND mtime <= datetime('now') ORDER BY mtime DESC, "if", direction LIMIT 2001
   """
+  # FlowSourceAddrTotals stores one row per device/address/direction at the
+  # beginning of each UTC bucket. Ignore the open bucket and older data.
+  @flow_hosts """
+  SELECT CAST(strftime('%s',mtime) AS INTEGER) AS time,
+         "if" AS device, direction, src_addr AS address, round(octets) AS bytes
+  FROM timeserie
+  WHERE mtime = datetime((CAST(strftime('%s','now') AS INTEGER) / 300 - 1) * 300, 'unixepoch')
+  LIMIT 2001
+  """
   @hosts "/var/db/hostwatch/hosts.db"
   @host_columns "interface_name AS device, ether_address AS ether, ip_address AS address, protocol"
   @host_source " FROM v_hosts WHERE protocol IN ('inet', 'inet6') ORDER BY last_seen DESC, interface_name, ip_address LIMIT 2001"
@@ -60,6 +69,9 @@ defmodule GaoSense.Configd.ReportTables do
        ORDER BY r.sid LIMIT 200
        """, ~w(sid rev source enabled action)},
     flow_meta: {@meta, "SELECT max(mtime) AS last_sync FROM sync_timestamp", ~w(last_sync)},
+    flow_hosts:
+      {"/var/netflow/src_addr_000300.sqlite", @flow_hosts,
+       ~w(time device direction address bytes)},
     flows: {@flows, @flow, ~w(time device direction bytes packets)}
   }
 

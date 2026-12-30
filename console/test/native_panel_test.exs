@@ -299,6 +299,30 @@ defmodule GaoSenseWeb.NativePanelTest do
     end
   end
 
+  test "bounded sample progress is tied to a visible action and cannot replace a later read", %{
+    socket: socket
+  } do
+    for name <- ["system.cpu.stream", "interface.stream.traffic"] do
+      row = %{@native | name: name, type: "stream_output", parameterized: true}
+
+      {:ok, ready} =
+        NativePanel.update(%{compat: %{@snapshot | actions: [row]}, active: true}, socket)
+
+      assert render(ready) =~ "5 samples"
+      pending = event(ready, "read", %{"name" => name, "count" => 999})
+      ref = pending.assigns.pending.ref
+      sample = %{value: %{"total" => 17}, sampled_at: ~U[2026-12-26 10:01:00Z]}
+      update = %{stream: {ref, 1, sample}}
+      {:ok, progress} = NativePanel.update(update, pending)
+      assert render(progress) =~ "1 of 5 samples"
+      assert progress.assigns.result.body =~ "17"
+      clear = event(progress, "clear-result")
+      assert {:ok, ^clear} = NativePanel.update(update, clear)
+      renewed = event(clear, "read", %{"name" => name})
+      assert {:ok, ^renewed} = NativePanel.update(update, renewed)
+    end
+  end
+
   test "older daemons, invalid imports and missing samples stay distinct" do
     {:ok, socket} = ConfigdPanel.mount(%Phoenix.LiveView.Socket{})
     sample = %{settings: nil, traffic: nil, mbuf: nil}
@@ -346,6 +370,31 @@ defmodule GaoSenseWeb.NativePanelTest do
         do: assert(event(socket, "read", %{"name" => row.name}) == socket)
   end
 
+  test "the read console only exposes template inventory", %{socket: socket} do
+    rows =
+      for name <- ~w(template.list template.reload template.cleanup) do
+        %{mode: mode} = GaoSense.Configd.ActionRegistry.lookup(name)
+
+        %{
+          name: name,
+          native: mode == :native,
+          type: "inline",
+          parameterized: name != "template.list",
+          support: Atom.to_string(mode)
+        }
+      end
+
+    {:ok, ready} =
+      NativePanel.update(%{compat: %{@snapshot | actions: rows}, active: true}, socket)
+
+    assert render(ready) =~ "Read template.list"
+
+    for row <- tl(rows) do
+      refute render(ready) =~ "Read #{row.name}"
+      assert event(ready, "read", %{"name" => row.name}) == ready
+    end
+  end
+
   test "support filters separate native, partial, CLI and reference actions", %{socket: socket} do
     partial = %{
       name: "interface.show.top",
@@ -381,6 +430,12 @@ defmodule GaoSenseWeb.NativePanelTest do
     assert event(socket, "scope", %{"scope" => "catalog"}).assigns.rows == [reference]
     html = render(socket)
     assert html =~ "Read interface.show.top"
+    assert html =~ "Top hosts · 5 min"
+    assert event(socket, "top-hosts", %{"name" => @native.name}) == socket
+
+    assert event(socket, "top-hosts", %{"name" => partial.name}).assigns.pending.name ==
+             partial.name
+
     assert html =~ "Read system.show.mbuf"
 
     for name <- [local.name, reference.name, template.name, "unknown"] do

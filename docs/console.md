@@ -139,6 +139,37 @@ For Dnsmasq or Kea DHCPv4, set **DHCP domain name** to advertise a domain such a
 `lan.example.test` to clients. Leave it empty to omit the option. Review
 the draft and check the rendered configuration before saving or deploying.
 
+## Dynamic IPv6
+
+In the delegated local console, open **Manage → Dynamic IPv6** with
+[Web approvals](../opnsense/sysutils/gaosense#web-approvals) enabled.
+Enter the separate change password and choose **Read status**. This reads
+the watchdog’s last DHCPv6 check without contacting the upstream server.
+The page shows the lease deadlines and the preferred and kernel expiry
+times for each current and deprecated LAN address. All times are UTC.
+**Managed services** identifies the [dynamic service group](wan-services.md).
+Check the actual DNS records, DHCPv6 listener and advertisements separately.
+
+Web operations are off by default. Root retains control of the
+[WAN client configuration](wan-prefix.md), service grants and LAN selection.
+An eligible gateway with a separate [WAN Web grant](wan-prefix.md#web-approval)
+offers two operations.
+Keep an independent console open. Both take effect immediately without a
+rollback timer.
+
+| Review | Effect after confirmation |
+| --- | --- |
+| **Review refresh** | Run a WAN check. Success resumes automatic checks. The LANs can be renumbered and managed services can restart. |
+| **Review withdrawal** | Remove all current and deprecated gateway addresses from the delegated LANs, stop managed radvd and Kea DHCPv6 and remove dynamic gateway AAAA records. Clients may lose IPv6 connectivity. Automatic checks pause until a successful refresh or watchdog restart. |
+
+Review the impact and enter the change password again to confirm.
+**Cancel** dismisses the review. Only one WAN approval can be open on
+the gateway. A new read replaces it, including a read from another
+session. The snapshot clears after one minute or on leaving the tab.
+If the review expires or the WAN state changes, read status again.
+For an unconfirmed result, inspect the gateway and **Manage → Audit log**
+before retrying.
+
 ## Local network and firewall changes
 
 The **Changes** tab requires the delegated native console or demo mode.

@@ -327,8 +327,9 @@ defmodule GaoSense.Configd.NativeReadsTest do
             socket: [
               %{
                 "protocol" => "tcp4",
-                "state" => "ESTABLISHED",
-                "recv-q" => 42,
+                "tcp-state" => "ESTABLISHED",
+                "receive-bytes-waiting" => 42,
+                "send-bytes-waiting" => 7,
                 "remote" => "private"
               }
             ]
@@ -336,13 +337,25 @@ defmodule GaoSense.Configd.NativeReadsTest do
         }),
       sockstat:
         JSON.encode!(%{
-          sockstat: %{socket: [%{proto: "tcp4", local: "192.0.2.1:80", user: "private"}]}
+          sockstat: %{
+            socket: [%{proto: "tcp4", local: %{address: "192.0.2.1", port: 80}, user: "private"}]
+          }
         }),
       listen_queues:
-        "Current listen queue sizes\nProto Listen Local Address\ntcp4  3/2/128  192.0.2.1.80\n"
+        JSON.encode!(%{
+          statistics: %{
+            socket: [
+              %{
+                "protocol" => "tcp4",
+                "local" => %{"address" => "192.0.2.1", "port" => "80"},
+                "listen-queue-sizes" => String.pad_trailing("3/2/128", 32)
+              }
+            ]
+          }
+        })
     }
 
-    assert {:ok, %{entries: [%{state: "ESTABLISHED", rx_queue: 42}]}} =
+    assert {:ok, %{entries: [%{state: "ESTABLISHED", rx_queue: 42, tx_queue: 7}]}} =
              extra("show.sockets", data)
 
     assert {:ok, %{entries: [%{listen: %{pending: 3, incomplete: 2, limit: 128}}]} = output} =

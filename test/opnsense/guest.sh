@@ -144,6 +144,26 @@ client() {
     /usr/sbin/chroot -u "$account" -g _gaosense -G _gaosense / \
         /usr/local/bin/python3 -I -B -c "$(cat "$media/edit.py")" "$(id -u "$account")" "$@"
 }
+check_wan_approval() (
+    step "Checking the separate WAN web grant while solicitation is paused"
+    cfg=/usr/local/etc/gaosense-wan-pd.json
+    grant=/var/run/gaosense-gateway/enable-wan-web
+    [ ! -e "$cfg" ] && [ ! -L "$cfg" ] && [ ! -e "$grant" ] && [ ! -L "$grant" ] || exit 1
+    gaosense-gateway wan_drain | grep -qF '"status":"paused"'
+    cat > "$cfg" <<'WAN'
+{"version":1,"wan":"vtnet4","lan":"vtnet6","iaid":7,"subnet":19,
+ "aggregate":"2001:db8::/32","length":56,"client":"00:03:00:01:02:00:00:00:00:01",
+ "server":"00:03:00:01:02:00:00:00:00:02"}
+WAN
+    cat "$operator" "$secret" | client _gaosense wan-disabled
+    printf '%s\n' wan-web-v1 > "$grant"
+    cat "$operator" "$secret" | client _gaosense wan
+    rm "$grant"
+    cat "$operator" "$secret" | client _gaosense wan-disabled
+    rm "$cfg"
+    gaosense-gateway wan_refresh | grep -qF '"status":"disabled"'
+    step "Verified WAN approval rejection revocation and replay protection"
+)
 check_dns() {
     /usr/bin/drill @127.0.0.1 edge.example.test A |
         awk -v want="$1" '$1=="edge.example.test." && $4=="A" && $5==want {ok=1} END {exit !ok}'
@@ -794,6 +814,8 @@ first)
     test -z "$(lan 9)"
     "$watchdog" onestart
     wait_for guard_ready
+    wait_for test -S /var/run/gaosense-control/edit.sock
+    check_wan_approval
     step "Staging a static address on $nic"
     before=$(sha256 -q "$xml")
     trial persist 0 address-set "$nic" 192.168.1.9/24
@@ -816,8 +838,23 @@ first)
     wait_for same_policy
     echo 'gaosense_gateway_enable="YES"' > /etc/rc.conf.d/gaosense_gateway
     printf '%s\n' 'gaosense_enable="YES"' 'gaosense_use_configd="YES"' > /etc/rc.conf.d/gaosense
-    "$watchdog" onestop
+    # Persist the confirmed baseline. The host cuts power while a new,
+    # runtime-only secondary address is still pending, without rc.shutdown.
+    fsync "$first" "$expected" /root /etc/rc.conf.d/gaosense_gateway \
+        /etc/rc.conf.d/gaosense /etc/rc.conf.d /etc
     sync
+    rev=$(gaosense-gateway status | sed -n 's/.*"revision":\([0-9]*\).*/\1/p')
+    trial stage "$rev" alias-add "$nic" 192.168.1.19/32
+    ifconfig -f inet:cidr "$nic" inet | grep -qF 'inet 192.168.1.19/32'
+    gaosense-gateway status | grep -qF '"action":"alias-add"'
+    # Verify that the next boot drops local control grants. The temporary
+    # WAN configuration has already been removed, so this grant is inert.
+    test ! -e /usr/local/etc/gaosense-wan-pd.json
+    test ! -e /var/run/gaosense-gateway/enable-wan-web
+    test ! -L /var/run/gaosense-gateway/enable-wan-web
+    printf '%s\n' wan-web-v1 > /var/run/gaosense-gateway/enable-wan-web
+    sync
+    step "Unconfirmed LAN alias present for power cut"
     ;;
 second)
     step "Checking new boot and the kernel LAN address before starting any operator command"
@@ -827,11 +864,17 @@ second)
     grep -qF '<ipaddr>192.168.1.9</ipaddr>' "$xml"
     test -z "$(lan 1)"
     case "$(lan 9)" in vtnet0|vtnet1) ;; *) exit 1 ;; esac
+    listing=$(ifconfig -f inet:cidr -a inet)
+    if printf '%s\n' "$listing" | grep -qF 'inet 192.168.1.19/'; then exit 1; fi
+    step "Verified confirmed LAN and absence of the pending alias after power loss"
     step "Checking automatic PF recovery before any operator request"
     "$watchdog" onestatus
     check_hooks 1
     wait_for same_policy
     step "Verified identical managed rule after reboot"
+    gaosense-gateway status | grep -qF '"pending":null'
+    test ! -e /var/run/gaosense-gateway/enable-wan-web
+    test ! -L /var/run/gaosense-gateway/enable-wan-web
     console
     step "Checking persistent profile and change history across reboot"
     private=/usr/local/etc/gaosense-services/unbound/current.conf

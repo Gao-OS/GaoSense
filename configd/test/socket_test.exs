@@ -1,7 +1,7 @@
 defmodule GaoSense.Configd.SocketTest do
   use ExUnit.Case, async: true
 
-  alias GaoSense.Configd.Socket
+  alias GaoSense.Configd.{Client, Socket}
 
   setup do
     # UNIX socket paths have a small, OS-specific length limit.
@@ -40,6 +40,33 @@ defmodule GaoSense.Configd.SocketTest do
     :ok = :gen_tcp.send(client, message)
     assert {:ok, ^response} = :gen_tcp.recv(client, 0, 2_000)
     closed(client)
+  end
+
+  test "demand controls each sample, with no prefetch or retries", %{path: path} do
+    owner = self()
+    {:ok, index} = start_supervised({Agent, fn -> 0 end})
+
+    listen(path, fn payload ->
+      send(owner, {:read, JSON.decode!(payload)})
+      n = Agent.get_and_update(index, &{&1 + 1, &1 + 1})
+
+      if n < 5,
+        do: JSON.encode!([1, "ok", %{value: %{total: n}, sampled_at: n}]),
+        else: JSON.encode!([1, "error", "unavailable"])
+    end)
+
+    {:ok, cpu} = Client.stream("system.cpu.stream", 2, 2, path)
+    {:ok, traffic} = Client.stream("interface.stream.traffic", 3, 3, path)
+    refute_received {:read, _}
+    assert [{:ok, %{value: %{"total" => 1}}}] = Enum.take(cpu, 1)
+    assert [{:ok, _}, {:ok, _}] = Enum.to_list(cpu)
+    assert [{:ok, _}, {:error, :unavailable}] = Enum.to_list(traffic)
+    for _ <- 1..3, do: assert_received({:read, [1, "compat.invoke", "system.cpu.stream", ["2"]]})
+
+    for _ <- 1..2,
+        do: assert_received({:read, [1, "compat.invoke", "interface.stream.traffic", ["3"]]})
+
+    refute_received {:read, _}
   end
 
   test "socket has the directory's group, mode 0660 and one framed reply", %{path: path, dir: dir} do

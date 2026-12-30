@@ -20,11 +20,11 @@ kernel data or legacy output compatibility.
 | Operation | Inputs and result |
 | --- | --- |
 | `system.overview` | Independent of import. CPU usage over 200 ms, CPU count, memory totals, FreeBSD release and uptime |
-| `system.status` | Disk-space severity for the root mount only. Uses the OPNsense warning and critical thresholds. Other alert providers stay with OPNsense. |
+| `system.status` | Root disk-space severity and 11 additional passive indicators. The result explicitly marks partial coverage, including any unknown states. |
 | `system.sysctl.defaults` | 58 defaults including IPv6 and shared forwarding flags from the validated import. |
 | `openssh.query` | Five lists from the local SSH client, covering key exchange, MACs, ciphers, keys and key signatures |
 | `system.diag.disk`, `system.show.swapinfo`, `system.show.vmstat_mem` | Mounted filesystem usage, swap devices and allocator or zone data from fixed FreeBSD probes |
-| `system.cpu.stream` | No argument or `1`. Returns one CPU sample over one second. No open stream. |
+| `system.cpu.stream` | CPU percentages from two readings of `kern.cp_time`. Accepts a one to three second interval. See [bounded streams](../docs/native-reads.md#bounded-streams). |
 | `system.sysctl.values`, `system.sysctl.gather` | Select a comma-separated subset of 69 [permitted fields](lib/gao_sense/configd/system_info.ex), or gather installed fields with descriptions and access modes |
 | `system.list.shells`, `system.list.locales`, `system.list.timezones` | Login shells, 26.7 locale IDs with English display names, or installed regional time zones plus Etc entries |
 | `system.openssl.version`, `system.ssl.ciphers`, `system.ssl.ciphers-keyval`, `system.tls.groups` | Installed OpenSSL version, cipher IDs, properties and locally installed RFC labels, cipher names with optional `TLSv1.3` or `pre-TLSv1.3` selection, or the seven core groups plus local EC curves |
@@ -35,18 +35,18 @@ kernel data or legacy output compatibility.
 | `interface.list.assign-opts`, `interface.list.media-opts` | Local hardware and virtual candidates, current assignments and carrier state excluding LAGG members, or kernel media options. |
 | `interface.list.wlan-adapters`, `interface.wlan.regdomain` | Wireless adapter names or regulatory data selected by `country` or `domain` |
 | `interface.show.netisr`, `interface.show.carp` | Network queues and dispatch counters, or CARP module presence, demotion, imported VIP count and maintenance state |
-| `interface.stream.traffic` | One interval of deltas for enabled assignments, including counter reset detection. Accepts no argument or `1`. |
+| `interface.stream.traffic` | Stream deltas for enabled assignments with counter reset detection and a one to three second interval. |
 | `interface.show.sockets`, `interface.dump.sockstat` | Per-row protocol, state and queue telemetry for visible kernel sockets or descriptors. Peer addresses, ports and processes are omitted. |
 | `interface.settings.gen_duid` | Generate four DUID forms using an unambiguous ARP match or a local MAC on a miss. No client file is installed. |
 | `services.list` | Independent of import. Discover installed programs from the fixed registry. Operations describe capabilities, subject to definition checks. |
-| `*.status` for eight [registered names](../docs/action-migration.md#native-160) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
+| `*.status` for eight [registered names](../docs/action-migration.md#native-163) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
 | `captiveportal.status`, `ipsec.status`, `netflow.aggregate.status`, `radvd.status`, `unbound.status` | Check the service PID and kernel process name. Missing processes under restricted visibility return unknown. The listener never opens Unbound's control channel. |
 | `ntpd.status`, `health.fetch NAME`, `ids.list.alertlogs` | Numeric NTP peer view, an hour of RRD averages for one exact report name, or file sizes and timestamps for Suricata alert logs. No alert contents. |
 | `firmware.local`, `firmware.health` | Local package metadata, or installed core version comparison and package locks. No update or integrity scan. |
 | `firmware.status`, `firmware.log.show`, `firmware.running` | Recognized event types only from the progress or retained log, or observed descriptor count. Under restricted visibility, no visible descriptor means an unknown busy flag (`null`). |
-| `interface.show.top [LIST]` | Rank up to 20 mapped interfaces by combined RX/TX byte deltas over one second. Optional comma-separated logical IDs or device names. No packet inspection or host rankings. |
-| `configd.environment` | Recognized locale values only (`LANG`, `LC_ALL`, `LC_CTYPE`) |
-| `system.ha.options`, `system.trust.ext_sources` | 32 core sync options plus OpenDNS when installed, or local certificate source IDs. No plugin evaluation or access to external locations. |
+| `interface.show.top [--hosts] [LIST]` | Rank up to 20 mapped interfaces by combined RX/TX byte deltas over one second. Optional comma-separated logical IDs or device names. Use `--hosts` for the top 20 device and host pairs in the last closed five-minute NetFlow bucket. No packet capture. |
+| `configd.environment` | Recognized locale values and proxy presence flags. URLs, credentials and unrecognized variables remain private. |
+| `system.ha.options`, `system.trust.ext_sources` | 32 core sync options plus OpenDNS when installed, or local certificate source IDs. Trust `inventory` adds SHA-256 fingerprints for fixed managed-domain public certificates. No plugin evaluation or configurable file reads. |
 | `syslog.list.applications` | Core plugin facilities and additional literal programs from installed Syslog templates |
 | `ids.list.installablerulesets` | Installable rule filenames, property names and source manifests in the installed IDS metadata. No download. |
 | `firmware.product`, `firmware.changelog.current`, `firmware.changelog.latest`, `firmware.changelog.list`, `firmware.changelog.date VERSION` | Public product and release metadata. Also available via the local CLI. |
@@ -64,7 +64,7 @@ kernel data or legacy output compatibility.
 | `hostwatch.dump`, `hostwatch.dump_full` | Read-only Hostwatch discovery or current ARP/NDP neighbors when disabled. Full rows include vendor and discovery timestamps when available. |
 | `filter.list.diverts`, `filter.geoip.stats` | Divert targets or GeoIP counts with optional timestamp and CSV basenames |
 | `interface.capture.macinfo`, `interface.list.macdb` | Local neighbor and vendor lookup, or the sorted MAC vendor index in pages of 100. Pass `next` as a decimal offset and restart if `sha256` changes between pages. |
-| `template.list`, `template.reload`, `template.cleanup` | List supported namespaces, stage an EEx preview or remove one private preview. |
+| `template.list`, `template.reload`, `template.cleanup` | Enumerate installed namespaces and target counts, stage an EEx preview or remove one private preview. |
 
 See [native read contracts](../docs/native-reads.md) for the import upgrade,
 source selection and visibility limits.
@@ -432,19 +432,15 @@ NAT, advanced routing options, dynamic aliases, plugins and service hooks
 remain outside the compiler. The original filter-only `PFPreview.compile/1`
 API remains available for existing callers.
 
-### Template previews
+### Template previews and private generations
 
-The [EEx templates](priv/templates) generate rc.conf.d snippets for
-`OPNsense/Dnsmasq`, `OPNsense/Monit` and `OPNsense/Netflow`. A single
-dotted alias such as `OPNsense.Monit` also works. Only the compiled
-templates and three boolean conditions from the last import are used.
-`template.reload` returns the content and atomically stages a mode-0600
-`rc.<name>.preview` under `/var/db/gaosense-configd`. Review it locally.
-Use `template.cleanup` with one supported namespace to remove the matching
-regular, owner-only preview. It refuses symbolic links, hard links and
-unsafe directory modes. Repeating cleanup on a missing file is harmless.
-The daemon never writes to `/etc`, installs a template or restarts services.
-The browser exposes only the listing.
+`template.list` enumerates installed modules and counts distinct target
+sources. The browser exposes the inventory only. The socket also supports
+`template.reload` and `template.cleanup` for one primary rc preview in any
+of eight compiled namespaces. The separate root command
+`gaosense-template` publishes and restores ten files together in a private,
+versioned directory. It leaves live rc files and services untouched.
+See [EEx targets, operator commands and recovery](../docs/templates.md).
 
 ## Native import
 
@@ -453,9 +449,9 @@ publish an operator-controlled snapshot without changing OPNsense files.
 Importing is optional. Neither the socket nor the web application accepts
 uploads, input paths, XML queries or command strings.
 
-After upgrading from 0.16, run `gaosense-import` again if using imported
-actions. Republish any selected reports after importing. The report format now records the sample origin. A snapshot
-with the old support flags fails validation until a fresh import succeeds.
+After upgrading to 0.20, run `gaosense-import` again if using imported
+actions, then republish any selected reports. Older snapshots lack the new
+template conditions or use earlier action support flags and fail validation.
 
 | Layer | Support | Boundaries |
 | --- | --- | --- |
@@ -467,7 +463,7 @@ The private import file includes the XML digest to bind report samples to the im
 
 During import the full tree and command metadata stay in the one-shot reader. The exported
 fields are the import time, hostname, domain, top-level section count, interface
-IDs, devices, enabled flags, three template conditions, action names,
+IDs, devices, enabled flags, eight template conditions, action names,
 normalized types, presence of a `%s` parameter and the support level. Absent or ambiguous identity fields
 produce null. No generic XML accessor is exposed over the socket.
 

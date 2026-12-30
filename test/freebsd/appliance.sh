@@ -10,6 +10,7 @@ set -eu
   [ ! -e /usr/local/sbin/gaosense-pf ] && [ ! -e /var/db/gaosense-pf ] &&
   [ ! -e /usr/local/sbin/gaosense-filter ] && [ ! -e /usr/local/sbin/gaosense-gateway ] &&
   [ ! -e /usr/local/etc/rc.d/gaosense_gateway ] && [ ! -e /var/run/gaosense-gateway ] &&
+  [ ! -e /var/db/gaosense-templates ] && [ ! -e /usr/local/sbin/gaosense-template ] && \
   [ ! -e /var/db/gaosense-candidates ] && [ ! -e /usr/local/sbin/gaosense-config ] &&
   [ ! -e /usr/local/sbin/gaosense-service ] && [ ! -e /usr/local/sbin/gaosense-import ] && [ ! -e /var/run/gaosense-configd ] || exit 64
 
@@ -57,6 +58,7 @@ grep '/etc/rc.d/gaosense_configd$' /tmp/gaosense-files
 grep '/sbin/gaosense-import$' /tmp/gaosense-files
 grep '/sbin/gaosense-service$' /tmp/gaosense-files
 grep '/sbin/gaosense-config$' /tmp/gaosense-files
+grep '/sbin/gaosense-template$' /tmp/gaosense-files
 grep '/sbin/gaosense-filter$' /tmp/gaosense-files
 grep '/sbin/gaosense-pf$' /tmp/gaosense-files
 grep '/sbin/gaosense-gateway$' /tmp/gaosense-files
@@ -191,6 +193,20 @@ if "$importer" /tmp/untrusted; then exit 1; fi
 if [ "$pf_mode" != --parallel-pf ]; then sh test/freebsd/pf_preview.sh --ephemeral-ci; fi
 test "$(stat -f '%u:%g:%Lp' "$snapshot")" = "$cfg_uid:$gid:600"
 cmp "$fixture/etc/config.xml.sample" /conf/config.xml
+template=/usr/local/sbin/gaosense-template
+test -x "$template"
+sha=$("$template" preview | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
+test "${#sha}" -eq 64
+generation=$("$template" apply 0 "$sha" | sed -n 's/.*"active":"\([a-f0-9]*\)".*/\1/p')
+test "${#generation}" -eq 64
+bundle=/var/db/gaosense-templates/$generation
+test "$(stat -f '%u:%Lp' "$bundle/dnsmasq")" = 0:600
+grep -qx 'dnsmasq_skip="YES"' "$bundle/dnsmasq"
+if "$template" apply 0 "$sha"; then exit 1; fi
+"$template" restore 1 0 | grep -qF '"active":null'
+"$template" history | grep -qF "$generation"
+cmp "$fixture/etc/config.xml.sample" /conf/config.xml
+echo "Verified atomic private EEx generation and restore"
 candidate=/usr/local/sbin/gaosense-config
 test -x "$candidate"
 "$candidate" history
@@ -265,6 +281,8 @@ NTPQ
   echo '[{"version":"26.7.2","series":"26.7","date":"2026-09-01"}]' > /usr/local/opnsense/changelog/index.json
   printf '%s' '<p>release</p>' > /usr/local/opnsense/changelog/26.7.2.htm
   printf '%s' 'release' > /usr/local/opnsense/changelog/26.7.2.txt
+  mkdir /usr/local/opnsense/service/templates/OPNsense/Monit
+  printf '%s\n' 'monitrc:/usr/local/etc/monitrc' 'rc.conf.d:/etc/rc.conf.d/monit' > /usr/local/opnsense/service/templates/OPNsense/Monit/+TARGETS
   echo 'filter f_local_filter { program("filterlog"); };' > /usr/local/opnsense/service/templates/OPNsense/Syslog/local/filter.conf
   printf '%s\n' '[location]' 'base=/nonexistent' 'pattern=example' > /usr/local/etc/ssl/ext_sources/lab.conf
   echo '<ruleset><location url="https://example.invalid"/><files><file>lab.rules</file></files></ruleset>' > /usr/local/opnsense/scripts/suricata/metadata/rules/lab.xml
@@ -302,7 +320,7 @@ CHECK
   /usr/local/sbin/gaosense-filter firmware.changelog.current | grep -qF '"26.7.1"'
   /usr/local/sbin/gaosense-filter auth.list.groups > /dev/null
   /usr/local/sbin/gaosense-filter dns.reload | grep -qF '"preview":true'
-  /usr/local/sbin/gaosense-filter netflow.aggregate.repair | grep -qF '"databases":2'
+  /usr/local/sbin/gaosense-filter netflow.aggregate.repair | grep -qF '"databases":3'
   /usr/local/sbin/gaosense-filter interface.ping.start 22bdc2c9-195b-460a-8213-bee40b418802 | grep -qF '"configured":true'
   if /usr/local/sbin/gaosense-filter dns.reload apply; then exit 1; fi
   /usr/local/sbin/gaosense-filter health.flush gs13-traffic.rrd | grep -qF '"files":1'
@@ -315,7 +333,7 @@ CHECK
   /usr/local/sbin/gaosense-filter filter.list.legacy_rules | grep -qF '[]'
   /usr/local/sbin/gaosense-filter ids.install.rules | grep -qF '"overrides":1'
   /usr/local/sbin/gaosense-filter syslog.archive | grep -qF '"preserve":31'
-  /usr/local/sbin/gaosense-filter netflow.flush | grep -qF '"files":2'
+  /usr/local/sbin/gaosense-filter netflow.flush | grep -qF '"files":3'
   /usr/local/sbin/gaosense-filter webgui.restart renew | grep -qF '"regenerate_certificate":true'
   /usr/local/sbin/gaosense-filter filter.sync | grep -qF '"preview":true'
   if /usr/local/sbin/gaosense-filter webgui.restart 301; then exit 1; fi
@@ -591,6 +609,7 @@ test ! -e /usr/local/etc/rc.d/gaosense_kea6
 test ! -e /usr/local/etc/rc.d/gaosense_radvd
 test ! -e /usr/local/libexec/gaosense-ipv6
 test ! -e /usr/local/sbin/gaosense-pf
+test ! -e /usr/local/sbin/gaosense-template
 test ! -e /usr/local/sbin/gaosense-filter
 test ! -f "$rc"
 test ! -f "$cfg_rc"

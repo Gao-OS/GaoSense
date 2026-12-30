@@ -71,4 +71,17 @@ results =
 
 true = Enum.all?(results)
 {:ok, %{value: %{"fcc" => "FCC"}}} = Client.invoke("interface.wlan.regdomain", ["domain"])
+
+{:ok,
+ %{
+   value: %{"scope" => "hosts", "ranked" => [%{"address" => "192.0.2.10", "total_bytes" => 1200}]}
+ }} =
+  Client.invoke("interface.show.top", ["--hosts", "lan"])
+
+for name <- ["system.cpu.stream", "interface.stream.traffic"] do
+  {:ok, stream} = Client.stream(name, 1, 2)
+  [{:ok, first}, {:ok, last}] = Enum.to_list(stream)
+  true = DateTime.compare(first.sampled_at, last.sampled_at) == :lt
+end
+
 IO.puts("Verified additional passive interface diagnostics")

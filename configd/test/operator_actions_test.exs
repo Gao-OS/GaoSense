@@ -110,13 +110,14 @@ defmodule GaoSense.Configd.OperatorActionsTest do
     end
   end
 
-  test "system.status reports only the root disk and respects percentage and absolute thresholds" do
-    for {used, free, result} <- [
-          {36, 4, :error},
-          {33, 7, :warning},
-          {65, 35, :ok},
-          {988, 12, :ok},
-          {994, 6, :warning}
+  test "system.status respects root disk thresholds including reserved space" do
+    for {used, free, reserved, result} <- [
+          {36, 4, 0, :error},
+          {33, 7, 0, :warning},
+          {65, 35, 0, :ok},
+          {988, 12, 0, :ok},
+          {994, 6, 0, :warning},
+          {32, 4, 4, :error}
         ] do
       fs = %{
         "mounted-on" => "/",
@@ -125,7 +126,7 @@ defmodule GaoSense.Configd.OperatorActionsTest do
         "used-percent" => 80,
         "used-blocks" => used * 2_097_152,
         "available-blocks" => free * 2_097_152,
-        "total-blocks" => (used + free) * 2_097_152
+        "total-blocks" => (used + free + reserved) * 2_097_152
       }
 
       probe = fn :disk ->

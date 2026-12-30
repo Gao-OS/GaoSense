@@ -528,3 +528,28 @@ body {
 .gs .planner .pf-step.forwards:not(.btn) {color:#644896;background:#ece5f9}
 .gs .pf-sequence .pf-count {max-width:100%;overflow-wrap:anywhere;text-align:left}
 .gs .planner input[readonly] {background:#f5f8fa;color:var(--subtle)}
+
+/* WAN prefix delegation */
+.gs .wan-panel dl {margin:14px 0 0;font-size:14px}
+.gs .wan-panel dl div {display:flex;justify-content:space-between;flex-wrap:wrap;gap:2px 12px;border-top:1px solid var(--line);padding:7px 0}
+.gs .wan-panel dt {color:var(--subtle)}
+.gs .wan-panel dd {margin:0;font-variant-numeric:tabular-nums;font-weight:530}
+.gs .wan-panel .wan-controls {margin:14px 0;gap:8px 20px}
+.gs .wan-panel button[phx-value-action=drain]:not(.btn) {color:#a13528}
+.gs .wan-panel .wan-reread {border-top:1px solid var(--line);margin-top:16px;padding-top:6px}
+.gs .wan-panel .wan-reread p {font-size:13px}
+.gs .wan-panel .edit-approval {margin-bottom:0}
+.gs .wan-panel .edit-approval button[value=wan_apply] {background:#7a4034}
+.gs .wan-address {padding:14px 16px;border-radius:9px;margin-top:12px;background:#f4f7f9}
+.gs .wan-address code {display:block;margin-top:5px}
+.gs .wan-address dl {margin-top:9px;font-size:13px}
+.gs .wan-address dl div {padding:5px 0 0}
+.gs .wan-address dl div+div {border:0}
+@media(max-width:920px) {
+  .gs .service-panel .plan-tabs {display:grid;width:100%;grid-template-columns:repeat(12,minmax(0,1fr))}
+  .gs .service-panel .plan-tabs button:not(.btn) {grid-column:span 4;padding:7px 0;font-size:13px}
+  .gs .service-panel .plan-tabs button:nth-last-child(-n+4) {grid-column:span 3}
+}
+@media(max-width:360px) {
+  .gs .service-panel .plan-tabs button:not(.btn) {font-size:12px;letter-spacing:-.02em}
+}

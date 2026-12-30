@@ -66,6 +66,54 @@ defmodule GaoSense.Configd.SystemInfoTest do
     end
   end
 
+  test "selected CPU intervals stay bounded" do
+    for seconds <- 2..3 do
+      probe = readings("10 10 10 10 10", "30 11 25 14 70")
+
+      wait = fn ms ->
+        assert ms == seconds * 1000
+        :ok
+      end
+
+      assert {:ok, %{total: 40.0}} =
+               SystemInfo.read("system.cpu.stream", [to_string(seconds)], probe, wait)
+    end
+  end
+
+  test "alert indicators distinguish missing data from unsafe or unreadable sources" do
+    stat = fn
+      "/tmp/rules.error" -> {:ok, %{type: :regular, uid: 0}}
+      "/var/lib/php/tmp/PHP_errors.log" -> {:error, :eacces}
+      "/etc/resolv.conf.local" -> {:ok, %{type: :symlink}}
+      "/var/unbound/data/dnsbl_format_warning" -> {:error, :enoent}
+      _ -> {:ok, %{type: :directory, uid: 0, mode: 0o755}}
+    end
+
+    ls = fn
+      "/var/crash" -> {:ok, ["vmcore.0"]}
+      "/usr/local/etc/dnsmasq.conf.d" -> {:ok, [".hidden.conf", "other"]}
+      "/usr/local/etc/suricata/conf.d" -> {:ok, ["private.yaml"]}
+      "/usr/local/etc/monit.opnsense.d" -> {:ok, List.duplicate("private", 513)}
+      _ -> {:error, :eacces}
+    end
+
+    checks = GaoSense.Configd.SystemAlerts.collect(stat, ls)
+
+    assert %{
+             firewall: :error,
+             php_errors: :unknown,
+             resolver_override: :unknown,
+             crash: :warning,
+             unbound_blocklist: :ok,
+             dnsmasq_override: :ok,
+             ids_override: :notice,
+             monit_override: :unknown,
+             openssh_override: :unknown
+           } = checks
+
+    refute JSON.encode!(checks) =~ "private"
+  end
+
   test "a fixed probe only selects explicitly requested sysctls and rejects ambiguous names" do
     probe = fn :system_stats -> {:ok, stats("1 2 3 4 5")} end
     keys = ["hw.ncpu,kern.ostype"]

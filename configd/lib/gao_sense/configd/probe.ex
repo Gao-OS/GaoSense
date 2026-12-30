@@ -29,7 +29,7 @@ defmodule GaoSense.Configd.Probe do
     carp: ~w(/sbin/sysctl -i net.inet.carp.allow net.inet.carp.demotion),
     sockets: ~w(/usr/bin/netstat -a -n -W -R -x --libxo json),
     sockstat: ~w(/usr/bin/sockstat -n --libxo json),
-    listen_queues: ~w(/usr/bin/netstat -anL),
+    listen_queues: ~w(/usr/bin/netstat -anLW --libxo json),
     bpf: ~w(/usr/bin/netstat -B --libxo json),
     netisr: ~w(/usr/bin/netstat -Q --libxo json),
     ifstats: ~w(/usr/bin/netstat -i -n -W -b -d --libxo json),

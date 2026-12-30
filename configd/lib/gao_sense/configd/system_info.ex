@@ -1,7 +1,7 @@
 defmodule GaoSense.Configd.SystemInfo do
   @moduledoc """
   Read-only FreeBSD system actions. CPU percentages use deltas across two
-  observations of kern.cp_time. The stream action returns a single interval.
+  observations of kern.cp_time. Each stream read measures one requested interval.
   Sysctl names supplied by a caller only select fields from the fixed probe.
   """
   alias GaoSense.Configd.Probe
@@ -123,6 +123,13 @@ defmodule GaoSense.Configd.SystemInfo do
 
   def invoke("system.sysctl.defaults", [], _, _), do: {:error, :unavailable}
 
+  def invoke("system.status", [], _sample, _config) do
+    with {:ok, disk} <- read("system.status", [], &Probe.run/1, nil) do
+      checks = GaoSense.Configd.SystemAlerts.collect() |> Map.put(:diskspace, disk.severity)
+      {:ok, Map.merge(disk, %{checks: checks, coverage: "partial"})}
+    end
+  end
+
   def invoke(name, args, _sample, _config), do: read(name, args, &Probe.run/1, &Process.sleep/1)
 
   @doc false
@@ -140,9 +147,8 @@ defmodule GaoSense.Configd.SystemInfo do
   # report the checked scope so an empty alert list cannot imply system health.
   def read("system.status", [], probe, _) do
     with {:ok, %{devices: devices}} <- read("system.diag.disk", [], probe, nil),
-         [%{available_bytes: free, used_bytes: used}] <-
-           Enum.filter(devices, &(&1.mountpoint == "/")),
-         total when total > 0 <- free + used do
+         [%{available_bytes: free, total_bytes: total}] when total > 0 <-
+           Enum.filter(devices, &(&1.mountpoint == "/")) do
       severity =
         cond do
           free <= min(5 * 1_073_741_824, total / 10) -> :error
@@ -205,8 +211,9 @@ defmodule GaoSense.Configd.SystemInfo do
     end
   end
 
-  def read("system.cpu.stream", args, probe, wait) when args in [[], ["1"]] do
-    with {:ok, cpu, _} <- sample_cpu(probe, wait, 1_000), do: {:ok, cpu}
+  def read("system.cpu.stream", args, probe, wait) when args in [[], ["1"], ["2"], ["3"]] do
+    ms = String.to_integer(List.first(args, "1")) * 1_000
+    with {:ok, cpu, _} <- sample_cpu(probe, wait, ms), do: {:ok, cpu}
   end
 
   def read(_, _, _, _), do: {:error, :invalid_parameters}

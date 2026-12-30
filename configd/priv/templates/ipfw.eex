@@ -1,0 +1,3 @@
+firewall_enable="<%= if enabled, do: "YES", else: "NO" %>"
+firewall_script="/usr/local/etc/rc.ipfw"
+ipfw_skip="YES"

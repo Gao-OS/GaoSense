@@ -25,7 +25,11 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    marker absent and with an invalid mode. Both cases must produce zero
    GaoSense call sites. With the private marker in place require exactly
    one filter, one outbound NAT and one redirect hook and an empty anchor.
-4. Start the local watchdog. Trial a LAN address change from
+4. Start the local watchdog. Pause WAN solicitation and exercise the
+   dedicated edit protocol under the console UID. Require a separate root
+   grant and change password, reject a reused withdrawal ticket and verify
+   revocation. Remove the test client before resuming automatic checks.
+   Trial a LAN address change from
    `192.168.1.1/24` to `192.168.1.9/24` and compare the unchanged XML
    digest with the updated kernel address. Confirm and verify that the
    private backup under `/var/db/gaosense-backups` matches the original bytes.
@@ -58,7 +62,12 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    address, router, DNS, domain (option 15) and restored 3600-second lifetime, including the
    address in the authenticated lease view. Enable the watchdog and
    disable both Web edit flags for the next boot.
-7. Request a clean guest reboot on the same disk. Require a new boot time,
+7. Sync the confirmed baseline and stage the temporary secondary LAN address
+   `192.168.1.19/32`. Check that the address and an unconfirmed trial are
+   both present. Kill the disposable QEMU process without guest shutdown.
+   Boot a new emulator on the same disk and check the alias has disappeared
+   before any operator request. Verify the pending record clears.
+   Require a new boot time,
    the confirmed address in both XML and the kernel, and automatic startup
    of the console, Configd and watchdog. Check the kernel rule against the previous boot
    before issuing any operator request. Require the edit listener to be
@@ -143,6 +152,15 @@ and group `wheel`. The test does not change their ownership or permissions.
 It checks the numerical user and group IDs, file mode and link count.
 The XML must remain a single-link regular file owned by `wwwonly:wheel`
 with mode 0640.
+
+The separate [WAN integration tests](../configd/test/wan_gateway_test.exs)
+use real gateway and service transactions with simulated device I/O. They
+interrupt the writer after Kea starts, drop renewals, advance lease deadlines
+and emulate loss of volatile state. In the FreeBSD VNET lab, after the peer
+exits the test kills the writer and requires removal of current and retiring
+prefixes on both LANs before contacting the watchdog. The Nano power cut
+tests the unconfirmed LAN trial. It does not emulate physical storage faults
+or power loss during a disk write.
 
 For live packet tests, see the separate FreeBSD VNET checks for
 [managed PF traffic](../test/freebsd/pf_preview.sh) and

@@ -1,0 +1,2 @@
+captiveportal_defer="YES"
+captiveportal_enable="<%= if enabled, do: "YES", else: "NO" %>"

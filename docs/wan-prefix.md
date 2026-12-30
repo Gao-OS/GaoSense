@@ -102,6 +102,35 @@ ifconfig -L igb1 inet6
 gaosense-gateway audit
 ~~~
 
+## Web approval
+
+With [web approvals](console.md#dynamic-ipv6) enabled, use **Manage →
+Dynamic IPv6** to read the last check with the separate change password.
+The view omits the client and server DUIDs, MAC addresses and private
+settings. The service flag describes management intent. Check actual
+health on the appliance, especially after a failed renewal.
+
+Allow changes only on a disposable gateway with an independent console.
+In the root-owned mode-0700 directory `/var/run/gaosense-gateway`, create
+a root-owned regular file named `enable-wan-web` with one hard link, mode
+0600 and exactly the line `wan-web-v1` followed by a single LF. Remove
+that file to revoke web control. Keep the private WAN configuration and
+the service grants separate. The web grant does not enable a client,
+configure ports, change XML or grant direct access to the root socket.
+
+With a valid configuration and an idle writer, read again, review
+**refresh** or **withdrawal**, then enter the change password again.
+One review per gateway is valid for 60 seconds. A new review, an attempt
+to use it or a restart invalidates it. The watchdog checks the grant,
+XML, installed actions, lease and journals again before accepting a change.
+An unchanged timer poll leaves the review valid. Verify the result locally
+after a lost reply. Do not repeat a change from a stale screen.
+
+Refresh runs the same check as `wan_refresh`, respecting T1. Withdrawal
+runs `wan_drain` immediately and pauses automatic checks. Both can interrupt
+connectivity and have no timed confirmation window. Keep the upstream
+configuration on the appliance. Remove it locally for permanent shutdown.
+
 ## Lease and address lifecycle
 
 The client implements a restricted [DHCPv6](https://www.rfc-editor.org/rfc/rfc9915.html)
@@ -143,8 +172,11 @@ After a restart, the watchdog solicits again. Its private boot-local
 journal at /var/run/gaosense-gateway/wan.json records address ownership
 through interrupted updates. The watchdog can read the single-port 0.18
 journal. It tracks attempted updates alongside the last confirmed
-lifetimes. On retry it compensates unfinished trials, completes retirement
-after publication, or continues a partial drain. The MAC, interface, flags
+lifetimes. After a writer restart it quiesces the service group, then removes
+the verified aliases from all journaled generations before a fresh exchange.
+Conflicts block renewal and retry cleanup even with the upstream offline.
+A normal retry within the same process can compensate an unfinished trial,
+complete retirement after publication or continue a partial drain. The MAC, interface, flags
 and remaining lifetimes must agree before a mutation. Keep the journal
 intact on a conflict. Inspect the live addresses, competing writers and audit records.
 Do not run another network manager on the reserved segment.

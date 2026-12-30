@@ -88,7 +88,15 @@ Each has an independent timeout before the preferred or valid deadline.
 Kernel aliases have finite lifetimes. Following a full watchdog failure,
 the Unbound runtime record can remain until recovery or a resolver
 reload. Its cache TTL only limits caching by clients. A watchdog restart
-withdraws the previous service group before requesting fresh authority.
+withdraws the previous service group, checks the journal against the kernel
+and removes owned aliases before requesting fresh authority. Cleanup retries
+independently of the upstream. A conflicting record or runtime file keeps
+the journal and blocks automatic reactivation. A full power cycle loses
+boot-local state. Persistent client settings still require a fresh exchange.
+
+The [Dynamic IPv6 page](wan-prefix.md#web-approval) uses a separate
+authorization for refresh and withdrawal. It never edits the DHCP identity,
+the eligible aggregate, the LAN mapping or service grants.
 
 Use `gaosense-gateway wan_drain` before changing port assignments,
 removing grants, updating the plugin or switching to a static deployment.

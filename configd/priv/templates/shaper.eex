@@ -1,0 +1,5 @@
+dummynet_enable="YES"
+dnctl_enable="<%= if enabled, do: "YES", else: "NO" %>"
+dnctl_rules="/usr/local/etc/dnctl.conf"
+dnctl_setup="/usr/local/opnsense/scripts/shaper/setup.sh"
+dnctl_skip="YES"

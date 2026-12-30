@@ -70,9 +70,19 @@ defmodule GaoSense.Configd.Catalog do
 
   defp read_options(config, raw) when not is_map_key(raw, "read_options"), do: config
 
-  defp template_fields(%{"templates" => %{"dnsmasq" => d, "monit" => m, "netflow" => n}}, config)
-       when is_boolean(d) and is_boolean(m) and is_boolean(n),
-       do: Map.put(config, :templates, %{dnsmasq: d, monit: m, netflow: n})
+  @template_keys ~w(captiveportal dnsmasq flowd ipfw kea monit netflow shaper)a
+  def template_keys, do: @template_keys
+
+  defp template_fields(%{"templates" => values}, config) when is_map(values) do
+    flags =
+      Map.new(@template_keys, fn key ->
+        value = Map.fetch!(values, Atom.to_string(key))
+        true = is_boolean(value)
+        {key, value}
+      end)
+
+    Map.put(config, :templates, flags)
+  end
 
   defp template_fields(raw, config) when not is_map_key(raw, "templates"), do: config
 

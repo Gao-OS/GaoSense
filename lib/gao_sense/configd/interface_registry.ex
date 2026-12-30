@@ -11,7 +11,7 @@ defmodule GaoSense.Configd.InterfaceRegistry do
     {"list.wlan-adapters", :native, @wlan, ""},
     {"wlan.regdomain", :native, @scripts <> "list_regdomain.py", "%s"},
     {"settings.gen_duid", :native, @scripts <> "gen_duid.php", "%s"},
-    {"stream.traffic", :partial, @scripts <> "traffic_stats.php", "%s"},
+    {"stream.traffic", :native, @scripts <> "traffic_stats.php", "%s"},
     {"show.carp", :native, @scripts <> "carp_global_status.php", ""},
     {"show.sockets", :native, "/usr/bin/netstat -a -n -W -R -x --libxo json", ""},
     {"dump.sockstat", :native, @scripts <> "list_sockstat.py", ""},

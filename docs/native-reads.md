@@ -1,8 +1,7 @@
-# Native read contracts in 0.19
+# Native read contracts in 0.20
 
-This batch completes 20 normalized reads on the [366-action baseline](action-migration.md).
-The same 20 definitions match the pinned 26.7 tree. Both sets use the existing
-unprivileged Configd socket. No command, path, SQL or executable argument comes
+The [366-action baseline](action-migration.md) and pinned 26.7 tree use the
+same unprivileged Configd socket. No command, path, SQL or executable argument comes
 from an imported action or a client.
 
 Run `gaosense-import` after upgrading. The registry rejects stale support labels.
@@ -10,6 +9,34 @@ The projection now contains three booleans for IPv6, shared forwarding and
 CARP maintenance plus a CARP VIP count. The ordinary daemon never opens
 `config.xml`. Imported settings describe the last successful import. Re-import
 after changing them through another manager.
+
+## Bounded streams
+
+`GaoSense.Configd.Client.stream/3` accepts `system.cpu.stream` or
+`interface.stream.traffic`, an interval in whole seconds (1–3) and a sample
+count (1–30). The returned lazy stream opens a fresh one-request connection
+for each sample, finishing after the first error. Each demand checks the
+current import. The traffic handler also checks the collection setting
+before and after sampling. It flags a counter reset without returning
+negative deltas. Each CPU sample uses the change in five kernel counters.
+
+`Client.invoke` returns one observation with the same optional interval,
+defaulting to one second. This keeps the per-request eight-second deadline.
+Separate reads can have gaps. GaoSense does not hold a legacy SSE connection.
+**Read** in the native panel shows five successive one-second observations.
+Clearing the result, changing the filter or leaving the panel stops demand.
+An already running read may finish under its own deadline.
+
+## Restricted read projections
+
+These four actions retain partial status.
+
+| Action | Available data | Limits |
+| --- | --- | --- |
+| `system.status` | `severity` remains the root disk result. `checks` includes disk space, firewall error, crash files, PHP error log presence, Unbound blocklist warning, resolver override and six service override directories. | Inaccessible sources are `unknown`. GaoSense reads no alert contents, runs no PHP and cannot dismiss alerts. An empty set of observed warnings does not establish system health. |
+| `interface.show.top` | Default ranking uses one second of interface counters. **Top hosts** (`--hosts`) ranks up to 20 device and address pairs by combined bytes, using the last closed 300-second UTC bucket of `src_addr_000300.sqlite`. Either mode accepts an optional comma-separated list of up to 16 assignment IDs or device names. | Only enabled mappings with collection on. Host data needs a readable stock NetFlow database. An empty bucket gives no rankings. The query rejects more than 2,000 rows. No packet capture, live flow inference or DNS resolution. |
+| `configd.environment` | Recognized locale values and boolean presence of HTTP, HTTPS and bypass proxy settings. | All names are fixed. Proxy URLs, paths, unrecognized values and unrelated variables stay private. |
+| `system.trust.ext_sources` | The default lists source IDs. The panel uses `inventory` to distinguish restricted locations and fingerprint managed public certificates. | Only the stock example layout `/usr/local/md/domains/<name>/pubcert.pem` is readable. Directory checks require trusted ownership and permissions. At most 32 entries, 32 KiB per file and eight certificates per file. Returns SHA-256 of DER and byte length only. No configured regular expression, private key decoding or chain validation. |
 
 ## System and catalog reads
 
@@ -35,7 +62,7 @@ after changing them through another manager.
 | `interface.list.arp`, `interface.list.ndp` | Complete numeric neighbors joined against the installed IEEE OUI catalog. Unknown vendors are null. ARP `-r` adds a static name from `/etc/hosts` only. No DNS queries or lease reads. NDP preserves scope. |
 | `interface.settings.gen_duid` | Returns LL, LLT, enterprise and UUID identifiers. An optional IPv4 address selects a unique cached neighbor MAC. A miss falls back to local hardware. Conflicts fail closed. This generation action never installs the result. |
 | `interface.show.carp` | Kernel availability, allow and demotion together with imported maintenance state and CARP VIP count. Missing kernel support is distinguished from disabled CARP. |
-| `interface.show.sockets`, `interface.dump.sockstat` | Visible kernel endpoints or open descriptors. Per-row protocol, available state and queue sizes, protocol totals and visibility. Listener queues are joined locally. Processes, addresses, ports and socket paths stay private. |
+| `interface.show.sockets`, `interface.dump.sockstat` | Visible kernel endpoints or open descriptors. Per-row protocol, available state and queue sizes, protocol totals and visibility. Listener queues are joined locally using the structured `netstat -anLW` output. This also works when only UNIX sockets are visible. Processes, addresses, ports and socket paths stay private. |
 
 ## Host discovery
 

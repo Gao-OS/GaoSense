@@ -20,7 +20,7 @@ rows = Actions.summary(definitions)
 366 = length(rows)
 true = Enum.all?(rows, &ActionRegistry.valid?/1)
 
-%{native: 160, partial: 9, local: 181, catalog: 16} =
+%{native: 163, partial: 6, local: 181, catalog: 16} =
   Enum.frequencies_by(rows, &ActionRegistry.support/1)
 
 matched = for row <- rows, ActionRegistry.support(row) != :catalog, do: row.name
@@ -85,10 +85,12 @@ summary = """
   RFC labels and the stock group list. GeoIP reports include source filenames and a timestamp when present.
   [Native read contracts](native-reads.md) cover the pinned HA and Syslog catalogs, configuration-derived
   defaults, typed sysctl metadata, passive discovery, interface state and redacted sockets.
+  CPU and traffic [streams](native-reads.md#bounded-streams) use a sequence of independent reads.
+  [Template inventory](templates.md) counts the installed targets.
 - **Partial** supports a subset of the arguments, output or effects. Template reload and cleanup affect private previews.
-  System alerts cover root disk space. CPU streaming returns one interval.
-  Traffic ranks interfaces over one interval. Environment reads expose locale settings only.
-  Trust source discovery exposes source IDs only.
+  System alerts cover root disk space and 11 passive checks. Traffic rankings use interface counters
+  or the last closed NetFlow bucket. Environment reads expose recognized locales and proxy presence.
+  Trust discovery returns source IDs and public certificate metadata for the managed-domain example.
 - **Local CLI** requires matching definitions and privileged execution. Includes firewall, interface and DNS reads,
   gateway trials and service operations. The dedicated edit socket can also request selected service operations.
   Kea lease reads return address metadata only. DNS queries use the system resolver for A and AAAA records.

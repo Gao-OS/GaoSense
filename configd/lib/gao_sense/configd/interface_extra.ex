@@ -30,7 +30,12 @@ defmodule GaoSense.Configd.InterfaceExtra do
   end
 
   def invoke(name, args, sample, config),
-    do: invoke(name, args, sample, config, &Probe.run/1, &Process.sleep/1)
+    do: invoke(name, args, sample, config, &probe/1, &Process.sleep/1)
+
+  defp probe(:flow_hosts),
+    do: {:ok, GaoSense.Configd.Inspection.read({:reporting, {:table, :flow_hosts}})}
+
+  defp probe(key), do: Probe.run(key)
 
   @doc false
   def invoke(name, args, sample, config, read, wait) do
@@ -43,6 +48,8 @@ defmodule GaoSense.Configd.InterfaceExtra do
     end
   rescue
     _ -> {:error, :invalid_response}
+  catch
+    code when code in [:unavailable, :too_large] -> {:error, code}
   end
 
   defp dispatch("interface.dump.sockstat", [], sample, _, read, _) do
@@ -78,29 +85,36 @@ defmodule GaoSense.Configd.InterfaceExtra do
   end
 
   defp dispatch("interface.stream.traffic", args, sample, config, read, wait)
-       when args in [[], ["1"]] do
-    Counters.traffic(sample, config, read, wait)
+       when args in [[], ["1"], ["2"], ["3"]] do
+    ms = String.to_integer(List.first(args, "1")) * 1_000
+    Counters.traffic(sample, config, read, wait, ms)
+  end
+
+  defp dispatch("interface.show.top", ["--hosts" | args], sample, config, read, _)
+       when length(args) <= 1 do
+    with {:ok, selected} <- selected(args),
+         true <- is_list(sample.traffic),
+         {:ok, data} <- read.(:flow_hosts) do
+      {:ok, Counters.top_hosts(data, config.interfaces, selected)}
+    else
+      false -> {:error, :unavailable}
+      error -> error
+    end
   end
 
   # Rank traffic on enabled assignments using kernel counters only. This
   # avoids opening a packet capture or performing reverse lookups.
   defp dispatch("interface.show.top", args, sample, config, read, wait) when length(args) <= 1 do
-    selected = if args == [], do: [], else: String.split(hd(args), ",")
+    with {:ok, selected} <- selected(args),
+         {:ok, %{interfaces: interfaces, elapsed_ms: ms}} <-
+           Counters.traffic(sample, config, read, wait) do
+      rows =
+        for {id, %{rx: rx, tx: tx, name: dev}} <- interfaces,
+            selected == [] or id in selected or dev in selected,
+            do: %{id: id, device: dev, rx_bytes: rx, tx_bytes: tx, total_bytes: rx + tx}
 
-    if length(selected) <= 16 and
-         Enum.all?(selected, &Regex.match?(~r/\A[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}\z/, &1)) do
-      with {:ok, %{interfaces: interfaces, elapsed_ms: ms}} <-
-             Counters.traffic(sample, config, read, wait) do
-        rows =
-          for {id, %{rx: rx, tx: tx, name: dev}} <- interfaces,
-              selected == [] or id in selected or dev in selected,
-              do: %{id: id, device: dev, rx_bytes: rx, tx_bytes: tx, total_bytes: rx + tx}
-
-        ranked = rows |> Enum.sort_by(&{-&1.total_bytes, &1.id}) |> Enum.take(20)
-        {:ok, %{elapsed_ms: ms, scope: "interfaces", ranked: ranked}}
-      end
-    else
-      {:error, :invalid_parameters}
+      ranked = rows |> Enum.sort_by(&{-&1.total_bytes, &1.id}) |> Enum.take(20)
+      {:ok, %{elapsed_ms: ms, scope: "interfaces", ranked: ranked}}
     end
   end
 
@@ -130,6 +144,17 @@ defmodule GaoSense.Configd.InterfaceExtra do
   end
 
   defp dispatch(_, _, _, _, _, _), do: {:error, :invalid_parameters}
+
+  defp selected([]), do: {:ok, []}
+
+  defp selected([csv]) do
+    ids = String.split(csv, ",")
+
+    if length(ids) <= 16 and
+         Enum.all?(ids, &Regex.match?(~r/\A[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}\z/, &1)),
+       do: {:ok, ids},
+       else: {:error, :invalid_parameters}
+  end
 
   defp duid(mac) when is_binary(mac) do
     with true <- mac?(mac),

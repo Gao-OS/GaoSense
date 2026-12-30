@@ -157,7 +157,7 @@ defmodule GaoSense.Configd.InterfaceExtraTest do
 
       data = %{
         key => JSON.encode!(%{container => %{"socket" => sockets}}),
-        listen_queues: "Current listen queues\nProto Listen Local\n"
+        listen_queues: JSON.encode!(%{statistics: %{socket: []}})
       }
 
       assert {:ok, result} = call(action, data)
@@ -172,6 +172,59 @@ defmodule GaoSense.Configd.InterfaceExtraTest do
              }
 
       assert {:error, :invalid_response} = call(action, Map.put(data, key, "bad"))
+    end
+  end
+
+  test "a restricted UNIX-only listener table needs no Internet sockets, headings or addresses" do
+    path = "/var/run/private test.sock"
+
+    sockstat =
+      JSON.encode!(%{
+        sockstat: %{
+          socket: [
+            %{proto: "stream", local: %{path: path}, user: "private", pid: 42},
+            %{proto: "dgram", foreign: %{path: path}},
+            %{proto: "seqpacket"}
+          ]
+        }
+      })
+
+    queue = %{"queue-length" => 2, "incomplete-queue-length" => 1, "queue-limit" => 30}
+    rows = [%{}, queue, Map.put(queue, "path", path), %{}]
+    data = %{sockstat: sockstat, listen_queues: JSON.encode!(%{statistics: %{socket: rows}})}
+
+    assert {:ok,
+            %{
+              protocols: %{"unix" => 3},
+              entries: [
+                %{listen: %{pending: 2, incomplete: 1, limit: 30}},
+                %{listen: nil},
+                %{listen: nil}
+              ]
+            } = result} =
+             call("dump.sockstat", data)
+
+    refute JSON.encode!(result) =~ "private"
+
+    for bad <- [
+          %{},
+          %{statistics: %{socket: "bad"}},
+          %{statistics: %{socket: [%{"queue-limit" => 2}]}},
+          %{statistics: %{socket: [Map.put(queue, "queue-length", -1)]}},
+          %{
+            statistics: %{
+              socket: [
+                %{
+                  "protocol" => "tcp4",
+                  "listen-queue-sizes" => "1/2",
+                  "local" => %{"address" => "192.0.2.1", "port" => "80"}
+                }
+              ]
+            }
+          }
+        ] do
+      assert {:error, :invalid_response} =
+               call("dump.sockstat", %{data | listen_queues: JSON.encode!(bad)})
     end
   end
 
@@ -220,6 +273,81 @@ defmodule GaoSense.Configd.InterfaceExtraTest do
     assert {:error, :invalid_response} = call("show.netisr", %{netisr: "{}"})
   end
 
+  test "host rankings join both directions on enabled devices and ignore disabled or unselected links" do
+    row = %{
+      device: "igb1",
+      address: "192.0.2.1",
+      direction: "in",
+      bytes: 99,
+      time: 600,
+      detail: "private"
+    }
+
+    rows = [
+      row,
+      %{row | direction: "out", bytes: 201},
+      %{row | address: "2001:db8::1", bytes: 101},
+      %{row | device: "igb0", bytes: 1000}
+    ]
+
+    for args <- [["--hosts"], ["--hosts", "lan"], ["--hosts", "igb1"]] do
+      assert {:ok,
+              %{
+                scope: "hosts",
+                source: "netflow",
+                window_start: 600,
+                window_seconds: 300,
+                ranked: [
+                  %{rx_bytes: 99, tx_bytes: 201, total_bytes: 300, mean_bits_per_second: 8},
+                  %{address: "2001:db8::1"}
+                ]
+              } = result} =
+               call("show.top", %{flow_hosts: JSON.encode!(rows)}, args)
+
+      refute JSON.encode!(result) =~ "private"
+    end
+
+    assert {:ok, %{ranked: []}} =
+             call("show.top", %{flow_hosts: JSON.encode!(rows)}, ["--hosts", "wan"])
+
+    for invalid <- [[row, row], [%{row | address: "bad"}], [row, %{row | time: 900}]] do
+      assert {:error, :invalid_response} =
+               call("show.top", %{flow_hosts: JSON.encode!(invalid)}, ["--hosts"])
+    end
+
+    deny = fn _ -> flunk("unexpected probe") end
+
+    assert {:error, :unavailable} =
+             InterfaceExtra.invoke(
+               "interface.show.top",
+               ["--hosts"],
+               %{@sample | traffic: nil},
+               @config,
+               deny,
+               nil
+             )
+
+    assert {:error, :invalid_parameters} =
+             InterfaceExtra.invoke(
+               "interface.show.top",
+               ["--hosts", "lan/other"],
+               @sample,
+               @config,
+               deny,
+               nil
+             )
+
+    assert {:error, :too_large} =
+             InterfaceExtra.invoke(
+               "interface.show.top",
+               ["--hosts"],
+               @sample,
+               @config,
+               fn :flow_hosts -> throw(:too_large) end,
+               nil
+             )
+  end
+
   test "one traffic interval reports only enabled assignments and flags counter reset" do
     read = fn :ifstats ->
       receive do
@@ -258,6 +386,18 @@ defmodule GaoSense.Configd.InterfaceExtraTest do
     assert Map.keys(links) == ["lan"]
     assert %{name: "igb1", rx: 7, tx: 7} = links["lan"]
     assert {:ok, %{interfaces: %{"lan" => %{reset: true}}}} = traffic.(@sample)
+
+    for n <- [10, 20], do: send(self(), {:sample, n})
+
+    assert {:ok, %{interfaces: %{"lan" => %{rx: 10}}}} =
+             InterfaceExtra.invoke(
+               "interface.stream.traffic",
+               ["3"],
+               @sample,
+               @config,
+               read,
+               fn 3000 -> :ok end
+             )
 
     for n <- [20, 25], do: send(self(), {:sample, n})
 

@@ -632,6 +632,28 @@ jexec "$gw" ifconfig -L gsb1 | grep -E 'inet6 2001:db8:c:14::1 prefixlen 64 plti
 jexec "$gw" ifconfig -L gsb0 | grep -E 'inet6 2001:db8:b:13::1 prefixlen 64 .*pltime 0 vltime [1-9][0-9]*'
 jexec "$gw" ifconfig -L gsb1 | grep -E 'inet6 2001:db8:b:14::1 prefixlen 64 .*pltime 0 vltime [1-9][0-9]*'
 guard wan_status | grep -qF '"deprecated":['
+# The peer has exited. Crash the writer and verify both generations are
+# removed without waiting for a DHCP response or sending a guard request.
+victim=$(cat "$child")
+case "$victim" in ''|*[!0-9]*) exit 1 ;; esac
+test "$victim" -gt 1
+test "$(jexec "$gw" /bin/ps -p "$victim" -o ucomm= | tr -d ' ')" = beam.smp
+jexec "$gw" /bin/kill -KILL "$victim"
+for n in $(jot 30); do
+    sleep 1
+    test -s "$child" && test "$(cat "$child")" != "$victim" || continue
+    ports=$(jexec "$gw" ifconfig -L -a)
+    if ! printf '%s\n' "$ports" | grep -Eq 'inet6 2001:db8:[bc]:1[34]::1 '; then break; fi
+done
+test "$(cat "$child")" != "$victim"
+for dev in gsb0 gsb1; do
+    listing=$(jexec "$gw" ifconfig -L "$dev")
+    if printf '%s\n' "$listing" | grep -qF 'inet6 2001:db8:'; then exit 1; fi
+done
+ready
+management 9
+guard status | grep -qF '"revision":24'
+echo "Verified WAN cleanup after a writer crash with the upstream offline"
 guard wan_drain
 rm "$wan" "$root/peer-ready"
 guard wan_refresh | grep -qF '"status":"disabled"'

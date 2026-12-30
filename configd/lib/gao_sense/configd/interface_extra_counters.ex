@@ -6,12 +6,12 @@ defmodule GaoSense.Configd.InterfaceExtra.Counters do
 
   # Return one bounded observation. Both reads go through the existing
   # collection policy and match enabled assignments to kernel devices.
-  def traffic(sample, config, read, wait) do
+  def traffic(sample, config, read, wait, ms \\ 1000) do
     get = fn -> Interfaces.invoke("interface.show.traffic", [], sample, config, read) end
 
     with {:ok, first} <- get.(),
          start = System.monotonic_time(:millisecond),
-         :ok <- wait.(1000),
+         :ok <- wait.(ms),
          {:ok, last} <- get.() do
       devices =
         for {key, current} <- last.interfaces,
@@ -26,6 +26,47 @@ defmodule GaoSense.Configd.InterfaceExtra.Counters do
 
       {:ok, %{interfaces: devices, elapsed_ms: System.monotonic_time(:millisecond) - start}}
     end
+  end
+
+  def top_hosts(data, interfaces, selected) do
+    devices =
+      for %{id: id, device: device, enabled: true} <- interfaces,
+          is_binary(device),
+          selected == [] or id in selected or device in selected,
+          into: MapSet.new(),
+          do: device
+
+    rows = GaoSense.Configd.ReportTables.rows(:flow_hosts, data)
+
+    start =
+      case Enum.uniq_by(rows, & &1["time"]) do
+        [] -> nil
+        [row] -> row["time"]
+      end
+
+    ranked =
+      rows
+      |> Enum.filter(&MapSet.member?(devices, &1["device"]))
+      |> Enum.group_by(&{&1["device"], &1["address"]})
+      |> Enum.map(fn {{device, address}, group} ->
+        directions = Map.new(group, &{&1["direction"], &1["bytes"]})
+        true = map_size(directions) == length(group)
+        rx = Map.get(directions, "in", 0)
+        tx = Map.get(directions, "out", 0)
+
+        %{
+          device: device,
+          address: address,
+          rx_bytes: rx,
+          tx_bytes: tx,
+          total_bytes: rx + tx,
+          mean_bits_per_second: div((rx + tx) * 8, 300)
+        }
+      end)
+      |> Enum.sort_by(&{-&1.total_bytes, &1.device, &1.address})
+      |> Enum.take(20)
+
+    %{scope: "hosts", source: "netflow", window_start: start, window_seconds: 300, ranked: ranked}
   end
 
   def parse(:netisr, bytes, _) do
@@ -108,7 +149,8 @@ defmodule GaoSense.Configd.InterfaceExtra.Counters do
           end
 
         queue = Map.get(listeners, {proto, local(row)})
-        state = row["state"] || row["tcp-state"]
+        state = row["state"] || row["tcp-state"] || row["conn-state"]
+        state = if is_binary(state), do: String.trim(state)
 
         %{
           protocol: proto,
@@ -117,8 +159,9 @@ defmodule GaoSense.Configd.InterfaceExtra.Counters do
               state in ~w(CLOSED LISTEN SYN_SENT SYN_RCVD ESTABLISHED CLOSE_WAIT FIN_WAIT_1 FIN_WAIT_2 CLOSING LAST_ACK TIME_WAIT),
               do: state
             ),
-          rx_queue: optional(row["receive-queue"] || row["recv-q"]),
-          tx_queue: optional(row["send-queue"] || row["send-q"]),
+          rx_queue:
+            optional(row["receive-bytes-waiting"] || row["receive-queue"] || row["recv-q"]),
+          tx_queue: optional(row["send-bytes-waiting"] || row["send-queue"] || row["send-q"]),
           listen: queue
         }
       end
@@ -134,26 +177,67 @@ defmodule GaoSense.Configd.InterfaceExtra.Counters do
   defp optional(nil), do: nil
   defp optional(n), do: number(n)
 
-  defp local(%{"local" => %{"address" => address, "port" => port}}), do: "#{address}:#{port}"
+  defp local(%{"local" => %{"path" => path}}) when is_binary(path), do: path
+
+  defp local(%{"local" => %{"address" => address, "port" => port}})
+       when is_binary(address) and (is_integer(port) or is_binary(port)),
+       do: "#{address}:#{port}"
+
   defp local(row), do: row["local"] || row["local-address"] || row["path"]
 
   defp listen_queues(nil), do: %{}
 
+  # Under see_other_uids=0 netstat can see only UNIX sockets. Its text
+  # heading is produced by the Internet protocol printer, so it can be
+  # absent. Use the structured table for both families, including paths
+  # containing spaces, and keep all join keys inside this function.
   defp listen_queues(bytes) do
-    [_, header | lines] = String.split(bytes, "\n", trim: true)
-    true = String.contains?(header, "Proto")
+    %{"statistics" => data} = JSON.decode!(bytes)
+    rows = Map.get(data, "socket", [])
+    true = is_list(rows)
+    Enum.reduce(rows, %{}, &listen_queue/2)
+  end
 
-    for line <- lines, into: %{} do
-      [protocol, sizes, endpoint] = String.split(line, ~r/\s+/, parts: 3, trim: true)
-      [pending, incomplete, limit] = String.split(sizes, "/") |> Enum.map(&number/1)
-      # Only the final dot separates the port. IPv4 address dots remain.
-      key =
-        if protocol == "unix",
-          do: endpoint,
-          else: Regex.replace(~r/\.([0-9*]+)\z/, endpoint, ":\\1")
+  # FreeBSD 15.1 opens an instance even for a non-listening UNIX PCB,
+  # then skips the body if its queue limit is zero.
+  defp listen_queue(row, acc) when map_size(row) == 0, do: acc
 
-      {{family(protocol), key}, %{pending: pending, incomplete: incomplete, limit: limit}}
+  defp listen_queue(
+         %{
+           "queue-length" => pending,
+           "incomplete-queue-length" => incomplete,
+           "queue-limit" => limit
+         } = row,
+         acc
+       ) do
+    queue = %{pending: number(pending), incomplete: number(incomplete), limit: number(limit)}
+
+    case row["path"] do
+      nil -> acc
+      "" -> acc
+      path when is_binary(path) -> Map.put(acc, {"unix", path}, queue)
     end
+  end
+
+  defp listen_queue(
+         %{
+           "protocol" => protocol,
+           "listen-queue-sizes" => sizes,
+           "local" => %{"address" => _, "port" => _}
+         } = row,
+         acc
+       ) do
+    [pending, incomplete, limit] =
+      sizes |> String.trim() |> String.split("/") |> Enum.map(&number/1)
+
+    endpoint = local(row)
+    true = is_binary(endpoint)
+
+    Map.put(acc, {family(String.trim(protocol)), endpoint}, %{
+      pending: pending,
+      incomplete: incomplete,
+      limit: limit
+    })
   end
 
   defp family(protocol) when protocol in ~w(unix stream dgram seqpac seqpacket), do: "unix"

@@ -20,6 +20,13 @@ sqlite=/usr/local/bin/sqlite3
 CREATE TABLE timeserie(mtime TEXT, "if" TEXT, direction TEXT, octets INTEGER, packets INTEGER);
 INSERT INTO timeserie VALUES(datetime('now'), 'igb0', 'in', 97, 2);
 SQL
+"$sqlite" /var/netflow/src_addr_000300.sqlite <<'SQL'
+CREATE TABLE timeserie(mtime TEXT, "if" TEXT, direction TEXT, src_addr TEXT, octets INTEGER);
+WITH RECURSIVE buckets(num) AS (VALUES(-1) UNION ALL SELECT num + 1 FROM buckets WHERE num < 3)
+INSERT INTO timeserie
+  SELECT datetime((CAST(strftime('%s','now') AS INTEGER)/300+num)*300,'unixepoch'),
+         'mismatch0', 'in', '192.0.2.10', 1200 FROM buckets;
+SQL
 "$sqlite" /var/netflow/metadata.sqlite <<'SQL'
 CREATE TABLE sync_timestamp(mtime INTEGER);
 INSERT INTO sync_timestamp VALUES(1234);

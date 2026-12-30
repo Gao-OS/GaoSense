@@ -8,6 +8,8 @@ defmodule GaoSenseWeb.NativePanel do
   alias GaoSenseWeb.{EditClient, Source}
   import GaoSenseWeb.OperatorApproval, only: [approval: 1]
 
+  @streams ~w(system.cpu.stream interface.stream.traffic)
+  @samples 5
   @page_size 8
   @result_limit 8192
   @labels [native: "Native", partial: "Partial", local: "Local CLI", catalog: "Catalog only"]
@@ -16,7 +18,7 @@ defmodule GaoSenseWeb.NativePanel do
     "firmware.license" => ["pkg"],
     "system.sysctl.values" => ["hw.ncpu,kern.ostype"],
     "interface.wlan.regdomain" => ["country"],
-    "system.cpu.stream" => ["1"],
+    "system.trust.ext_sources" => ["inventory"],
     "configd.lookup" => ["interface.show.interfaces"],
     "interface.list.arp" => ["json"],
     "interface.list.ndp" => ["json"],
@@ -38,6 +40,26 @@ defmodule GaoSenseWeb.NativePanel do
        )}
 
   @impl true
+  def update(
+        %{stream: {ref, n, sample}},
+        %{assigns: %{pending: %{ref: ref, name: name} = pending}} = socket
+      )
+      when name in @streams and is_integer(n) and n > 0 and n < @samples do
+    socket =
+      if socket.assigns.available and Source.configd?() do
+        assign(socket,
+          pending: Map.put(pending, :sample, n),
+          result: result(name, {:ok, {:ok, sample}})
+        )
+      else
+        clear(socket)
+      end
+
+    {:ok, socket}
+  end
+
+  def update(%{stream: _}, socket), do: {:ok, socket}
+
   def update(%{compat: compat} = assigns, socket) do
     available = Map.get(assigns, :active, false) and is_nil(assigns[:error]) and Source.configd?()
     socket = assign(socket, available: available, live: available and Source.edits?())
@@ -110,20 +132,42 @@ defmodule GaoSenseWeb.NativePanel do
     end
   end
 
-  def handle_event("read", %{"name" => name}, %{assigns: assigns} = socket)
-      when is_binary(name) do
+  def handle_event(event, %{"name" => name}, %{assigns: assigns} = socket)
+      when is_binary(name) and
+             (event == "read" or (event == "top-hosts" and name == "interface.show.top")) do
     # The browser can only identify a row. Arguments and supported modes
     # originate on the server, independent of any other event parameters.
     with true <- assigns.available and Source.configd?() and is_nil(assigns.pending),
          %{} = action <- Enum.find(assigns.rows, &(&1.name == name)),
          true <- readable?(action) do
-      args = Map.get(@defaults, action.name, [])
+      args = if event == "top-hosts", do: ["--hosts"], else: Map.get(@defaults, action.name, [])
       ref = make_ref()
+
+      parent = self()
+      target = assigns[:myself]
+      pending = %{ref: ref, name: name}
 
       socket =
         socket
-        |> assign(gate: nil, result: nil, pending: %{ref: ref, name: name})
-        |> start_async({:read, ref}, fn -> Client.invoke(name, args) end)
+        |> assign(gate: nil, result: nil, pending: pending)
+        |> start_async({:read, ref}, fn ->
+          if name in @streams do
+            {:ok, samples} = Client.stream(name, 1, @samples)
+
+            samples
+            |> Stream.with_index(1)
+            |> Enum.reduce(nil, fn
+              {{:ok, sample} = reply, n}, _ when n < @samples ->
+                Phoenix.LiveView.send_update(parent, target, stream: {ref, n, sample})
+                reply
+
+              {reply, _}, _ ->
+                reply
+            end)
+          else
+            Client.invoke(name, args)
+          end
+        end)
 
       {:noreply, socket}
     else
@@ -157,7 +201,8 @@ defmodule GaoSenseWeb.NativePanel do
   def handle_async({:read, _}, _, socket), do: {:noreply, socket}
 
   defp readable?(action) do
-    action.name != "template.reload" and ActionRegistry.support(action) in [:native, :partial] and
+    action.name not in ["template.reload", "template.cleanup"] and
+      ActionRegistry.support(action) in [:native, :partial] and
       ActionRegistry.valid?(action)
   end
 
@@ -236,6 +281,9 @@ defmodule GaoSenseWeb.NativePanel do
 
       :native ->
         case ActionRegistry.lookup(action.name) do
+          _ when action.name in @streams ->
+            "5 samples · 1 s intervals"
+
           %{handler: :published} ->
             group = ReportGroups.group(action.name)
             limit = if ReportGroups.age_limit(group) == 300, do: "5 min", else: "30 s"
@@ -310,6 +358,8 @@ defmodule GaoSenseWeb.NativePanel do
 
   defp in_scope?("all", _), do: true
   defp in_scope?(scope, action), do: scope == to_string(ActionRegistry.support(action))
+
+  defp streaming?(name), do: name in @streams
 
   defp label(action), do: @labels[ActionRegistry.support(action)]
   defp variant(action), do: @variants[ActionRegistry.support(action)]
@@ -422,6 +472,18 @@ defmodule GaoSenseWeb.NativePanel do
             Read
           </button>
           <button
+            :if={action.name == "interface.show.top" and readable?(action)}
+            type="button"
+            class="native-read"
+            aria-label="Top hosts from the last completed NetFlow interval"
+            phx-click="top-hosts"
+            phx-value-name={action.name}
+            phx-target={@myself}
+            disabled={not @available or not is_nil(@pending)}
+          >
+            Top hosts · 5 min
+          </button>
+          <button
             :if={@live and readable?(action) and ReportGroups.live?(action.name)}
             type="button"
             class="native-read"
@@ -461,7 +523,13 @@ defmodule GaoSenseWeb.NativePanel do
             <button type="button" phx-click="clear-result" phx-target={@myself}>Clear result</button>
           </div>
         </div>
-        <p :if={@pending} role="status">Reading…</p>
+        <p :if={@pending} role="status">
+          <%= if streaming?(@pending.name) do %>
+            Streaming · {@pending[:sample] || 0} of 5 samples
+          <% else %>
+            Reading…
+          <% end %>
+        </p>
         <%= if @result do %>
           <p :if={@result.time}>
             <span :if={@result[:origin] == "live"}>Live gateway · </span>

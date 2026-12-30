@@ -96,7 +96,8 @@ defmodule GaoSense.Configd.WanPrefix do
     _, _ -> {:error, :unavailable}
   end
 
-  defp read(s) do
+  @doc false
+  def read(s) do
     uid = s.uid
 
     with {:ok, %{type: :directory, uid: ^uid, mode: mode}} <- File.lstat(Path.dirname(s.config)),
@@ -203,7 +204,9 @@ defmodule GaoSense.Configd.WanPrefix do
           summary
         end
 
-      {:ok, report, lease}
+      # A reused kernel alias may have a shorter preferred lifetime than
+      # the new DHCP offer. Retain the actual deadline for the v1 web view.
+      {:ok, report, Map.put(lease, :installed_preferred, first["preferred"])}
     else
       false -> {:error, :wan_conflict}
       error -> error
