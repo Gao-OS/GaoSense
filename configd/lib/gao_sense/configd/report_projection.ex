@@ -2,11 +2,35 @@ defmodule GaoSense.Configd.ReportProjection do
   @moduledoc """
   Additional opt-in reports. Restricted upstream diagnostics are only read
   by the privileged collector. The shared file contains aggregate results,
-  never log headers, command names, PIDs or client identifiers.
+  never log headers, command names or PIDs. Publishing host addresses and
+  rates requires the manual traffic command with an explicit device list.
   """
   alias GaoSense.Configd.{FilterData, QueryArchive}
 
+  @host_fields ~w(address tags rate_bits_in rate_bits_out rate_bits cumulative_bytes_in cumulative_bytes_out cumulative_bytes)a
+
   def collect("queries", source), do: QueryArchive.summaries(source)
+
+  def collect("traffic", source) do
+    case GaoSense.Configd.TrafficTop.collect(source.(:traffic_selection), source) do
+      {:ok, samples} ->
+        # Host addresses and rates are opt-in. Do not disclose peers, ports
+        # or individual flow details in the shared projection.
+        unless Enum.any?(samples, fn {_, sample} -> sample.status == :ok end),
+          do: throw(:unavailable)
+
+        devices =
+          Map.new(samples, fn {name, sample} ->
+            records = sample.records |> Enum.take(20) |> Enum.map(&Map.take(&1, @host_fields))
+            {name, %{status: sample.status, records: records}}
+          end)
+
+        %{"interface.show.top" => %{scope: "host_rates", devices: devices}}
+
+      {:error, reason} ->
+        throw(reason)
+    end
+  end
 
   def collect("tables", source) do
     names = FilterData.tables(source.(~w(-s Tables)))

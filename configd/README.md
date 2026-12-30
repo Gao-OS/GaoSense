@@ -39,12 +39,12 @@ kernel data or legacy output compatibility.
 | `interface.show.sockets`, `interface.dump.sockstat` | Per-row protocol, state and queue telemetry for visible kernel sockets or descriptors. Peer addresses, ports and processes are omitted. |
 | `interface.settings.gen_duid` | Generate four DUID forms using an unambiguous ARP match or a local MAC on a miss. No client file is installed. |
 | `services.list` | Independent of import. Discover installed programs from the fixed registry. Operations describe capabilities, subject to definition checks. |
-| `*.status` for eight [registered names](../docs/action-migration.md#native-165) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
+| `*.status` for eight [registered names](../docs/action-migration.md#native-166) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
 | `captiveportal.status`, `ipsec.status`, `netflow.aggregate.status`, `radvd.status`, `unbound.status` | Check the service PID and kernel process name. Missing processes under restricted visibility return unknown. The listener never opens Unbound's control channel. |
 | `ntpd.status`, `health.fetch NAME`, `ids.list.alertlogs` | Numeric NTP peer view, an hour of RRD averages for one exact report name, or file sizes and timestamps for Suricata alert logs. No alert contents. |
 | `firmware.local`, `firmware.health` | Local package metadata, or installed core version comparison and package locks. No update or integrity scan. |
 | `firmware.status`, `firmware.log.show`, `firmware.running` | Recognized event types only from the progress or retained log, or observed descriptor count. Under restricted visibility, no visible descriptor means an unknown busy flag (`null`). |
-| `interface.show.top [--hosts] [LIST]` | Top 20 mapped interfaces by combined byte deltas over one second, or top device and host pairs in the last closed five-minute NetFlow bucket with `--hosts`. The [live host diagnostic](../docs/native-reads.md#live-host-rates) runs only through the local root CLI. |
+| `interface.show.top [--hosts] [LIST]`, `interface.show.top --recent` | Top 20 mapped interfaces by combined byte deltas over one second, or top device and host pairs in the last closed five-minute NetFlow bucket with `--hosts`. Use `--recent` for a manual [host rate report](../docs/native-reads.md#live-host-rates) up to 30 seconds old. Only root starts a capture. |
 | `configd.environment` | Configd base and override settings alongside runtime locale and proxy flags. URLs, credentials, paths and custom variable names remain private. |
 | `system.ha.options`, `system.trust.ext_sources` | 32 core sync options plus OpenDNS when installed, or local certificate source IDs. Trust `inventory` adds SHA-256 fingerprints and validity periods from fixed public locations. No plugin evaluation or configurable file reads. |
 | `syslog.list.applications` | Core plugin facilities and additional literal programs from installed Syslog templates |
@@ -92,7 +92,7 @@ rc.d scripts. Unbound lifecycle management is limited to the local CLI and opera
 and checks its syntax before startup or restart. Service commands do not
 install configuration previews. Re-run `gaosense-import` after upgrading.
 
-The 26.7 release omits `allowed_groups` on several definitions. For 43
+The 26.7 release omits `allowed_groups` on several definitions. For 59
 otherwise identical signatures, GaoSense checks the SHA-256 digest of the
 entire source file against the stock 26.7 tag and compares every executable
 option. A modified or partial file loses this exception. The 26.7 WireGuard restart
@@ -202,6 +202,10 @@ fields. Import the appliance configuration first. Create a regular file at
 for example `gateways` and `bpf` on separate lines. Start or restart the gateway.
 The parent directory must be root-owned and only writable by root. Invalid,
 duplicate or unknown groups, links and unsafe permissions disable sampling.
+The manual `traffic` group also disables the sampler if listed. A root
+operator must run `gaosense-filter publish-traffic LIST` separately for
+each host rate report. This makes numeric host addresses and rates visible
+to the service accounts. The sampler cannot start packet collection.
 
 The sampler reads the marker before each cycle and before replacing a file.
 It runs every ten seconds with at most two concurrent group collections and
@@ -246,9 +250,16 @@ returning cached data. Automated and live Unbound probes run as the
 `unbound` account against the local resolver at `127.0.0.1@953`.
 The gateway writer does not wait for these probes.
 
+### Private operator utilities
+
+The [local utility contracts](../docs/native-reads.md#private-operator-utilities)
+cover WireGuard and OpenVPN key generation in a private runtime directory
+and a bounded portal template conversion. No service or configuration changes.
+The console and Configd sockets cannot stage keys or convert uploads.
+
 ### Maintenance previews
 
-Use `gaosense-filter ACTION [ARG]` locally as root. These 112 previews set
+Use `gaosense-filter ACTION [ARG]` locally as root. These 119 previews set
 `preview` to true. They take no locks, change no live state and never
 return an apply ticket. They cannot establish whether an operation will
 succeed. Recheck on the appliance before making any independent change.
@@ -269,6 +280,10 @@ succeed. Recheck on the appliance before making any independent change.
 | `zfs.scrub`, `zfs.trim` | One pool. Inspect pool health and byte counts. Does not verify device TRIM support. |
 | `zfs.snapshot.activate`, `zfs.snapshot.create`, `zfs.snapshot.destroy` | One boot environment name. Detect the running and next-boot environment, mounts and conflicting names. |
 | `zfs.snapshot.clone`, `zfs.snapshot.rename` | A single `SOURCE:TARGET` argument. Check for an existing source, target collisions and protected environments. |
+| `system.halt`, `system.reboot`, `firmware.poweroff`, `firmware.reboot` | Count assigned interfaces, enabled devices with addresses and missing enabled devices. No shutdown or reboot. |
+| `system.reset_factory_defaults` | Also count selected configured records, including users, certificates, authorities and firewall rules. No reset or backup. |
+| `filter.kill.states LABEL` | Match an exact literal PF rule label. Count affected states, packets, bytes and protocols. No wildcard or unfiltered operation. |
+| `filter.kill.gateway_states IP` | Match a numeric address in PF gateway, route-to, reply-to or dup-to fields and summarize matching states. |
 | `filter.flush.states`, `filter.flush.sources` | Count tracked PF states or source nodes independently. |
 | `filter.kill.state`, `filter.kill.table` | A hexadecimal `STATEID/CREATORID` pair (16 and 8 digits) or one table name. Return counters for the exact match. No PF flush, packet endpoints or alias-file changes. |
 | `interface.flush.arp`, `interface.remove.arp` | All complete entries or one numeric IPv4 address. Separate dynamic and permanent entries and flag ambiguous addresses. |
@@ -452,7 +467,7 @@ publish an operator-controlled snapshot without changing OPNsense files.
 Importing is optional. Neither the socket nor the web application accepts
 uploads, input paths, XML queries or command strings.
 
-After upgrading to 0.21, run `gaosense-import` again if using imported
+After upgrading to 0.22, run `gaosense-import` again if using imported
 actions, then republish any selected reports. Older snapshots lack the
 system status inputs or use earlier support flags and fail validation.
 Leave private file permissions unchanged. Unreadable sources are reported

@@ -68,7 +68,7 @@ defmodule GaoSenseWeb.EditClient do
   def exchange(socket, password, [verb | _] = args) do
     timeout =
       cond do
-        verb in ~w(profile_deploy batch_preview batch_deploy bundle_plan bundle_trial repair_plan repair_trial confirm cancel wan_apply pd_overview pd_apply) ->
+        verb in ~w(profile_deploy batch_preview batch_deploy bundle_plan bundle_trial repair_plan repair_trial template_review template_apply confirm cancel wan_apply pd_overview pd_apply) ->
           180_000
 
         verb == "profile_preview" ->
@@ -95,6 +95,9 @@ defmodule GaoSenseWeb.EditClient do
 
         [1, "ok", result] when verb == "repair_plan" ->
           GaoSenseWeb.DriftReport.plan(args, result)
+
+        [1, "ok", result] when verb in ~w(template_review template_apply) ->
+          GaoSenseWeb.TemplatePlan.decode(args, result)
 
         [1, "ok", result] when verb == "bundle_plan" ->
           NetworkBundle.decode(args, result)

@@ -1,6 +1,6 @@
 defmodule GaoSense.Configd.WanPrefix do
   @moduledoc """
-  One upstream client driven by the gateway writer. Re-read local authority
+  One active delegation driven by the gateway writer. Re-read local authority
   after each exchange. A network failure never extends a previous lease.
   """
   alias GaoSense.Configd.{
@@ -63,22 +63,20 @@ defmodule GaoSense.Configd.WanPrefix do
         stop(s, :disabled)
 
       {:ok, data} ->
-        with {:ok, cfg} <- WanDHCP6.config(data),
+        with {:ok, config} <- WanDHCP6.config(data),
              {:ok, xml} <- authorize.(),
-             {:ok, ctx} <- context(cfg, s, xml),
-             key = :crypto.hash(:sha256, :erlang.term_to_binary({cfg, ctx})),
-             now = s.mono.(),
-             lease = if(previous && previous.key == key, do: previous),
-             {:ok, result} <- request(s, cfg, ctx, lease, now) do
-          current = fn ->
-            read(s) == {:ok, data} and authorize.() == {:ok, xml} and
-              context(cfg, s, xml) == {:ok, ctx}
-          end
-
-          writer = Map.merge(s, %{services_enabled: cfg.services, current?: current})
+             current = fn -> read(s) == {:ok, data} and authorize.() == {:ok, xml} end,
+             {:ok, selection} <- choose(config, s, xml, previous, current) do
+          %{cfg: cfg, ctx: ctx, reply: result} = selection
+          valid = fn -> current.() and context(cfg, s, xml) == {:ok, ctx} end
+          writer = Map.merge(s, %{services_enabled: cfg.services, current?: valid})
 
           accept(writer, result, fn ->
-            next = if result == :unchanged, do: lease, else: binding(cfg, ctx, result, key, now)
+            next =
+              if result == :unchanged,
+                do: selection.lease,
+                else: binding(cfg, ctx, result, selection.key, selection.at)
+
             install(writer, xml, next)
           end)
         else
@@ -86,6 +84,9 @@ defmodule GaoSense.Configd.WanPrefix do
           # Do not disturb it or renew an alias without a new server reply.
           {:error, :eaddrinuse} ->
             {:error, :wan_port_in_use}
+
+          {:error, :timeout} ->
+            {:error, :no_binding}
 
           {:error, reason} when reason in [:no_binding, :invalid_parameters, :denied] ->
             {:error, reason}
@@ -101,13 +102,58 @@ defmodule GaoSense.Configd.WanPrefix do
     _, _ -> {:error, :unavailable}
   end
 
+  # Stick to a healthy backup until it fails or an operator drains the
+  # client. An unrelated change of policy restarts selection at primary.
+  defp choose(%{upstreams: [first, second]} = config, s, xml, previous, current) do
+    pair = digest(config)
+    assignments = [{first.wan, :primary}, {second.wan, :backup}]
+
+    candidates =
+      for {cfg, role} <- [{first, :primary}, {second, :backup}] do
+        Map.merge(cfg, %{version: 3, pair: pair, role: role, assignments: assignments})
+      end
+
+    [active, standby] =
+      if match?(%{pair: ^pair, upstream: :backup}, previous) and previous.expires > s.mono.(),
+        do: Enum.reverse(candidates),
+        else: candidates
+
+    case attempt(active, s, xml, previous) do
+      {:error, reason} when reason in [:timeout, :link_down] ->
+        # The first request can block. Recheck authority before sending on
+        # the second network, even when the eventual write would be denied.
+        if current.() do
+          attempt(standby, s, xml, nil)
+        else
+          {:error, :wan_conflict}
+        end
+
+      result ->
+        result
+    end
+  end
+
+  defp choose(cfg, s, xml, previous, _current), do: attempt(cfg, s, xml, previous)
+
+  defp attempt(cfg, s, xml, previous) do
+    with {:ok, ctx} <- context(cfg, s, xml),
+         key = digest({cfg, ctx}),
+         now = s.mono.(),
+         lease = if(previous && previous.key == key, do: previous),
+         {:ok, result} <- request(s, cfg, ctx, lease, now) do
+      {:ok, %{cfg: cfg, ctx: ctx, key: key, at: now, lease: lease, reply: result}}
+    end
+  end
+
+  defp digest(term), do: :crypto.hash(:sha256, :erlang.term_to_binary(term, [:deterministic]))
+
   @doc false
   def read(s) do
     uid = s.uid
 
     with {:ok, %{type: :directory, uid: ^uid, mode: mode}} <- File.lstat(Path.dirname(s.config)),
          true <- Bitwise.band(mode, 0o022) == 0 do
-      PrivateFiles.read(s.config, uid, 2048)
+      PrivateFiles.read(s.config, uid, 4096)
     else
       _ -> {:error, :storage}
     end
@@ -157,6 +203,8 @@ defmodule GaoSense.Configd.WanPrefix do
 
     %{
       key: key,
+      upstream: cfg[:role],
+      pair: cfg[:pair],
       address: offer.address,
       targets: targets,
       grace: cfg.grace,
@@ -199,7 +247,7 @@ defmodule GaoSense.Configd.WanPrefix do
       }
 
       report =
-        if wanted.version == 2 do
+        if wanted.version in [2, 3] do
           Map.merge(summary, %{
             services: s.services_enabled,
             lans: Enum.map(installed, &report/1),
@@ -208,6 +256,9 @@ defmodule GaoSense.Configd.WanPrefix do
         else
           summary
         end
+
+      report =
+        if wanted.version == 3, do: Map.put(report, :upstream, lease.upstream), else: report
 
       # A reused kernel alias may have a shorter preferred lifetime than
       # the new DHCP offer. Retain the actual deadline for the v1 web view.
@@ -231,10 +282,17 @@ defmodule GaoSense.Configd.WanPrefix do
     {:ok, tree} = Config.parse(xml)
     [interfaces] = Config.select(tree, ["interfaces"])
     ports = for %Config{} = nic <- interfaces.content, do: nic
-    wan = assigned(ports, cfg.wan)
-    true = wan.tag == "wan"
+
+    for {dev, role} <- Map.get(cfg, :assignments, [{cfg.wan, :primary}]) do
+      port = assigned(ports, dev)
+
+      case role do
+        :primary -> true = port.tag == "wan"
+        :backup -> true = Regex.match?(~r/\Aopt[1-9][0-9]*\z/, port.tag)
+      end
+    end
+
     {:ok, all} = Probe.interfaces(s.run)
-    {:ok, up} = Probe.ethernet(all, cfg.wan)
 
     lans =
       Map.new(cfg.lans, fn %{lan: dev} ->
@@ -252,10 +310,29 @@ defmodule GaoSense.Configd.WanPrefix do
         {dev, down.mac}
       end)
 
+    if cfg.version == 3 do
+      # Do not treat a bad XML assignment, MAC collision or invalid LAN
+      # as loss of carrier. Those are conflicts, not a failover signal.
+      known =
+        for {dev, _} <- cfg.assignments,
+            line <- Map.get(all, dev, %{lines: []}).lines,
+            "ether " <> mac <- [line],
+            do: mac
+
+      macs = known ++ Map.values(lans)
+      true = length(Enum.uniq(macs)) == length(macs)
+      nic = all[cfg.wan]
+
+      if is_nil(nic) or Bitwise.band(nic.flags, 1) == 0 or
+           Enum.any?(nic.lines, &(&1 in ["status: no carrier", "status: inactive"])),
+         do: throw(:link_down)
+    end
+
+    {:ok, up} = Probe.ethernet(all, cfg.wan)
     macs = [up.mac | Map.values(lans)]
     true = length(Enum.uniq(macs)) == length(macs)
 
-    [link] =
+    links =
       for "inet6 fe80:" <> rest <- up.lines,
           [scoped, "prefixlen", "64" | flags] = String.split("fe80:" <> rest),
           [ip, dev] = String.split(scoped, "%"),
@@ -263,10 +340,14 @@ defmodule GaoSense.Configd.WanPrefix do
           flags == [] or match?(["scopeid", _], flags),
           do: ip
 
+    if cfg.version == 3 and links == [], do: throw(:link_down)
+    [link] = links
     {:ok, ip} = :inet.parse_ipv6_address(String.to_charlist(link))
     {:ok, %{wan: up.mac, lans: lans, link: ip}}
   rescue
     _ -> {:error, :wan_conflict}
+  catch
+    :link_down -> {:error, :link_down}
   end
 
   defp assigned(ports, dev) do

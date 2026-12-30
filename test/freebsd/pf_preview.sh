@@ -225,6 +225,22 @@ original
 # Exercise three translation aliases on the same isolated links. A single
 # port edit has to change both the filter and rdr or the new stream fails.
 alias_plan=test/freebsd/policy-alias.json
+echo "Checking scoped static-port SNAT and both ends of an alias range"
+sed -e 's/"9443"/"9442:9443"/' -e 's/"8443"/"8442:8443"/' \
+    -e 's/"target": "egress"/"target": "egress", "protocol": "tcp", "port": "8080", "port_mode": "static"/' \
+    "$alias_plan" | jexec "$gw" "$operator" plan
+trial firewall 2 "$(sha256 -q "$preview")"
+active
+lower_port() { jexec "$wan" nc -4 -n -z -w 3 -s 192.0.2.9 192.0.2.1 9442; }
+# Port 9442 must not reach the already listening 8443.
+if lower_port; then diagnose; fi
+jexec "$lan" nc -4 -d -l 8442 >/dev/null &
+range_listener=$!
+sleep 1
+lower_port || diagnose
+wait "$range_listener"
+control cancel "$ticket"
+original
 jexec "$gw" "$operator" plan < "$alias_plan"
 first=$(sha256 -q "$preview")
 trial firewall 2 "$first"

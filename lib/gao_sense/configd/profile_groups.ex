@@ -11,11 +11,16 @@ defmodule GaoSense.Configd.ProfileGroups do
     ~w(unbound kea6 radvd)
   ]
 
+  @singles ~w(unbound dnsmasq kea kea6 radvd)
+  @templates @singles ++ Enum.map(@batches, &Enum.join(&1, ","))
+  def templates, do: @templates
+  def template?(group), do: group in @templates
+
   def batches, do: @batches
   def batch?(names), do: names in @batches
 
   def bundle?([]), do: true
-  def bundle?([name]), do: name in ~w(unbound dnsmasq kea kea6 radvd)
+  def bundle?([name]), do: name in @singles
   def bundle?(names), do: batch?(names)
 
   # A crash can interrupt activation after Unbound and Kea6 but before

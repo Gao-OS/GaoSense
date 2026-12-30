@@ -396,12 +396,11 @@ defmodule GaoSenseWeb.NativePanelTest do
   end
 
   test "support filters separate native, partial, CLI and reference actions", %{socket: socket} do
-    partial = %{
+    top = %{
       name: "interface.show.top",
       type: "script_output",
       parameterized: true,
-      native: false,
-      support: "partial"
+      native: true
     }
 
     local = %{
@@ -412,29 +411,35 @@ defmodule GaoSenseWeb.NativePanelTest do
       support: "local"
     }
 
-    template = %{partial | name: "template.reload", type: "inline"}
+    template =
+      %{top | name: "template.reload", type: "inline", native: false}
+      |> Map.put(:support, "partial")
+
     reference = hd(@catalog)
-    compat = %{@snapshot | actions: [@native, partial, local, reference, template]}
+    compat = %{@snapshot | actions: [@native, top, local, reference, template]}
     {:ok, socket} = NativePanel.update(%{compat: compat, active: true, error: nil}, socket)
 
     assert socket.assigns.filters == [
              {"all", "All", 5},
-             {"native", "Native", 1},
-             {"partial", "Partial", 2},
+             {"native", "Native", 2},
+             {"partial", "Partial", 1},
              {"local", "Local CLI", 1},
              {"catalog", "Catalog only", 1}
            ]
 
-    assert event(socket, "scope", %{"scope" => "partial"}).assigns.rows == [partial, template]
+    assert event(socket, "scope", %{"scope" => "partial"}).assigns.rows == [template]
     assert event(socket, "scope", %{"scope" => "local"}).assigns.rows == [local]
     assert event(socket, "scope", %{"scope" => "catalog"}).assigns.rows == [reference]
     html = render(socket)
     assert html =~ "Read interface.show.top"
     assert html =~ "Top hosts · 5 min"
+    assert html =~ "Host rates · 30 s"
+    assert event(socket, "top-recent", %{"name" => @native.name}) == socket
+    assert event(socket, "top-recent", %{"name" => top.name}).assigns.pending.name == top.name
     assert event(socket, "top-hosts", %{"name" => @native.name}) == socket
 
-    assert event(socket, "top-hosts", %{"name" => partial.name}).assigns.pending.name ==
-             partial.name
+    assert event(socket, "top-hosts", %{"name" => top.name}).assigns.pending.name ==
+             top.name
 
     assert html =~ "Read system.show.mbuf"
 
@@ -443,7 +448,7 @@ defmodule GaoSenseWeb.NativePanelTest do
       assert event(socket, "read", %{"name" => name}) == socket
     end
 
-    assert event(socket, "read", %{"name" => partial.name}).assigns.pending.name == partial.name
+    assert event(socket, "read", %{"name" => top.name}).assigns.pending.name == top.name
   end
 
   test "reads require a healthy active Configd view and a visible action", %{socket: socket} do

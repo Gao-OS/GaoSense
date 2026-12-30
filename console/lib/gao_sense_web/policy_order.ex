@@ -4,6 +4,8 @@ defmodule GaoSenseWeb.PolicyOrder do
   Report only complete coverage. Dynamic interface references are opaque.
   """
 
+  alias GaoSense.FirewallPlan
+
   def translations(plan), do: Map.new(~w(nat forwards), &{&1, check(plan, &1)})
 
   def check(plan, kind \\ "rules") do
@@ -24,14 +26,23 @@ defmodule GaoSenseWeb.PolicyOrder do
   end
 
   defp normalize(rule, aliases) do
-    # Outbound NAT matches all protocols. Forward matches are bound to the
-    # listening interface address. Only the result uses the target port.
     family = rule["family"] || "inet"
-    port = rule["port"] || "any"
+    ports = port_ranges(rule["port"], aliases)
 
     outcome =
-      rule["action"] ||
-        {values(aliases, rule["target"]), values(aliases, rule["target_port"])}
+      cond do
+        rule["action"] ->
+          rule["action"]
+
+        rule["target_port"] ->
+          # A covered subrange translates identically when its offset matches.
+          [{listen, _}] = ports
+          [{target, _}] = port_ranges(rule["target_port"], aliases)
+          {values(aliases, rule["target"]), target - listen}
+
+        true ->
+          {values(aliases, rule["target"]), Map.get(rule, "port_mode", "auto")}
+      end
 
     %{
       action: outcome,
@@ -40,11 +51,26 @@ defmodule GaoSenseWeb.PolicyOrder do
       protocol: rule["protocol"] || "any",
       source: address(rule["source"], family, aliases),
       destination: address(rule["destination"] || rule["interface"] <> "ip", family, aliases),
-      ports: if(port == "any", do: :any, else: MapSet.new(values(aliases, port)))
+      ports: ports,
+      source_ports: port_ranges(rule["source_port"], aliases)
     }
   end
 
   defp values(aliases, name), do: Map.get(aliases, name, [name])
+
+  defp port_ranges(name, _) when name in [nil, "any"], do: :any
+
+  defp port_ranges(name, aliases) do
+    # Combine consecutive spans so a range covered by adjacent members
+    # of a single alias is recognized without enumerating individual ports.
+    values(aliases, name)
+    |> Enum.map(&FirewallPlan.port_span/1)
+    |> Enum.sort()
+    |> Enum.reduce([], fn
+      {lo, hi}, [{first, last} | rest] when lo == last + 1 -> [{first, hi} | rest]
+      span, acc -> [span | acc]
+    end)
+  end
 
   defp address("any", _, _), do: :any
 
@@ -69,8 +95,7 @@ defmodule GaoSenseWeb.PolicyOrder do
   defp covers?(earlier, rule) do
     earlier.interface == rule.interface and earlier.family == rule.family and
       earlier.protocol in ["any", rule.protocol] and
-      (earlier.ports == :any or
-         (rule.ports != :any and MapSet.subset?(rule.ports, earlier.ports))) and
+      contains?(earlier.ports, rule.ports) and contains?(earlier.source_ports, rule.source_ports) and
       contains?(earlier.source, rule.source) and contains?(earlier.destination, rule.destination)
   end
 

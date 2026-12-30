@@ -1,4 +1,4 @@
-"""One fixed DHCPv6-PD server and two clients on three private QEMU streams."""
+"""Two DHCPv6-PD servers and two clients on four private QEMU streams."""
 
 from contextlib import ExitStack
 import os
@@ -15,6 +15,8 @@ def ip(text):
 
 CLIENT = bytes.fromhex("00030001020000000001")
 SERVER = bytes.fromhex("00030001020000000002")
+BACKUP_CLIENT = bytes.fromhex("00030001020000000003")
+BACKUP_SERVER = bytes.fromhex("00030001020000000004")
 MAC = bytes.fromhex("020000000042")
 LOCAL = ip("fe80::42")
 MULTICAST = ip("ff02::1:2")
@@ -77,19 +79,27 @@ def receive(stream, deadline, port):
 
 
 def grant(kind, payload, generation):
-    if len(payload) < 4 or payload[0] != kind:
+    if (len(payload) < 4 or payload[0] != kind or
+            (generation, kind) not in (("b", 1), ("b", 3), ("c", 5), ("ab01", 1), ("ab01", 3))):
         raise RuntimeError("wrong DHCPv6 exchange")
     request = options(payload[4:])
-    if request.get(1) != CLIENT or request.get(2) != (None if kind == 1 else SERVER):
+    client, server, iaid = ((BACKUP_CLIENT, BACKUP_SERVER, 8) if generation == "ab01"
+                            else (CLIENT, SERVER, 7))
+    if request.get(1) != client or request.get(2) != (None if kind == 1 else server):
         raise RuntimeError("unexpected delegation identity")
-    hint = ip("::" if kind == 1 else "2001:db8:b::")
-    ia = struct.pack("!III", 7, 0, 0)
+    if kind == 1:
+        hint = ip("::")
+    elif kind == 3:
+        hint = ip(f"2001:db8:{generation}::")
+    else:
+        hint = ip("2001:db8:b::")
+    ia = struct.pack("!III", iaid, 0, 0)
     if request.get(25) != ia + option(26, bytes(8) + b"\x38" + hint):
         raise RuntimeError("unexpected requesting router prefix hint")
-    prefix = struct.pack("!IIB", 240, 360, 56) + ip(f"2001:db8:{generation}::")
-    timers = struct.pack("!III", 7, 16 if generation == "b" else 180, 210)
-    return (bytes([2 if kind == 1 else 7]) + payload[1:4] + option(1, CLIENT) +
-            option(2, SERVER) + option(25, timers + option(26, prefix)))
+    prefix = struct.pack("!IIB", 275, 295, 56) + ip(f"2001:db8:{generation}::")
+    timers = struct.pack("!III", iaid, {"b": 40, "c": 45, "ab01": 240}[generation], 260)
+    return (bytes([2 if kind == 1 else 7]) + payload[1:4] + option(1, client) +
+            option(2, server) + option(25, timers + option(26, prefix)))
 
 
 def advertisement(data, generation, subnet, dns):
@@ -98,7 +108,8 @@ def advertisement(data, generation, subnet, dns):
     if data[6:8] != struct.pack("!H", 30):
         return False
     active = resolver = False
-    retiring = generation == "b"
+    previous = {"c": "b", "ab01": "c"}.get(generation)
+    retiring = previous is None
     tail = data[16:]
     while tail:
         if len(tail) < 2 or not 0 < tail[1] * 8 <= len(tail):
@@ -107,9 +118,11 @@ def advertisement(data, generation, subnet, dns):
         if opt[0] == 3 and len(opt) == 32 and opt[2] == 64 and opt[3] & 0xc0 == 0xc0:
             valid, preferred = struct.unpack("!II", opt[4:12])
             if opt[16:] == ip(f"2001:db8:{generation}:{subnet}::"):
-                active = 0 < preferred <= valid <= 280
-            elif generation == "c" and opt[16:] == ip(f"2001:db8:b:{subnet}::"):
+                active = 0 < preferred <= valid <= 275
+            elif previous and opt[16:] == ip(f"2001:db8:{previous}:{subnet}::"):
                 retiring = preferred == 0 and 0 < valid <= 20
+            else:
+                return False
         if opt[0] == 25 and opt[8:] == dns and opt[4:8] == struct.pack("!I", 20):
             resolver = True
     return active and retiring and resolver
@@ -127,21 +140,37 @@ class Links(ExitStack):
         stream.connect(os.path.join(self.directory, f"pd{port}.sock"))
         return stream
 
+    @staticmethod
+    def request(stream, port, deadline):
+        while True:
+            mac, src, tag, data = receive(stream, deadline, port)
+            if tag[0] == 17 and data[:4] == struct.pack("!HH", 546, 547):
+                return mac, src, data[8:]
+
     def exchange(self, vm, generation):
         if generation == "b":
             self.upstream = self.connect(4)
+            self.backup = self.connect(3)
             self.lans = [(n, self.connect(n)) for n in (5, 6)]
             vm.send("GS-UPSTREAM\r")
-        for kind in ((1, 3) if generation == "b" else (5,)):
-            deadline = time.monotonic() + self.limit + (35 if kind == 5 else 0)
-            while True:
-                mac, src, tag, data = receive(self.upstream, deadline, 4)
-                if tag[0] == 17 and data[:4] == struct.pack("!HH", 546, 547):
-                    packet = grant(kind, data[8:], generation)
-                    self.upstream.sendall(udp(mac, src, 547, packet))
-                    print(f"    Replied to DHCPv6 message {kind} for /56 generation {generation}", flush=True)
-                    break
-        if generation == "c":
+        stream, port = self.upstream, 4
+        if generation == "ab01":
+            _, _, payload = self.request(stream, port, time.monotonic() + self.limit + 55)
+            # The primary server fails to answer a valid renewal of C.
+            previous = options(payload[4:])
+            expected = struct.pack("!III", 7, 0, 0) + option(26, bytes(8) + b"\x38" + ip("2001:db8:c::"))
+            if (payload[0] != 5 or previous.get(1) != CLIENT or
+                    previous.get(2) != SERVER or previous.get(25) != expected):
+                raise RuntimeError("unexpected primary renewal before failover")
+            print("    Withholding the primary renewal and awaiting a fresh backup request", flush=True)
+            stream, port = self.backup, 3
+        for kind in ((5,) if generation == "c" else (1, 3)):
+            deadline = time.monotonic() + self.limit + (50 if kind == 5 else 0)
+            mac, src, payload = self.request(stream, port, deadline)
+            packet = grant(kind, payload, generation)
+            stream.sendall(udp(mac, src, 547, packet))
+            print(f"    Replied on vtnet{port} to DHCPv6 message {kind} for /56 generation {generation}", flush=True)
+        if generation != "b":
             vm.send("GS-RENEWED\r")
 
     def verify(self, vm, generation):

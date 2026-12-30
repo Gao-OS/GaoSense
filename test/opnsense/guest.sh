@@ -379,13 +379,6 @@ PY
 }
 check_pd_routes() {
     step "Testing live Kea prefix delegation on the isolated OPT3 subnet"
-    step "Starting the edit listener only for the delegated route check"
-    "$watchdog" onestop
-    echo 'gaosense_gateway_web_edits="YES"' >> /etc/rc.conf.d/gaosense_gateway
-    "$watchdog" onestart
-    wait_for test -S /var/run/gaosense-control/edit.sock
-    echo 'gaosense_gateway_enable="YES"' > /etc/rc.conf.d/gaosense_gateway
-    wait_for same_policy
     pins=/usr/local/etc/gaosense-pd.json
     test ! -e "$pins"
     gaosense-gateway pd_status >/dev/null
@@ -603,6 +596,15 @@ template_trials() (
     test "${#sha}" = 64
     gaosense-gateway profile_publish unbound "$sha" < /root/gs-trial.json >/dev/null
     rm /root/gs-trial.json
+    step "Checking Web authorization and rolling back an EEx trial through the edit socket"
+    grant=/var/run/gaosense-gateway/enable-template-web
+    test ! -e "$grant" && test ! -L "$grant" || exit 1
+    cat "$operator" "$secret" | client _gaosense template-disabled
+    printf '%s\n' template-web-v1 > "$grant"
+    cat "$operator" "$secret" | client _gaosense template-cancel
+    rm "$grant"
+    cat "$operator" "$secret" | client _gaosense template-disabled
+    check_dns 192.168.1.10
     rev=$(gaosense-gateway status | sed -n 's/.*"revision":\([0-9]*\).*/\1/p')
     test -n "$rev"
     for decision in timeout confirm; do
@@ -1035,6 +1037,13 @@ second)
     step "Verified persistent Unbound response after reboot"
     step "Verifying disabled edit listener after reboot"
     client _gaosense disabled
+    step "Starting the edit listener for service trials and delegated routes"
+    "$watchdog" onestop
+    echo 'gaosense_gateway_web_edits="YES"' >> /etc/rc.conf.d/gaosense_gateway
+    "$watchdog" onestart
+    wait_for test -S /var/run/gaosense-control/edit.sock
+    echo 'gaosense_gateway_enable="YES"' > /etc/rc.conf.d/gaosense_gateway
+    wait_for same_policy
     step "Checking the confirmed portable policy index after reboot"
     saved_pf=$(gaosense-gateway policy_history | /usr/local/bin/python3 -I -B -c '
 import sys, json

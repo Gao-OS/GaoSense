@@ -15,6 +15,8 @@ defmodule GaoSense.Configd.ReportSamplerTest do
           "",
           "pf\npf",
           "pf\nunknown",
+          "traffic",
+          "pf\ntraffic",
           "/tmp/policy",
           "pf\npolicy\nipsec\npools\nmonit\n",
           String.duplicate("a", 129)

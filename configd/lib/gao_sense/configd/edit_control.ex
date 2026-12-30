@@ -4,7 +4,7 @@ defmodule GaoSense.Configd.EditControl do
   have an interactive review screen. Neither the diagnostic socket nor this
   listener can submit raw PF text, file names, executable names or arbitrary rc actions.
   """
-  alias GaoSense.Configd.{ChangeAudit, Gateway, PFPreviewCLI, Socket}
+  alias GaoSense.Configd.{ChangeAudit, Gateway, PFPreviewCLI, ProfileGroups, Socket}
   import Bitwise, only: [band: 2]
 
   @directory "/var/run/gaosense-control"
@@ -125,6 +125,17 @@ defmodule GaoSense.Configd.EditControl do
     if Regex.match?(~r/\A[0-9a-f]{64}\z/, ticket),
       do: request.(args),
       else: {:error, :invalid_request}
+  end
+
+  defp dispatch(["template_review", group] = args, request, _) do
+    if ProfileGroups.template?(group), do: request.(args), else: {:error, :invalid_request}
+  end
+
+  defp dispatch(["template_apply", group, sha, token] = args, request, _) do
+    if ProfileGroups.template?(group) and
+         Enum.all?([sha, token], &Regex.match?(~r/\A[0-9a-f]{64}\z/, &1)),
+       do: request.(args),
+       else: {:error, :invalid_request}
   end
 
   defp dispatch(["status"] = args, request, _), do: request.(args)

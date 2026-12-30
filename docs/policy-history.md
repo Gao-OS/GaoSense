@@ -45,6 +45,34 @@ programs are visible for reference. Use `restore REV` to return to one of them
 when it is the immediate undo target. The watchdog revalidates all
 nonempty programs before loading them.
 
+## Portable port matching and translation
+
+The version 1 JSON draft can include optional fields for more specific
+matches. Omitted fields preserve existing behavior. Review compatibility
+before downgrading. Older releases reject the new fields and port ranges.
+
+| Collection | Optional fields | Defaults |
+| --- | --- | --- |
+| `rules` | `source_port` | `any` |
+| `nat` | `protocol`, `source_port`, `port` (destination), `port_mode` | `any`, `any`, `any`, `auto` |
+| `forwards` | `source_port` | `any` |
+
+Only TCP and UDP accept specific port matches. Write ports as decimal
+strings from `1` to `65535` without leading zeros. A range like `1000:1023`
+includes both ends. A port alias can combine up to 32 non-overlapping
+ports and ranges. Outbound NAT with `port_mode` set to `static` preserves
+the original source port. Check for collisions between clients sharing a
+translated address before enabling it.
+
+For a forward, `port` and `target_port` each require one port or one
+range, directly or through a single-value alias. Both sides must have
+equal length. Mapping `9440:9443` to `8440:8443` sends 9440 to 8440 and
+9443 to 8443. The compiler emits one ordered redirect per pair, capped
+at 64 per entry and 256 in total. The archive keeps the original entry
+and alias names. A separate inbound permit must match the translated
+destination and ports. This expansion is specific to portable JSON.
+The installed XML compiler still requires scalar forward ports.
+
 ## Independent alias library
 
 In **Changes → Firewall → Aliases**, finish any open row edit and choose

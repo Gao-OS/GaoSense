@@ -139,6 +139,30 @@ For Dnsmasq or Kea DHCPv4, set **DHCP domain name** to advertise a domain such a
 `lan.example.test` to clients. Leave it empty to omit the option. Review
 the draft and check the rendered configuration before saving or deploying.
 
+## Service trials
+
+Use **Manage → Service trials** to try a saved DNS, DHCP or router
+advertisement profile for up to one minute. First ask the gateway
+administrator to [authorize Web trials](templates.md#authorizing-web-trials)
+and enable each service. Keep an independent recovery console open.
+
+1. Select a service or ordered group and choose **Compare service files**.
+   Check each diff. Every saved profile must differ from the deployed file.
+   A new comparison replaces the previous Web review, which expires after
+   60 seconds.
+2. Choose **Start 60s trial** to activate the reviewed changes. The
+   watchdog starts a separate 60-second rollback timer before activation.
+   The countdown shows the approximate time left.
+3. Verify DNS answers, leases or router advertisements from a separate
+   client. Choose **Confirm changes** to keep the deployment or **Roll
+   back** to restore the previous files. If monitoring fails, only rollback
+   remains available in the view.
+
+Enter the separate change password at each step. Leaving the view discards
+the session's ticket. An unconfirmed trial expires automatically. Check
+**Manage → Audit log** and gateway status before retrying a lost response.
+Rolling back restores the running configuration and keeps the saved drafts.
+
 ## Dynamic IPv6
 
 In the delegated local console, open **Manage → Dynamic IPv6** with
@@ -316,11 +340,17 @@ lists affected fields before saving. Renaming an alias rewrites all of its
 references in the draft. Removing a referenced alias or changing it to an
 incompatible type or size fails validation.
 
+TCP and UDP filters and outbound NAT match source and destination ports.
+Use a single port, an inclusive range such as `8000:8010`, a port alias or
+`any`. The optional forward source port uses the same syntax. **Preserve
+original** keeps the source port during outbound NAT. Clients sharing an
+address can then compete for the same translated connection.
+
 Outbound NAT and forward targets accept an IPv4 host alias containing one
-address. Both forward ports also accept a single-value port alias. The order
-buttons show resolved targets and ports, while exported JSON retains alias
-names. Port forwarding does not create a pass rule. Review inbound filters
-against the translated destination and port.
+address. Forward one port or [map two equal-length ranges](policy-history.md#portable-port-matching-and-translation).
+The order buttons show resolved targets and ports, while exported JSON
+retains alias names. Include a separate inbound permit for the translated
+destination and port.
 
 The console checks outbound NAT and forward order separately. An earlier
 entry with a covering match can make a later translation redundant or send

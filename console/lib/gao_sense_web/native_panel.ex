@@ -134,13 +134,20 @@ defmodule GaoSenseWeb.NativePanel do
 
   def handle_event(event, %{"name" => name}, %{assigns: assigns} = socket)
       when is_binary(name) and
-             (event == "read" or (event == "top-hosts" and name == "interface.show.top")) do
+             (event == "read" or
+                (event in ["top-hosts", "top-recent"] and name == "interface.show.top")) do
     # The browser can only identify a row. Arguments and supported modes
     # originate on the server, independent of any other event parameters.
     with true <- assigns.available and Source.configd?() and is_nil(assigns.pending),
          %{} = action <- Enum.find(assigns.rows, &(&1.name == name)),
          true <- readable?(action) do
-      args = if event == "top-hosts", do: ["--hosts"], else: Map.get(@defaults, action.name, [])
+      args =
+        case event do
+          "top-hosts" -> ["--hosts"]
+          "top-recent" -> ["--recent"]
+          "read" -> Map.get(@defaults, action.name, [])
+        end
+
       ref = make_ref()
 
       parent = self()
@@ -281,6 +288,9 @@ defmodule GaoSenseWeb.NativePanel do
 
       :native ->
         case ActionRegistry.lookup(action.name) do
+          _ when action.name == "interface.show.top" ->
+            "Host rates require an operator traffic report"
+
           _ when action.name in @streams ->
             "5 samples · 1 s intervals"
 
@@ -322,6 +332,12 @@ defmodule GaoSenseWeb.NativePanel do
 
       :reads ->
         "Read only"
+
+      :transform ->
+        "Local transform"
+
+      :keygen ->
+        "Private key generation"
 
       kind when kind in [:network, :maintenance] ->
         if ActionRegistry.trial_gate?(action.name),
@@ -482,6 +498,18 @@ defmodule GaoSenseWeb.NativePanel do
             disabled={not @available or not is_nil(@pending)}
           >
             Top hosts · 5 min
+          </button>
+          <button
+            :if={action.name == "interface.show.top" and readable?(action)}
+            type="button"
+            class="native-read"
+            aria-label="Read operator-published host rates up to 30 seconds old"
+            phx-click="top-recent"
+            phx-value-name={action.name}
+            phx-target={@myself}
+            disabled={not @available or not is_nil(@pending)}
+          >
+            Host rates · 30 s
           </button>
           <button
             :if={@live and readable?(action) and ReportGroups.live?(action.name)}

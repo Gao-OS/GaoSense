@@ -29,6 +29,7 @@ defmodule GaoSense.Configd.Actions do
       "0ba34ebc7b4bdae9366228f2983c0dcf81f19c065bc8c4818de1f064239a96c5",
     "actions_dnsmasq.conf" => "220885fe3466af1b49ba4bf4b31c568728c6144805a563e9208cf5f2f24b768c",
     "actions_filter.conf" => "c5b01e56e341ad5118e4dbea9fcacdf60915047da78b78f3331f8123ad816e9b",
+    "actions_firmware.conf" => "bae2ab7272b3c9d5b1a514d3601a44bb189d95588e48f5769b806957a6d54005",
     "actions_hostwatch.conf" =>
       "3f3e3eade432b328781d63e523ca1f2104f6f5192b803181f12a28c5c53f61fb",
     "actions_ids.conf" => "3c00642e4d47a8ebf83f75a99b46506610b1ad4f94f4472616c4b70f4d920e64",

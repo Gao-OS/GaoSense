@@ -1,23 +1,50 @@
 defmodule GaoSense.Configd.WanDHCP6 do
   @moduledoc """
-  Directly connected DHCPv6 requesting router. One IA_PD, one configured
-  server DUID and a fixed prefix length. No executable hooks, relays,
+  Directly connected DHCPv6 requesting router. Each uplink has one IA_PD,
+  a configured server DUID and a fixed prefix length. No executable hooks, relays,
   address requests, DNS changes or server-selected interfaces.
   """
   import Bitwise
   alias GaoSense.Configd.{PFPlan, NetworkAdapter.IPv6}
 
   def config(bytes) do
-    {:ok,
-     %{
-       "wan" => wan,
-       "client" => client,
-       "server" => server,
-       "iaid" => id,
-       "aggregate" => pool,
-       "length" => width
-     } = m} = PFPlan.decode(bytes)
+    {:ok, data} = PFPlan.decode(bytes)
+    {:ok, parse(data)}
+  rescue
+    _ -> {:error, :invalid_parameters}
+  end
 
+  # A pair shares the LAN and service policy. Never use one provider's
+  # identity, prefix hint or delegated address space on the other link.
+  defp parse(%{"version" => 3, "upstreams" => [a, b]} = data)
+       when map_size(data) == 5 and map_size(a) == 6 and map_size(b) == 6 do
+    shared = data |> Map.take(~w(lans grace services)) |> Map.put("version", 2)
+    true = map_size(shared) == 4
+    primary = single(Map.merge(a, shared))
+    backup = single(Map.merge(b, shared))
+    true = primary.wan != backup.wan
+    true = {primary.client, primary.iaid} != {backup.client, backup.iaid}
+    true = Range.disjoint?(primary.range, backup.range)
+
+    %{
+      version: 3,
+      services: primary.services,
+      upstreams: [primary, backup]
+    }
+  end
+
+  defp parse(data), do: single(data)
+
+  defp single(
+         %{
+           "wan" => wan,
+           "client" => client,
+           "server" => server,
+           "iaid" => id,
+           "aggregate" => pool,
+           "length" => width
+         } = m
+       ) do
     {lo, hi, lo, bits} = IPv6.network(pool)
     true = bits in 32..64 and width in 48..64 and width >= bits
     true = lo >>> 125 == 1 or lo >>> 121 == 126
@@ -36,21 +63,18 @@ defmodule GaoSense.Configd.WanDHCP6 do
     true = length(names) == length(Enum.uniq(names))
     true = length(targets) == length(Enum.uniq_by(targets, & &1.subnet))
 
-    {:ok,
-     %{
-       wan: wan,
-       lans: targets,
-       grace: grace,
-       services: services,
-       version: m["version"],
-       iaid: id,
-       client: duid(client),
-       server: duid(server),
-       range: lo..hi,
-       width: width
-     }}
-  rescue
-    _ -> {:error, :invalid_parameters}
+    %{
+      wan: wan,
+      lans: targets,
+      grace: grace,
+      services: services,
+      version: m["version"],
+      iaid: id,
+      client: duid(client),
+      server: duid(server),
+      range: lo..hi,
+      width: width
+    }
   end
 
   defp downstream(%{"version" => 1, "lan" => lan, "subnet" => n} = m)
@@ -85,6 +109,7 @@ defmodule GaoSense.Configd.WanDHCP6 do
              {:ok, %{prefix: ^offered} = reply} <- query(3, cfg, offered, send_receive) do
           {:ok, reply}
         else
+          {:error, :timeout} -> {:error, :timeout}
           _ -> {:error, :no_binding}
         end
 
@@ -122,6 +147,9 @@ defmodule GaoSense.Configd.WanDHCP6 do
            send_receive.(packet) do
       decode(body, cfg, hint)
     else
+      # Only a receive deadline can trigger a switch. An unexpected
+      # datagram, malformed reply or rejected offer must never do so.
+      {:error, :timeout} when cfg.version == 3 -> {:error, :timeout}
       _ -> {:error, :no_binding}
     end
   rescue
@@ -199,12 +227,18 @@ defmodule GaoSense.Configd.WanDHCP6 do
 
         with :ok <- :socket.bind(sock, source) do
           exchange(cfg, lease, now, fn packet ->
-            with :ok <- :socket.sendto(sock, packet, dest, [], 500),
-                 {:ok,
-                  {%{port: 547, scope_id: ^index, addr: {first, _, _, _, _, _, _, _}}, bytes}}
-                 when first in 0xFE80..0xFEBF <-
-                   :socket.recvfrom(sock, 4097, [], 1800) do
-              {:ok, bytes}
+            with :ok <- :socket.sendto(sock, packet, dest, [], 500) do
+              case :socket.recvfrom(sock, 4097, [], 1800) do
+                {:ok, {%{port: 547, scope_id: ^index, addr: {first, _, _, _, _, _, _, _}}, bytes}}
+                when first in 0xFE80..0xFEBF ->
+                  {:ok, bytes}
+
+                {:error, :timeout} ->
+                  {:error, :timeout}
+
+                _ ->
+                  {:error, :no_binding}
+              end
             else
               _ -> {:error, :no_binding}
             end

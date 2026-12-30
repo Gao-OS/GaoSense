@@ -172,7 +172,7 @@ defmodule GaoSenseWeb.ServiceRecords do
 
   defp label(profiles, name), do: elem(List.keyfind(profiles, name, 0), 1)
 
-  defp warning(assigns) do
+  def warning(assigns) do
     ~H"""
     <div class="plan-error">
       <p :if={"unbound" in @services}>

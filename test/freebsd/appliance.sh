@@ -319,6 +319,18 @@ CHECK
   if /usr/local/sbin/gaosense-filter unbound.stats reset; then exit 1; fi
   /usr/local/sbin/gaosense-filter firmware.changelog.current | grep -qF '"26.7.1"'
   /usr/local/sbin/gaosense-filter auth.list.groups > /dev/null
+  exclude=/usr/local/opnsense/scripts/captiveportal/htdocs_default/exclude.list
+  test ! -e "$exclude"
+  echo 'private.txt' > "$exclude"
+  configd_eval _gaosense '
+    {:ok, {_, bytes}} = :zip.create(~c"portal.zip", [{~c"index.html", "changed"}, {~c"private.txt", "exclude"}], [:memory])
+    IO.puts(Base.encode64(bytes))
+  ' | /usr/local/sbin/gaosense-filter captiveportal.strip_template | grep -qF '"payload":"UEs'
+  rm "$exclude"
+  /usr/local/sbin/gaosense-filter system.reboot | grep -qF '"preview":true'
+  /usr/local/sbin/gaosense-filter system.reset_factory_defaults | grep -qF '"preview":true'
+  if /usr/local/sbin/gaosense-filter publish traffic; then exit 1; fi
+  if /usr/local/sbin/gaosense-filter system.halt apply; then exit 1; fi
   /usr/local/sbin/gaosense-filter dns.reload | grep -qF '"preview":true'
   /usr/local/sbin/gaosense-filter netflow.aggregate.repair | grep -qF '"databases":3'
   /usr/local/sbin/gaosense-filter interface.ping.start 22bdc2c9-195b-460a-8213-bee40b418802 | grep -qF '"configured":true'
@@ -600,7 +612,7 @@ check_console delegated
 wait "$gateway_job" || failed=1
 test "$failed" -eq 0
 pkg delete -y os-gaosense
-for report in pf policy unbound gateways bpf ipsec pools spd tunnels wireguard openvpn monit monitor netflow shaper syslog zfs states fingerprints internal tables activity events queries; do
+for report in pf policy unbound gateways bpf ipsec pools spd tunnels wireguard openvpn monit monitor netflow shaper syslog zfs states fingerprints internal tables activity events queries traffic; do
   test ! -e "/var/run/gaosense-reports-$report.json"
 done
 test ! -e /usr/local/sbin/gaosense-gateway

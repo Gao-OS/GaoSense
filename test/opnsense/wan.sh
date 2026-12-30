@@ -18,7 +18,7 @@ wan_setup() {
     reload
     check_hooks 1
     empty_anchor
-    step "Preparing only the three private IPv6 hubs"
+    step "Preparing only the four private IPv6 hubs"
     /usr/local/etc/rc.d/dnsmasq stop
     # On this fresh Nano disk the original WAN is vtnet0 or vtnet1.
     # The factory rtsold hook can start dhcp6c after RATIMEOUT, even if
@@ -32,7 +32,7 @@ wan_setup() {
     if pgrep -x dhcp6c >/dev/null; then pkill -TERM -x dhcp6c; fi
     wait_for wan_client_idle
     if pgrep -x radvd >/dev/null; then /usr/local/sbin/pluginctl -s radvd stop; fi
-    for port in 4 5 6; do
+    for port in 3 4 5 6; do
         dev=vtnet$port
         ifconfig "$dev" | grep -qF "ether 52:54:00:12:00:0$((port+1))"
         ifconfig "$dev" up
@@ -43,8 +43,8 @@ wan_setup() {
     done
     sysctl net.inet6.ip6.forwarding=1 >/dev/null
     pfctl -a gaosense -f - <<'PF'
-pass quick on { vtnet4 vtnet5 vtnet6 } inet6 proto ipv6-icmp all no state
-pass quick on { vtnet4 vtnet5 vtnet6 } inet6 proto udp from any port { 546 547 } to any port { 546 547 } no state
+pass quick on { vtnet3 vtnet4 vtnet5 vtnet6 } inet6 proto ipv6-icmp all no state
+pass quick on { vtnet3 vtnet4 vtnet5 vtnet6 } inet6 proto udp from any port { 546 547 } to any port { 546 547 } no state
 PF
     /usr/local/bin/python3 -I -B - "$xml" <<'PY'
 import sys
@@ -52,7 +52,7 @@ from xml.etree import ElementTree as ET
 tree = ET.parse(sys.argv[1])
 ports = tree.find("interfaces")
 ports.clear()
-for name, device in (("wan", "vtnet4"), ("lan", "vtnet5"), ("opt1", "vtnet6")):
+for name, device in (("wan", "vtnet4"), ("lan", "vtnet5"), ("opt1", "vtnet6"), ("opt2", "vtnet3")):
     node = ET.SubElement(ports, name)
     ET.SubElement(node, "enable").text = "1"
     ET.SubElement(node, "if").text = device
@@ -79,7 +79,7 @@ PY
     wait_for guard_ready
     gaosense-gateway wan_drain | grep -qF '"status":"paused"'
     step "Checking downstream link local addresses and exclusive listeners"
-    for dev in vtnet4 vtnet5 vtnet6; do
+    for dev in vtnet3 vtnet4 vtnet5 vtnet6; do
         ifconfig "$dev" | grep -F 'inet6 fe80:' | grep -Ev 'tentative|duplicated|detached|deprecated' >/dev/null
     done
     if pgrep -x kea-dhcp6 >/dev/null || pgrep -x radvd >/dev/null; then exit 1; fi
@@ -87,10 +87,13 @@ PY
     if sockstat -6 -l -P udp -p 547 | grep -q 'udp6'; then exit 1; fi
     test ! -e "$cfg"
     cat > "$cfg" <<'JSON'
-{"version":2,"wan":"vtnet4","iaid":7,"aggregate":"2001:db8::/32","length":56,
+{"version":3,"grace":300,"services":true,
  "lans":[{"lan":"vtnet5","subnet":19},{"lan":"vtnet6","subnet":20}],
- "grace":200,"services":true,"client":"00:03:00:01:02:00:00:00:00:01",
- "server":"00:03:00:01:02:00:00:00:00:02"}
+ "upstreams":[
+  {"wan":"vtnet4","iaid":7,"aggregate":"2001:db8::/40","length":56,
+   "client":"00:03:00:01:02:00:00:00:00:01","server":"00:03:00:01:02:00:00:00:00:02"},
+  {"wan":"vtnet3","iaid":8,"aggregate":"2001:db8:ab00::/40","length":56,
+   "client":"00:03:00:01:02:00:00:00:00:03","server":"00:03:00:01:02:00:00:00:00:04"}]}
 JSON
 }
 
@@ -114,9 +117,9 @@ wan_health() {
 
 wan_renumbered() (
     # Read only the bounded summary, never the lease identity or XML.
-    for n in $(jot "$attempts"); do
+    for n in $(jot "$((attempts + 55))"); do
         if status=$(gaosense-gateway wan_status); then
-            if printf '%s\n' "$status" | grep -qF '2001:db8:c:13::1/64'; then return 0; fi
+            if printf '%s\n' "$status" | grep -qF "2001:db8:$1:13::1/64"; then return 0; fi
             if [ $((n % 5)) = 1 ]; then
                 summary=$(printf '%s\n' "$status" | /usr/local/bin/python3 -I -B -c '
 import json, sys, time
@@ -147,7 +150,9 @@ def addresses(g):
     return {"2001:db8:"+g+":"+s+"::1/64" for s in ("13","14")}
 assert data["status"] == "bound" and data["services"]
 assert {r["address"] for r in data["lans"]} == addresses(gen)
-assert {r["address"] for r in data["deprecated"]} == (addresses("b") if gen == "c" else set())
+assert data["upstream"] == ("backup" if gen=="ab01" else "primary")
+previous = {"c":"b","ab01":"c"}.get(gen)
+assert {r["address"] for r in data["deprecated"]} == (addresses(previous) if previous else set())
 ' "$1"
     step "Observe both LANs $1"
     read -r ack
@@ -176,11 +181,14 @@ wan_sample() {
 }
 
 wan_soak() {
-    step "Sampling live watchdog and both downstream services for one minute"
+    step "Sampling live watchdog and both downstream services for two minutes"
     : >/tmp/gs-wan.samples
-    for sample in $(jot 13); do
-        if [ "$sample" -gt 1 ]; then sleep 5; fi
-        wan_health c
+    due=$(date +%s)
+    for sample in $(jot 25); do
+        delay=$((due - $(date +%s)))
+        if [ "$delay" -gt 0 ]; then sleep "$delay"; fi
+        due=$((due + 5))
+        wan_health ab01
         wan_sample
     done
     result=$(awk '
@@ -188,7 +196,7 @@ wan_soak() {
         $1 != pid {exit 1}
         {if ($2>mr) mr=$2; if ($3>mf) mf=$3}
         END {
-            if (NR!=13 || $2>rss+65536 || $3>fds+24) exit 1
+            if (NR!=25 || $2>rss+65536 || $3>fds+24) exit 1
             printf "Watchdog RSS KiB %d to %d peak %d descriptors %d to %d peak %d", rss,$2,mr,fds,$3,mf
         }' /tmp/gs-wan.samples)
     step "$result"
@@ -222,7 +230,7 @@ dynamic_wan() (
         wan_client_idle || step "UDP 546 or stock client in use"
         if ! pfctl -a gaosense -sr | grep -q vtnet4; then step "Missing WAN PF rules"; fi
         if [ "$(sha256 -q "$xml")" != "$before" ]; then step "Guest XML changed"; fi
-        for dev in vtnet4 vtnet5 vtnet6; do
+        for dev in vtnet3 vtnet4 vtnet5 vtnet6; do
             n=$(ifconfig "$dev" | awk '$1=="inet6" && $2 ~ /^fe80:/ {n++} END {print n+0}')
             step "$dev has $n link local addresses"
         done
@@ -234,11 +242,20 @@ dynamic_wan() (
     wan_check b
     step "WAN exchange c"
     # The lease response precedes DAD and the service transaction.
-    wan_renumbered
+    wan_renumbered c
     read -r ack
     test "$ack" = GS-RENEWED
     wan_check c
     step "Verified coordinated renumbering across two LANs"
+    step "WAN exchange ab01"
+    wan_renumbered ab01
+    read -r ack
+    test "$ack" = GS-RENEWED
+    wan_check ab01
+    for dev in vtnet5 vtnet6; do
+        if ifconfig "$dev" | grep -qF 'inet6 2001:db8:b:'; then exit 1; fi
+    done
+    step "Verified automatic PD failover and retirement across both LANs"
     wan_soak
     step "Killing the writer with no upstream replies"
     wan_restart

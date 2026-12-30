@@ -27,7 +27,7 @@ rows = Actions.summary(definitions)
 true = Enum.all?(rows, &ActionRegistry.valid?/1)
 
 counts = Enum.frequencies_by(rows, &ActionRegistry.support/1)
-%{native: 159, partial: 4, local: 174, catalog: 22} = counts
+%{native: 160, partial: 3, local: 185, catalog: 11} = counts
 IO.inspect(counts, label: "OPNsense 26.7 core release (359 actions)")
 
 # Every registered name present in stock core must match its reviewed contract.
@@ -57,7 +57,7 @@ guarded =
     entry.source
   end
 
-54 = length(guarded)
+59 = length(guarded)
 
 for name <- ~w(wireguard.restart ids.reload ids.update captiveportal.set.session_restrictions) do
   row = definitions[name]

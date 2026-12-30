@@ -7,6 +7,7 @@ alias GaoSense.Configd.{ActionRegistry, Client}
 
 # Live rates are a local operator read. The socket has no capture mode.
 {:error, :invalid_parameters} = Client.invoke("interface.show.top", ["--live", "lan"])
+{:error, :unavailable} = Client.invoke("interface.show.top", ["--recent"])
 
 sockets = fn %{
                "total" => total,

@@ -12,7 +12,7 @@ towards clients served by a local Kea6 instance see
 Use an independent management connection and a trusted, directly connected
 DHCPv6 server. Check the server DUID with the operator of that server.
 A DUID selects a peer and provides no authentication. The configuration
-also limits eligible prefixes to one aligned aggregate. Use the smallest
+also limits eligible prefixes to one aligned aggregate per provider. Use the smallest
 aggregate that covers the expected delegations.
 
 1. Assign distinct Ethernet devices in OPNsense. Enable each port and leave
@@ -24,14 +24,14 @@ aggregate that covers the expected delegations.
    global and ULA addresses, overlapping routes and local DHCPv6 pools off
    the assigned /64s. Each port must have a distinct MAC address.
 3. Configure forwarding, an upstream route and packet filtering separately.
-   Version 1 and version 2 with services disabled only number the gateway
-   interfaces. For stateless DHCPv6, SLAAC and DNS in version 2, follow the
+   Version 1 and later versions with services disabled only number the gateway
+   interfaces. For stateless DHCPv6, SLAAC and DNS in versions 2 and 3, follow the
    [WAN services guide](wan-services.md) first. Keep static
    [Kea6 and radvd deployments](service-ipv6.md) separate.
 
 ## Configure the client
 
-No client runs by default. As root, use a regular file with mode 0600 and
+No client runs by default. As root, use a regular file of at most 4096 bytes with mode 0600 and
 one hard link, owned by root. Stage it privately in the same directory, then
 rename it to /usr/local/etc/gaosense-wan-pd.json. The parent must be owned
 by root with no group or other write access. Replace the example devices,
@@ -90,6 +90,54 @@ Set grace to an integer from 0 to 300 seconds. Zero removes predecessors
 immediately after a successful change. Set services to true only after
 preparing the service group. Allow more than 40 seconds of remaining
 preferred lifetime for activation and aim for 300 seconds or more.
+
+## Primary and backup
+
+Version 3 accepts exactly two directly connected providers in priority order.
+Assign the first device to WAN and the second to a dedicated, enabled OPT port.
+Use different devices from the downstream LANs. Follow the same prerequisites
+on both links, including packet filtering. The client DUID and IAID pair
+must differ between providers, and their aggregates must be disjoint.
+The LAN mapping, grace period and service policy apply to both providers.
+Every subnet must fit both delegated prefix lengths.
+
+~~~json
+{
+  "version": 3,
+  "upstreams": [
+    {
+      "wan": "igb0", "iaid": 7,
+      "client": "00:03:00:01:02:00:00:00:00:01",
+      "server": "00:03:00:01:02:00:00:00:00:02",
+      "aggregate": "2001:db8:100::/48", "length": 56
+    },
+    {
+      "wan": "igb3", "iaid": 8,
+      "client": "00:03:00:01:02:00:00:00:00:03",
+      "server": "00:03:00:01:02:00:00:00:00:04",
+      "aggregate": "2001:db8:200::/48", "length": 56
+    }
+  ],
+  "grace": 120, "services": false,
+  "lans": [{"lan": "igb1", "subnet": 19}, {"lan": "igb2", "subnet": 20}]
+}
+~~~
+
+The writer starts with the primary. A down link, missing usable link-local
+address or receive timeout during acquisition or renewal can trigger one fresh solicitation on
+the other device. It rechecks local authorization before switching. The new
+exchange never presents the first link's lease. A valid explicit withdrawal
+drains the binding. Conflicting assignments, a busy socket, invalid replies and
+failed service activation do not trigger failover.
+
+A healthy backup remains selected until failure, lease expiry or a fresh
+start. The bound status and Dynamic IPv6 page show `primary` or `backup`.
+To retry the primary deliberately, drain the binding and refresh. This
+interrupts service. The mechanism does not monitor Internet reachability,
+change routing policy, install a default route or preserve existing flows.
+Configure upstream routing and filtering independently for both prefixes.
+
+## Checking the client
 
 The first check runs after five seconds and subsequent checks ten seconds
 after completion. A running watchdog can pick up the file on its next check.

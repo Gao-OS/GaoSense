@@ -1,9 +1,10 @@
 # EEx templates and service trials
 
-Only the local gateway watchdog can start a timed trial of the five compiled
-service templates. The Configd template actions and `gaosense-template`
-operate on private rc files. All three paths leave installed Jinja templates
-and boot policy alone.
+The gateway watchdog runs timed trials of five compiled service templates.
+Start a trial from the root CLI or through a separately authorized local
+Web console. The Configd template actions and `gaosense-template` operate on
+private rc files. These paths leave installed Jinja templates and boot
+policy alone.
 
 ## Timed service deployment
 
@@ -52,6 +53,31 @@ If a service has drifted or restoration cannot be verified, `recovery_required`
 blocks additional trials. Preserve the journals and inspect the services
 locally. A rollback cannot recall leases or advertisements already received
 by clients.
+
+### Authorizing Web trials
+
+With [Web approvals](../opnsense/sysutils/gaosense#web-approvals) enabled
+and the service prerequisites above met, root can grant access by creating
+`/var/run/gaosense-gateway/enable-template-web`. Use a regular root-owned
+mode 0600 file with one hard link inside the root-owned mode 0700 watchdog
+directory. Its exact contents are `template-web-v1` and a single LF.
+Remove the file when finished. The grant is independent of WAN and PD
+permissions. It also gates reading service files through this trial view.
+
+Open [Manage → Service trials](console.md#service-trials). Each comparison
+replaces the watchdog's last Web review. The one-use proof expires after
+60 seconds and binds the ordered group, gateway revision, digest and
+permission file. An activation attempt consumes the proof. The watchdog
+rebuilds the plan and rechecks authorization before staging. Replacing or
+removing the grant invalidates the review and blocks confirmation.
+An authorized operator can still roll back a pending Web trial.
+
+The edit socket accepts `template_review` and `template_apply` with the
+change password. The CLI's `template_plan` and `template_trial` remain
+local to root. Each channel can confirm or cancel only its own service
+trials. Neither the proof nor the trial ticket is included in the page,
+history or audit log. Losing the session leaves automatic rollback in
+effect for any unconfirmed trial.
 
 ## Installed template inventory
 

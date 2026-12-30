@@ -21,6 +21,10 @@ defmodule GaoSenseWeb.WanPanel do
               <dt>Last check</dt>
               <dd>{timestamp(@report.checked_at)}</dd>
             </div>
+            <div :if={@report.upstream}>
+              <dt>Active uplink</dt>
+              <dd>{String.capitalize(@report.upstream)}</dd>
+            </div>
             <div :if={@report.renew_at}>
               <dt>Renewal</dt>
               <dd>{timestamp(@report.renew_at)}</dd>
@@ -38,6 +42,9 @@ defmodule GaoSenseWeb.WanPanel do
               <dd>{if @report.controls, do: "Operator controls", else: "Read only"}</dd>
             </div>
           </dl>
+          <p :if={@report.upstream == "backup"}>
+            The backup is delegating prefixes. Check the upstream route separately.
+          </p>
           <p :if={@report.services}>
             The managed group includes gateway AAAA records in Unbound, stateless Kea DHCPv6 and router advertisements. Verify service health separately.
           </p>

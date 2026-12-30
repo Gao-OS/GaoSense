@@ -173,7 +173,8 @@ defmodule GaoSense.Configd.PFPlanTest do
           {"aliases", "name", ["__hidden", "wan", "wanip", "any", "a\nb"], :invalid_alias},
           {"aliases", "values", [[], ["192.0.2.1/24"], ["192.0.2.0/24", "192.0.2.0/24"]],
            :invalid_alias},
-          {"rules", "port", ["0", "01", "65536", "inside", "1:5"], :invalid_rule},
+          {"rules", "port", ["0", "01", "65536", "inside", "5:1", "1:1", "1-5", "0:2", "1:65536"],
+           :invalid_rule},
           {"rules", "protocol", ["any", "sctp"], :invalid_rule},
           {"rules", "source", ["not_found", "mgmt", "::1", "wan\n"], :invalid_rule},
           {"nat", "target", ["wan", "lanip", "igb0", "0.0.0.0/0"], :invalid_nat},
@@ -183,5 +184,110 @@ defmodule GaoSense.Configd.PFPlanTest do
       plan = put_in(@plan, [kind, Access.at(0), key], value)
       assert {:error, ^reason} = FirewallPlan.validate(plan)
     end
+  end
+
+  test "typed port spans survive review, alias refresh, SNAT and scalar redirect expansion" do
+    plan =
+      @translated
+      |> put_in(["aliases", Access.at(4), "values"], ["9443:9445"])
+      |> put_in(["aliases", Access.at(5), "values"], ["8443:8445"])
+      |> update_in(
+        ["aliases"],
+        &(&1 ++ [%{"name" => "Clients", "type" => "port", "values" => ["4000:4010", "5000"]}])
+      )
+      |> update_in(["rules", Access.at(2)], &Map.put(&1, "source_port", "Clients"))
+      |> update_in(
+        ["nat", Access.at(0)],
+        &Map.merge(&1, %{
+          "protocol" => "udp",
+          "source_port" => "Clients",
+          "port" => "53",
+          "port_mode" => "static"
+        })
+      )
+      |> update_in(["forwards", Access.at(0)], &Map.put(&1, "source_port", "Clients"))
+
+    assert {:ok, %{content: pf}} = PFPreviewCLI.build(@xml, JSON.encode!(plan))
+    assert {:ok, %{policy: ^plan}} = PFPreviewCLI.editable(@xml, pf)
+
+    assert pf =~
+             "nat on igb3 inet proto udp from 192.168.1.0/24 port { 4000:4010 5000 } to any port 53 -> 192.0.2.1 static-port"
+
+    assert pf =~
+             "pass in quick on igb3 inet proto tcp from 192.0.2.9 port { 4000:4010 5000 } to 192.168.1.2 port 8443:8445"
+
+    lines = Enum.filter(String.split(pf, "\n"), &String.starts_with?(&1, "rdr "))
+
+    assert lines ==
+             (for i <- 0..2 do
+                "rdr on igb3 inet proto tcp from any port { 4000:4010 5000 } to (igb3) port #{9443 + i} -> 192.168.1.2 port #{8443 + i}"
+              end)
+
+    [filters, outbound, forward] = GaoSense.AliasCatalog.usages(plan, "Clients")
+
+    assert Enum.map([filters, outbound, forward], & &1.fields) ==
+             List.duplicate(["source_port"], 3)
+
+    assert {:error, :invalid_forward} =
+             GaoSense.AliasCatalog.replace(
+               plan,
+               put_in(plan["aliases"], [Access.at(4), "values"], ["9443:9444"])
+             )
+  end
+
+  test "a range must be canonical, disjoint and single-valued for a mapping" do
+    for bad <- [
+          ["1:4", "4"],
+          ["5:7", "1:6"],
+          ["03:07"],
+          ["1:65536"],
+          ["5:3"],
+          ["80:80"],
+          ["80-90"],
+          ["80:81:82"],
+          ["80:81\n"],
+          [nil],
+          ["any"]
+        ] do
+      assert {:error, :invalid_alias} =
+               FirewallPlan.validate(
+                 put_in(@translated, ["aliases", Access.at(4), "values"], bad)
+               )
+    end
+
+    for {section, key, bad, error} <- [
+          {"rules", "source_port", "inside", :invalid_rule},
+          {"rules", "source_port", "1:2\n", :invalid_rule},
+          {"nat", "source_port", "100", :invalid_nat},
+          {"nat", "protocol", "icmp", :invalid_nat},
+          {"nat", "port", "mgmt", :invalid_nat},
+          {"nat", "port_mode", "static-port", :invalid_nat},
+          {"forwards", "port", "80:81", :invalid_forward},
+          {"forwards", "source_port", "0", :invalid_forward}
+        ] do
+      assert {:error, ^error} =
+               FirewallPlan.validate(put_in(@translated, [section, Access.at(0), key], bad))
+    end
+  end
+
+  test "translation expansion is bounded per forward and across the entire policy" do
+    [forward] = @plan["forwards"]
+    span = %{forward | "port" => "1:64", "target_port" => "65472:65535"}
+
+    assert {:ok, %{"forwards" => expanded}} =
+             FirewallPlan.bind(%{@plan | "forwards" => List.duplicate(span, 4)})
+
+    assert length(expanded) == 256
+
+    assert {:error, :too_large} =
+             FirewallPlan.validate(%{@plan | "forwards" => List.duplicate(span, 5)})
+
+    assert {:error, :invalid_forward} =
+             FirewallPlan.validate(%{
+               @plan
+               | "forwards" => [
+                   %{span | "port" => "1:65", "target_port" => "65471:65535"}
+                 ]
+             })
   end
 end

@@ -49,7 +49,10 @@ defmodule GaoSenseWeb.PolicyDraft do
           do: name
 
     single_ports =
-      for %{"type" => "port", "name" => name, "values" => [_]} <- plan["aliases"], do: name
+      for %{"type" => "port", "name" => name, "values" => [value]} <- plan["aliases"],
+          {lo, hi} <- [GaoSense.FirewallPlan.port_span(value)],
+          hi - lo < 64,
+          do: name
 
     %{
       addresses: ["any"] ++ endpoints ++ addresses,

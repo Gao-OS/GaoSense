@@ -40,9 +40,9 @@ def qemu_args(kvm, wan=False):
         "-device", "virtio-net-pci,netdev=wan,mac=52:54:00:12:00:02",
     ]
     # Separate hubs. Preserve PCI order across boots. The dynamic WAN
-    # scenario alone adds peers for vtnet4 (upstream), vtnet5 and vtnet6.
+    # scenario alone adds peers for vtnet3/4 (upstreams), vtnet5 and vtnet6.
     if wan:
-        for n in (4, 5, 6):
+        for n in (3, 4, 5, 6):
             args.extend([
                 "-netdev", f"stream,id=pd{n},server=on,addr.type=unix,addr.path=pd{n}.sock",
                 "-netdev", f"hubport,id=pdprobe{n},hubid={n + 1},netdev=pd{n}",
@@ -119,15 +119,15 @@ def guest(vm, phase, directory, kvm, links=None):
             client = re.fullmatch(r"DHCP client on vtnet([01])(?: remaining ([0-9]+))?", label)
             if label == "Unconfirmed LAN alias present for power cut":
                 armed = True
-            if links and label in ("WAN exchange b", "WAN exchange c"):
+            if links and label in ("WAN exchange b", "WAN exchange c", "WAN exchange ab01"):
                 try:
-                    links.exchange(vm, label[-1])
+                    links.exchange(vm, label.split()[-1])
                 except (TimeoutError, RuntimeError):
                     # Drain a guest-side failure marker before filtering diagnostics.
                     vm.expect([r"\nGS-ERROR\r*\n", pexpect.TIMEOUT], timeout=2)
                     raise
-            if links and label in ("Observe both LANs b", "Observe both LANs c"):
-                links.verify(vm, label[-1])
+            if links and label in ("Observe both LANs b", "Observe both LANs c", "Observe both LANs ab01"):
+                links.verify(vm, label.split()[-1])
             if label == "Observe managed router advertisement":
                 observe_ra(os.path.join(directory, "ra.sock"), kvm)
                 print("    Verified managed RA, on-link /64, RDNSS and lifetimes", flush=True)

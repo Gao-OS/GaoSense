@@ -10,6 +10,7 @@ defmodule GaoSenseWeb.WanOverview do
     :status,
     :checked_at,
     :renew_at,
+    :upstream,
     :expires,
     :services,
     :controls,
@@ -37,10 +38,12 @@ defmodule GaoSenseWeb.WanOverview do
           "sha256" => digest
         } = data
       )
-      when map_size(data) == 9 and is_boolean(services) and is_boolean(controls) and
+      when map_size(data) in [9, 10] and is_boolean(services) and is_boolean(controls) and
              (is_nil(checked) or checked in @unix) and is_list(current) and length(current) <= 4 and
              is_list(old) and length(old) <= 4 do
     true = valid_response?(args, status) and digest?(digest)
+    upstream = data["upstream"]
+    true = map_size(data) == 9 or (status == "bound" and upstream in ~w(primary backup))
     lans = Enum.map(current, &row/1)
     deprecated = Enum.map(old, &row/1)
 
@@ -60,6 +63,7 @@ defmodule GaoSenseWeb.WanOverview do
        status: status,
        checked_at: checked,
        renew_at: renewal,
+       upstream: upstream,
        expires: expiry,
        services: services,
        controls: controls,

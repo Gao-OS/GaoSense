@@ -30,10 +30,17 @@ defmodule GaoSense.Configd.Executor do
         scope ->
           %{mode: ^scope, handler: handler} = ActionRegistry.lookup(name)
 
-          if handler == :published do
-            GaoSense.Configd.Published.invoke(name, args, catalog.imported_at, xml_id)
-          else
-            dispatch(handler, name, args, catalog, Path.dirname(path))
+          cond do
+            name == "interface.show.top" and args == ["--recent"] ->
+              if Settings.status(Settings).counters,
+                do: GaoSense.Configd.Published.invoke(name, [], catalog.imported_at, xml_id),
+                else: {:error, :unavailable}
+
+            handler == :published ->
+              GaoSense.Configd.Published.invoke(name, args, catalog.imported_at, xml_id)
+
+            true ->
+              dispatch(handler, name, args, catalog, Path.dirname(path))
           end
       end
     else

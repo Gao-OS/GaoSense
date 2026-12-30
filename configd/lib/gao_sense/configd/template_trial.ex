@@ -9,6 +9,7 @@ defmodule GaoSense.Configd.TemplateTrial do
     Import,
     LiveCommand,
     NetworkConfig,
+    PrivateFiles,
     ProfileDeploy,
     ProfileGroups,
     ProfileStore
@@ -60,6 +61,62 @@ defmodule GaoSense.Configd.TemplateTrial do
   end
 
   def prepare(_, _), do: {:error, :denied}
+
+  def reviewed(s, group, sha) do
+    case prepare(s, group) do
+      {:ok, %{"address" => ^sha} = op, plans, _} -> {:ok, op, plans}
+      {:ok, _, _, _} -> {:error, :stale_preview}
+      error -> error
+    end
+  end
+
+  # The preview digest is public to an operator. A separate proof is issued
+  # only to this LiveView, expires in memory and never enters the journal.
+  def review(s, group) do
+    with {:ok, marker} <- grant(s),
+         {:ok, _, _, preview} <- prepare(s, group),
+         {:ok, ^marker} <- grant(s) do
+      token = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
+      proof = {group, preview.sha256, digest(token), preview.revision, marker, now() + 60_000}
+      {:ok, Map.put(preview, :review, token), proof}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :denied}
+    end
+  end
+
+  def authorize(s, proof, group, sha, token) do
+    with {^group, ^sha, expected, rev, marker, deadline} <- proof,
+         true <- rev == s.record.revision and now() < deadline,
+         true <- is_binary(token) and :crypto.hash_equals(expected, digest(token)),
+         {:ok, ^marker} <- grant(s) do
+      {:ok, Integer.to_string(rev), marker}
+    else
+      _ -> {:error, :stale_preview}
+    end
+  end
+
+  defp now, do: System.monotonic_time(:millisecond)
+
+  defp grant(%{path: journal, profiles: %{uid: uid}}) do
+    dir = Path.dirname(journal)
+    path = Path.join(dir, "enable-template-web")
+
+    with {:ok, %{type: :directory, uid: ^uid, mode: mode}} <- File.lstat(dir),
+         0o700 <- Bitwise.band(mode, 0o7777),
+         {:ok, %{inode: inode, ctime: ctime}} <- File.lstat(path),
+         {:ok, "template-web-v1\n"} <- PrivateFiles.read(path, uid, 32),
+         {:ok, %{inode: ^inode, ctime: ^ctime}} <- File.lstat(path) do
+      {:ok, {inode, ctime}}
+    else
+      _ -> {:error, :denied}
+    end
+  end
+
+  defp grant(_), do: {:error, :denied}
+
+  defp permitted?(%{template_grant: nil}), do: true
+  defp permitted?(s), do: grant(s) == {:ok, s.template_grant}
 
   defp hash(term), do: digest(:erlang.term_to_binary(term, [:deterministic]))
   defp sha?(value), do: is_binary(value) and Regex.match?(~r/\A[a-f0-9]{64}\z/, value)
@@ -115,7 +172,8 @@ defmodule GaoSense.Configd.TemplateTrial do
   end
 
   defp current?(s, op) do
-    with {:ok, xml} <- NetworkConfig.snapshot(s.source),
+    with true <- permitted?(s),
+         {:ok, xml} <- NetworkConfig.snapshot(s.source),
          true <- digest(xml) == op["before"],
          {:ok, drafts} <- ProfileStore.candidates(s.profiles, names(op), xml) do
       catalog(s, names(op)) == {:ok, op["catalog"]} and
@@ -128,8 +186,10 @@ defmodule GaoSense.Configd.TemplateTrial do
   def stage(s, plans, valid) do
     op = s.record.pending
 
+    authorized = fn -> valid.() and permitted?(s) end
+
     with true <- current?(s, op) and valid.(),
-         :ok <- ProfileDeploy.bundle_stage(s.profiles, plans, valid),
+         :ok <- ProfileDeploy.bundle_stage(s.profiles, plans, authorized),
          true <- current?(s, op) and valid.() do
       :ok
     else

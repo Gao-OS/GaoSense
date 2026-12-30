@@ -60,7 +60,7 @@ defmodule GaoSense.Configd.Gateway do
       do: GenServer.call(pid, {{verb, :crypto.hash(:sha256, ticket)}, now(), origin}, 175_000)
 
   def request(pid, [verb | _] = args, origin)
-      when verb in ~w(profile_deploy batch_deploy profile_preview batch_preview bundle_plan bundle_trial template_plan template_trial drain pd_refresh pd_drain wan_refresh wan_drain wan_apply pd_overview pd_apply),
+      when verb in ~w(profile_deploy batch_deploy profile_preview batch_preview bundle_plan bundle_trial template_plan template_trial template_review template_apply drain pd_refresh pd_drain wan_refresh wan_drain wan_apply pd_overview pd_apply),
       do: GenServer.call(pid, {args, now(), origin}, 175_000)
 
   def request(pid, args, origin), do: GenServer.call(pid, {args, now(), origin}, 30_000)
@@ -94,6 +94,8 @@ defmodule GaoSense.Configd.Gateway do
         network: Keyword.get(opts, :network, NetworkAdapter),
         checkpoint: opts[:checkpoint],
         alias_review: nil,
+        template_review: nil,
+        template_grant: nil,
         boot_policy: nil,
         policy_ready: is_nil(opts[:checkpoint]),
         reconcile_ms: Keyword.get(opts, :reconcile_ms, 15_000),
@@ -557,6 +559,38 @@ defmodule GaoSense.Configd.Gateway do
     end)
   end
 
+  defp dispatch(["template_review", group], %{origin: :web} = s) do
+    s = %{s | template_review: nil}
+
+    with :ok <- available(s, Integer.to_string(s.record.revision)),
+         {:ok, preview, proof} <- TemplateTrial.review(s, group) do
+      {:reply, {:ok, preview}, %{s | template_review: proof}}
+    else
+      error -> {:reply, error, s}
+    end
+  end
+
+  defp dispatch(["template_apply", group, sha, token], %{origin: :web} = s) do
+    # Consume the proof before checking it. One attempted activation per read.
+    previous = s.template_review
+    s = %{s | template_review: nil}
+
+    with {:ok, rev, grant} <- TemplateTrial.authorize(s, previous, group, sha, token) do
+      begin_trial(
+        s,
+        rev,
+        fn ->
+          with {:ok, op, plans} <- TemplateTrial.reviewed(s, group, sha),
+               {:ok, ^rev, ^grant} <- TemplateTrial.authorize(s, previous, group, sha, token),
+               do: {:ok, op, plans}
+        end,
+        grant
+      )
+    else
+      error -> {:reply, error, s}
+    end
+  end
+
   defp dispatch(["template_plan", rev, group], %{origin: :local} = s) do
     result =
       with :ok <- available(s, rev),
@@ -568,13 +602,7 @@ defmodule GaoSense.Configd.Gateway do
 
   defp dispatch(["template_trial", rev, sha, group], %{origin: :local} = s)
        when byte_size(sha) == 64 do
-    begin_trial(s, rev, fn ->
-      case TemplateTrial.prepare(s, group) do
-        {:ok, %{"address" => ^sha} = op, plans, _} -> {:ok, op, plans}
-        {:ok, _, _, _} -> {:error, :stale_preview}
-        error -> error
-      end
-    end)
+    begin_trial(s, rev, fn -> TemplateTrial.reviewed(s, group, sha) end)
   end
 
   defp dispatch(["bundle_plan", rev, data], s) do
@@ -610,7 +638,8 @@ defmodule GaoSense.Configd.Gateway do
 
   defp dispatch({verb, digest}, s) when verb in ["confirm", "cancel"] do
     cond do
-      s.origin != :local and match?(%{"action" => "template"}, s.record.pending) ->
+      match?(%{"action" => "template"}, s.record.pending) and
+          s.origin != if(s.template_grant, do: :web, else: :local) ->
         {:reply, {:error, :invalid_ticket}, s}
 
       s.digest == nil or digest != s.digest ->
@@ -680,12 +709,12 @@ defmodule GaoSense.Configd.Gateway do
     end
   end
 
-  defp begin_trial(s, rev, prepare) do
+  defp begin_trial(s, rev, prepare, grant \\ nil) do
     with :ok <- available(s, rev),
          {:ok, op, plans} <- prepared(prepare.()),
          :ok <- GatewayJournal.validate(op),
          next = %{s.record | pending: op},
-         ready = %{s | record: next},
+         ready = %{s | record: next, template_review: nil, template_grant: grant},
          :ok <- note(ready, "trial", :started),
          :ok <- GatewayJournal.write(s.path, s.record, next) do
       stage(GatewayDrift.invalidate(ready), plans)
@@ -1016,7 +1045,16 @@ defmodule GaoSense.Configd.Gateway do
 
   defp reset(s, record) do
     if s.timer, do: Process.cancel_timer(s.timer)
-    %{s | record: record, timer: nil, deadline: nil, digest: nil, alias_review: nil}
+
+    %{
+      s
+      | record: record,
+        timer: nil,
+        deadline: nil,
+        digest: nil,
+        alias_review: nil,
+        template_grant: nil
+    }
   end
 
   defp revert(s, reason) do

@@ -1,6 +1,6 @@
 # os-gaosense
 
-Version 0.21.0 ships two independently supervised Elixir releases for an
+Version 0.22.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. All services are disabled on first install.
 
 | rc.d service | Runs as | Role |
@@ -117,7 +117,7 @@ persistent on your appliance before relying on them across reboots.
 
 ### Native import
 
-After upgrading to 0.21.0, refresh the snapshot. The template flags and
+After upgrading to 0.22.0, refresh the snapshot. The template flags and
 action classifications changed. Reimport before invoking actions, then
 republish the report groups you use. For private configuration generations
 and rollback, see [gaosense-template](../../../docs/templates.md).
@@ -155,6 +155,13 @@ samples up to 30 seconds old, or 300 seconds for the XML policy group.
 Use local read commands for a fresh query. Check the sample time and
 reimport and republish after configuration changes.
 
+A separate manual group supports `interface.show.top --recent`. Run
+`gaosense-filter publish-traffic wan,lan` only when sharing the top 20
+numeric host addresses and rates per interface is acceptable. The command
+samples the selected devices for two seconds. The reader accepts the result
+for 30 seconds. No peer pairs are shared. Do not list `traffic` in the
+marker below. Doing so disables all automatic sampling.
+
 To sample automatically, place one to four distinct group names on separate
 lines in `/usr/local/etc/gaosense-reports.conf` (regular file, root:wheel,
 0600, one link). Start the gateway with this file in place. For example,
@@ -186,6 +193,12 @@ The commands below run as root from `/usr/local/sbin`. Each uses a separate
 non-distributed VM. Service changes and XML edits take separate locks.
 The ordinary Configd socket exposes none of these commands. Use a disposable lab appliance with console access. Changing DHCP
 or inspection services may affect connectivity.
+
+**Private utilities** · [VPN key generation and portal conversion](../../../docs/native-reads.md#private-operator-utilities)
+are available through `gaosense-filter`. New keys go only to root-owned 0600
+JSON files in `/var/run/gaosense-keys`. Pick up each file securely and remove
+it after use. Portal ZIP conversion takes base64 input on stdin. Both workflows
+leave the active configuration unchanged.
 
 **Local reads** · `gaosense-filter ACTION [ARG]` loads the original action files
 and admits these and the additional [local diagnostic reads](../../../configd#local-diagnostic-reads). Results are normalized JSON.
@@ -294,12 +307,15 @@ must still match on admission.
 
 The [portable format](../../../test/freebsd/policy.json) supports up to 64
 entries per list, 32 values per alias and 64 KiB per file. Rules are
-inbound quick passes or blocks. TCP and UDP can match destination ports.
+inbound quick passes or blocks. TCP and UDP can match source and destination
+ports, including inclusive ranges. Outbound NAT supports protocol and port
+matches and optional source port preservation.
 For ICMP use `icmp` with `inet`, or `ipv6-icmp` with `inet6`, and port `any`.
 A [translation](../../../test/freebsd/policy-alias.json) can name a
 single IPv4 host alias for its SNAT or forward target. Either forward
-port can be a single port alias. Mixed families, networks and groups
-cannot supply a translation value. Review and trial the complete draft
+port can be a single-value alias. The [portable mapping rules](../../../docs/policy-history.md#portable-port-matching-and-translation)
+allow up to 64 consecutive ports per mapping and 256 across the policy.
+Mixed families, networks and groups cannot supply a translation value. Review and trial the complete draft
 again when an alias changes. Alias expansion is fixed at compile time.
 A forward translates the address and port only. Include a separate permit
 for the translated destination. The XML compiler also accepts supported

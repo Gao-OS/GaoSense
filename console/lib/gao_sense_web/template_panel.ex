@@ -1,0 +1,107 @@
+defmodule GaoSenseWeb.TemplatePanel do
+  @moduledoc false
+  use Phoenix.Component
+  import DuskmoonPhoenix.Component.DataDisplay.Badge, only: [dm_badge: 1]
+  import GaoSenseWeb.OperatorApproval, only: [approval: 1]
+  alias GaoSense.Configd.ProfileGroups
+  alias GaoSenseWeb.{ServiceRecords, TemplatePlan}
+
+  def panel(assigns) do
+    assigns = assign(assigns, :running, TemplatePlan.running?(assigns.plan))
+
+    ~H"""
+    <div class="plan-grid">
+      <section class="panel">
+        <div class="plan-head">
+          <h2>{if @running, do: "Trial in progress", else: "Service templates"}</h2>
+          <.dm_badge :if={!@running} variant="neutral" soft pill>
+            {if @plan, do: "Review", else: "EEx"}
+          </.dm_badge>
+          <strong
+            :if={@running}
+            id="template-clock"
+            phx-hook="TrialClock"
+            phx-update="ignore"
+            data-remaining={TemplatePlan.remaining(@plan)}
+          >Automatic rollback pending</strong>
+        </div>
+        <%= if @plan do %>
+          <h3>{group_label(@profiles, @group)}</h3>
+          <%= if @running do %>
+            <p>Check DNS, leases or advertisements from another client before confirming.
+              Leaving this view lets the watchdog roll the trial back.</p>
+            <p :if={!@available} class="plan-error">
+              Monitoring is unavailable. You can still roll back.
+            </p>
+            <.approval
+              target={@target}
+              gate={@gate}
+              actions={
+                if @available,
+                  do: [{"confirm", "Confirm changes"}, {"cancel", "Roll back"}],
+                  else: [{"cancel", "Roll back"}]
+              }
+            />
+          <% else %>
+            <p>Review every file. The 60-second rollback window starts when activation begins.</p>
+            <ServiceRecords.warning services={String.split(@group, ",")} />
+            <.approval
+              target={@target}
+              gate={@gate}
+              actions={[{"template_apply", "Start 60s trial"}]}
+            />
+            <button type="button" phx-click="discard" phx-target={@target}>Discard review</button>
+          <% end %>
+        <% else %>
+          <p>
+            Compare saved profiles with running service files, then try the changes for up to one minute.
+          </p>
+          <div class="plan-edit">
+            <form phx-change="template-select" phx-target={@target}>
+              <label>
+                Service or ordered group
+                <select name="group" disabled={!@live}>
+                  <option :for={key <- ProfileGroups.templates()} value={key} selected={key == @group}>
+                    {group_label(@profiles, key)}
+                  </option>
+                </select>
+              </label>
+            </form>
+          </div>
+          <.approval
+            :if={@live}
+            target={@target}
+            gate={@gate}
+            actions={[{"template_review", "Compare service files"}]}
+          />
+          <p :if={!@live}>Access requires local Web approvals and the change password.</p>
+        <% end %>
+      </section>
+      <section :if={!@plan} class="panel">
+        <h2>Before starting a trial</h2>
+        <ol class="template-steps">
+          <li>Save each changed profile under DNS &amp; DHCP.</li>
+          <li>Enable each service and the separate template trial grant on the gateway.</li>
+          <li>Keep a recovery console open. Confirm only after checking the running services.</li>
+        </ol>
+        <p>Another comparison replaces the last review. Reviews expire after one minute.</p>
+      </section>
+      <section :if={@plan} class={["panel", !@running && "template-review"]}>
+        <div class="plan-head">
+          <h2>Service changes</h2>
+          <.dm_badge variant="neutral" soft pill>Revision {@plan.revision}</.dm_badge>
+        </div>
+        <p>Review SHA-256 <code>{@plan.digest}</code></p>
+        <div :for={{name, change} <- @plan.profiles}>
+          <h3>{group_label(@profiles, name)}</h3>
+          <ServiceRecords.comparison id={"template-diff-#{name}"} change={change} />
+        </div>
+      </section>
+    </div>
+    """
+  end
+
+  defp group_label(profiles, group) do
+    group |> String.split(",") |> Enum.map_join(" + ", &elem(List.keyfind(profiles, &1, 0), 1))
+  end
+end

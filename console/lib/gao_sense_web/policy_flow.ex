@@ -140,11 +140,15 @@ defmodule GaoSenseWeb.PolicyFlow do
     target = scalar(row["target"], aliases)
 
     if row["target_port"] do
-      "#{scalar(row["port"], aliases)} → #{target}:#{scalar(row["target_port"], aliases)}"
+      listen = scalar(row["port"], aliases) |> port_label()
+      mapped = scalar(row["target_port"], aliases) |> port_label()
+      "#{listen} → #{target}:#{mapped}"
     else
       "#{String.upcase(row["interface"])} → #{target}"
     end
   end
+
+  defp port_label(value), do: String.replace(value, ":", "–")
 
   defp scalar(value, aliases) do
     case Enum.find(aliases, &(&1["name"] == value)) do
@@ -295,7 +299,14 @@ defmodule GaoSenseWeb.PolicyFlow do
 
     labels =
       for a <- assigns.aliases,
-          a["name"] in [r["source"], r["destination"], r["port"], r["target"], r["target_port"]],
+          a["name"] in [
+            r["source"],
+            r["source_port"],
+            r["destination"],
+            r["port"],
+            r["target"],
+            r["target_port"]
+          ],
           do: a
 
     translated =
@@ -317,6 +328,7 @@ defmodule GaoSenseWeb.PolicyFlow do
       <div class="pf-path">
         <div>
           <small>Source</small><code>{@row["source"]}</code>
+          <small :if={@row["source_port"]}>Port <code>{@row["source_port"]}</code></small>
         </div>
         <svg
           viewBox="0 0 22 16"
@@ -331,12 +343,18 @@ defmodule GaoSenseWeb.PolicyFlow do
         </svg>
         <div :if={@kind != "forwards"}>
           <small>Destination</small><code>{@row["destination"]}</code>
+          <small :if={@kind == "nat" and @row["port"] != nil}>Port <code>{@row["port"]}</code></small>
         </div>
         <div :if={@kind == "forwards"}><small>Listen port</small><code>{@row["port"]}</code></div>
         <div :if={@kind == "rules"}><small>Port</small><code>{@row["port"]}</code></div>
-        <div :if={@kind == "nat"}><small>New source</small><code>{@row["target"]}</code></div>
+        <div :if={@kind == "nat"}>
+          <small>New source</small><code>{@row["target"]}</code>
+          <small>{if @row["port_mode"] == "static",
+            do: "Preserve original port",
+            else: "Automatic port"}</small>
+        </div>
         <div :if={@kind == "forwards"}>
-          <small>Forward to</small><code>{@row["target"]}:{@row["target_port"]}</code>
+          <small>Forward to</small><code>{@row["target"]}:{port_label(@row["target_port"])}</code>
         </div>
       </div>
       <small :if={@translated} class="pf-resolved">Resolved ·

@@ -242,6 +242,7 @@ defmodule GaoSense.Configd.WanPrefixTest do
      em0: flags=8843<UP,BROADCAST> metric 0 mtu 1500
      \tether 02:00:00:00:00:01
      \tinet6 fe80::1%em0 prefixlen 64 scopeid 0x1
+     \tstatus: #{Process.get(:carrier, "active")}
      em1: flags=8843<UP,BROADCAST> metric 0 mtu 1500
      \tether #{@mac}
      """ <>
@@ -255,6 +256,7 @@ defmodule GaoSense.Configd.WanPrefixTest do
        """
        em3: flags=8843<UP,BROADCAST> metric 0 mtu 1500
        \tether 02:00:00:00:00:04
+       \tinet6 fe80::3%em3 prefixlen 64 scopeid 0x4
        """ <>
        dynamic.("em3") <>
        """
@@ -289,6 +291,166 @@ defmodule GaoSense.Configd.WanPrefixTest do
   defp renew(prefix) do
     Process.put(:clock, clock() + 20)
     Process.put(:reply, prefix)
+  end
+
+  @primary @cfg
+           |> Map.take(~w(wan client server iaid aggregate length))
+           |> Map.put("aggregate", "2001:db8:2::/48")
+  @standby %{
+    @primary
+    | "wan" => "em3",
+      "aggregate" => "2001:db8:3::/48",
+      "client" => "00:03:00:01:02:00:00:00:00:03",
+      "server" => "00:03:00:01:02:00:00:00:00:04"
+  }
+  @pair @multi
+        |> Map.take(~w(lans grace services))
+        |> Map.merge(%{"version" => 3, "upstreams" => [@primary, @standby]})
+
+  defp dual(s) do
+    multi(s)
+
+    xml =
+      String.replace(
+        Process.get(:xml),
+        "</interfaces>",
+        "<opt2><if>em3</if><enable/></opt2></interfaces>"
+      )
+
+    Process.put(:xml, xml)
+    :ok = PrivateFiles.replace(s.config, JSON.encode!(@pair))
+
+    request = fn dev, _, cfg, lease, now ->
+      send(self(), {:uplink, dev, lease && lease.prefix})
+
+      case Process.get(dev, :ready) do
+        :ready ->
+          n = if dev == "em0", do: @a, else: @b
+          WanDHCP6.exchange(cfg, lease, now, &answer(&1, cfg, prefix(n)))
+
+        :bad_reply ->
+          WanDHCP6.exchange(cfg, lease, now, &answer(&1, cfg, prefix(@b)))
+
+        :timeout ->
+          WanDHCP6.exchange(cfg, lease, now, fn _ -> {:error, :timeout} end)
+
+        f when is_function(f) ->
+          f.()
+
+        reason ->
+          {:error, reason}
+      end
+    end
+
+    %{s | request: request}
+  end
+
+  test "v3 requires two unambiguous uplinks and disjoint authorized aggregates" do
+    assert {:ok, %{upstreams: [_, _], services: true}} = WanDHCP6.config(JSON.encode!(@pair))
+
+    for upstreams <- [
+          [@primary],
+          [@primary, @standby, @standby],
+          [@primary, %{@standby | "wan" => "em0"}],
+          [@primary, %{@standby | "wan" => "em2"}],
+          [@primary, %{@standby | "client" => @primary["client"]}],
+          [@primary, %{@standby | "aggregate" => "2001:db8::/32"}],
+          [@primary, %{@standby | "length" => 64}],
+          [@primary, Map.put(@standby, "priority", 2)]
+        ] do
+      assert {:error, :invalid_parameters} =
+               WanDHCP6.config(JSON.encode!(%{@pair | "upstreams" => upstreams}))
+    end
+  end
+
+  test "a lost renewal starts fresh on backup, stays there, then fails back without crossing leases",
+       %{s: s} do
+    s = dual(s)
+    assert {:ok, %{upstream: :primary}, lease} = refresh(s)
+    assert_received {:uplink, "em0", nil}
+    Process.put("em0", :timeout)
+    renew(prefix(@a))
+
+    assert {:ok, %{upstream: :backup, address: @new <> "/64", deprecated: [_, _]}, backup} =
+             refresh(s, lease)
+
+    assert_received {:uplink, "em0", @a}
+    assert_received {:uplink, "em3", nil}
+    assert {_, until} = Process.get(:live)[@ip]
+    assert until == clock() + 55
+    Process.put("em0", :ready)
+    assert {:ok, %{upstream: :backup}, ^backup} = refresh(s, backup)
+    refute_received {:uplink, _, _}
+    renew(prefix(@b))
+    assert {:ok, %{upstream: :backup}, renewed} = refresh(s, backup)
+    assert_received {:uplink, "em3", @b}
+    refute_received {:uplink, "em0", _}
+    Process.put("em3", :timeout)
+    renew(prefix(@b))
+    assert {:ok, %{upstream: :primary, address: @ip <> "/64"}, _} = refresh(s, renewed)
+    assert_received {:uplink, "em3", @b}
+    assert_received {:uplink, "em0", nil}
+  end
+
+  test "an invalid reply cannot force selection of a different provider", %{s: s} do
+    s = dual(s)
+    Process.put("em0", :bad_reply)
+    assert {:error, :no_binding} = refresh(s)
+    Process.put("em0", :ready)
+    assert {:ok, _, lease} = refresh(s)
+    live = Process.get(:live)
+    Process.put("em0", :bad_reply)
+    renew(prefix(@a))
+    assert {:error, :no_binding} = refresh(s, lease)
+    refute_received {:uplink, "em3", _}
+    assert Process.get(:live) == live
+  end
+
+  test "missing carrier on an assigned primary selects only the backup", %{s: s} do
+    s = dual(s)
+    Process.put(:carrier, "no carrier")
+    assert {:ok, %{upstream: :backup}, _} = refresh(s)
+    assert_received {:uplink, "em3", nil}
+    refute_received {:uplink, "em0", _}
+  end
+
+  test "misassigned backup, port conflicts and changed authority cannot select another client", %{
+    s: s
+  } do
+    s = dual(s)
+    xml = Process.get(:xml)
+    Process.put(:xml, String.replace(xml, "<if>em3</if>", "<if>em1</if>"))
+    assert {:error, :wan_conflict} = refresh(s)
+    refute_received {:uplink, _, _}
+    Process.put(:xml, xml)
+    Process.put("em0", :eaddrinuse)
+    assert {:error, :wan_port_in_use} = refresh(s)
+
+    Process.put("em0", fn ->
+      File.rm!(s.config)
+      {:error, :timeout}
+    end)
+
+    assert {:error, :wan_conflict} = refresh(s)
+    refute_received {:uplink, "em3", _}
+    assert Process.get(:live) == %{}
+  end
+
+  test "dual failures preserve finite lifetimes and explicit revocation cannot trigger fallback",
+       %{s: s} do
+    s = dual(s)
+    assert {:ok, _, lease} = refresh(s)
+    live = Process.get(:live)
+    Process.put("em0", :timeout)
+    Process.put("em3", :timeout)
+    renew(prefix(@a))
+    assert {:error, :no_binding} = refresh(s, lease)
+    assert_received {:uplink, "em3", nil}
+    assert Process.get(:live) == live
+    Process.put("em0", fn -> {:ok, :withdraw} end)
+    assert {:ok, %{status: :withdrawn}, nil} = refresh(s, lease)
+    assert Process.get(:live) == %{}
+    refute_received {:uplink, "em3", _}
   end
 
   test "v2 requires one to four distinct LANs with distinct in-range subnet numbers" do

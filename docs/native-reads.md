@@ -1,4 +1,4 @@
-# Native read contracts in 0.21
+# Native read contracts in 0.22
 
 The [366-action baseline](action-migration.md) and pinned 26.7 tree use the
 same unprivileged Configd socket. No command, path, SQL or executable argument comes
@@ -63,7 +63,7 @@ paths, proxy URLs, credentials and custom variable names stay private.
 
 ## Live host rates
 
-`interface.show.top` remains partial. The socket ranks enabled mappings
+`interface.show.top` ranks enabled mappings by default
 using one second of counters. `--hosts` ranks up to 20 device and address
 pairs in the last closed five-minute UTC bucket of `src_addr_000300.sqlite`.
 An optional list selects up to 16 logical IDs or device names. Collection
@@ -81,6 +81,46 @@ with directional bit rates and cumulative bytes, local and private tags
 incomplete pairs, bounds each child output to 128 KiB and performs no DNS
 lookups. No packets or reports are saved. The daemon and web UI cannot
 trigger this diagnostic.
+
+To share the top 20 numeric hosts per interface with the service accounts,
+root can instead run `gaosense-filter publish-traffic wan,lan`. This is
+an explicit disclosure of host addresses and rates. The report omits peer
+pairs and ports. The socket request `interface.show.top --recent` and the
+**Host rates** button read that report for at most 30 seconds. Counter
+collection must be enabled. The report must match the current XML and import
+generation. Remove `/var/run/gaosense-reports-traffic.json` to withdraw
+the data immediately. Adding `traffic` to the sampler marker invalidates
+the marker, so this command is always manual.
+
+## Private operator utilities
+
+Only root can use the following `gaosense-filter` commands. Each requires
+a matching definition on disk. The ordinary and edit sockets, the report
+sampler and the console cannot run them.
+
+| Action | Local result |
+| --- | --- |
+| `wireguard.gen_keypair` | Generate a fresh WireGuard private key with `/usr/bin/wg` and derive its public key with OTP X25519. Store `privkey` and `pubkey`. |
+| `wireguard.gen_psk` | Generate a preshared key with `/usr/bin/wg genpsk` and store `psk`. |
+| `openvpn.genkey TYPE` | Use `/usr/local/sbin/openvpn --genkey` for `secret`, `tls-auth` or `tls-crypt`. Store `type` and `key`. Server-key input and v2 client wrapping are unsupported. |
+| `captiveportal.strip_template` | Read a base64 ZIP from standard input and emit JSON containing the stripped ZIP as `payload` and its encoded `size`. |
+
+For key generation the response gives only a success flag and a filename.
+Collect the JSON in `/var/run/gaosense-keys` from a trusted root session.
+The directory is mode 0700 with eight slots for new 0600 files. Existing
+files are never replaced. Keep secrets out of terminal logs and remove
+each file after secure pickup. Files in this runtime directory can be lost
+on reboot. Generation never updates a tunnel, service or XML document.
+
+Portal stripping accepts a classic, single-disk ZIP with stored or
+deflated files, one `index.html` and a common root directory. Paths use
+ASCII letters, digits, dots, underscores and hyphens. The command checks
+the installed `htdocs_default/exclude.list` and removes excluded assets,
+unchanged files and macOS metadata. Both the base64 input and total
+inflated size are capped at 2 MiB with at most 128 entries. The launcher
+uses a temporary private input file, removed on exit. No archive entry
+is extracted to disk or installed. The result may still contain active
+HTML or scripts. Review it as untrusted content.
 
 ## External certificate inventory
 

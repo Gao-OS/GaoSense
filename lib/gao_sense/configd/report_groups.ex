@@ -16,6 +16,7 @@ defmodule GaoSense.Configd.ReportGroups do
     "queries" =>
       ~w(unbound.qstats.clients unbound.qstats.details unbound.qstats.query unbound.qstats.rolling unbound.qstats.totals),
     "gateways" => ~w(interface.gateways.status),
+    "traffic" => ~w(interface.show.top),
     "bpf" => ~w(interface.show.bpf),
     "ipsec" => ~w(ipsec.list.status ipsec.list.sad),
     "pools" => ~w(ipsec.list.pools ipsec.list.leases),

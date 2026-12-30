@@ -30,6 +30,7 @@ defmodule GaoSense.Configd.WanControl do
       deprecated: Map.get(status, :deprecated, [])
     }
 
+    view = Map.merge(view, Map.take(status, [:upstream]))
     ticket = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
 
     review =

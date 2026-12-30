@@ -469,6 +469,96 @@ defmodule GaoSenseWeb.NetworkPanelTest do
     end
   end
 
+  test "source and destination ranges track aliases and translate by offset", %{panel: p} do
+    draft =
+      p
+      |> section("policy")
+      |> add("aliases", %{"name" => "Clients", "values" => "2000:2010, 2011, 2012:2200"})
+      |> add("aliases", %{"name" => "Public", "values" => "9440:9443"})
+      |> add("aliases", %{"name" => "Private", "values" => "8440:8443"})
+      |> add("rules", %{"source_port" => "Clients", "port" => "Private"})
+      |> add("rules", %{"source_port" => "2010:2013", "port" => "8443"})
+      |> add("rules", %{"source_port" => "2001:2201", "port" => "8443"})
+      |> add("nat", %{
+        "protocol" => "tcp",
+        "source_port" => "Clients",
+        "port" => "Private",
+        "port_mode" => "static"
+      })
+      |> add("nat", %{"protocol" => "tcp", "source_port" => "2011", "port" => "8440"})
+      |> add("nat", %{"protocol" => "udp", "source_port" => "2011", "port" => "8440"})
+      |> add("nat", %{"protocol" => "tcp", "port" => "8440"})
+      |> add("forwards", %{
+        "source_port" => "Clients",
+        "port" => "Public",
+        "target_port" => "Private"
+      })
+      |> add("forwards", %{"source_port" => "2011", "port" => "9442", "target_port" => "8442"})
+      |> add("forwards", %{
+        "source_port" => "2011",
+        "port" => "9440:9441",
+        "target_port" => "8442:8443"
+      })
+      |> add("forwards", %{"port" => "9441", "target_port" => "8441"})
+
+    assert draft.assigns.coverage == %{1 => %{prior: 0, conflict: false}}
+
+    assert draft.assigns.translations == %{
+             "nat" => %{1 => %{prior: 0, conflict: true}},
+             "forwards" => %{1 => %{prior: 0, conflict: false}, 2 => %{prior: 0, conflict: true}}
+           }
+
+    assert render(draft) =~ "9440–9443 → 192.0.2.10:8440–8443"
+    assert render(draft) =~ "Preserve original port"
+
+    renamed =
+      draft
+      |> event("edit", %{"kind" => "aliases", "index" => "0"})
+      |> submit(%{"name" => "Sources"})
+      |> event("edit", %{"kind" => "aliases", "index" => "2"})
+      |> submit(%{"name" => "Backend"})
+      |> event("review")
+
+    plan = JSON.decode!(renamed.assigns.review)
+    for group <- ~w(rules nat forwards), do: assert(hd(plan[group])["source_port"] == "Sources")
+    assert hd(plan["nat"])["port"] == "Backend"
+    assert hd(plan["forwards"])["target_port"] == "Backend"
+    assert renamed.assigns.translations == draft.assigns.translations
+  end
+
+  test "legacy NAT can be narrowed and reset without retaining hidden ports", %{panel: p} do
+    original = p |> section("policy") |> add("nat")
+
+    edit =
+      original
+      |> event("edit", %{"kind" => "nat", "index" => "0"})
+      |> event("change", %{"fields" => %{"protocol" => "udp"}})
+
+    assert render(edit) =~ "fields[source_port]"
+    assert render(edit) =~ "fields[port_mode]"
+
+    narrowed =
+      submit(edit, %{"source_port" => "5000:5005", "port" => "53", "port_mode" => "static"})
+
+    assert [
+             %{
+               "source_port" => "5000:5005",
+               "port" => "53",
+               "port_mode" => "static",
+               "protocol" => "udp"
+             }
+           ] = narrowed.assigns.plan["nat"]
+
+    changed =
+      narrowed
+      |> event("edit", %{"kind" => "nat", "index" => "0"})
+      |> event("change", %{"fields" => %{"protocol" => "any", "port_mode" => "auto"}})
+
+    refute render(changed) =~ "fields[source_port]"
+    assert submit(changed, %{"source_port" => "53"}).assigns.notice
+    assert submit(changed, %{}).assigns.plan == original.assigns.plan
+  end
+
   test "ICMP controls track the address family and reject mismatched protocol or port", %{
     panel: p
   } do
@@ -494,7 +584,7 @@ defmodule GaoSenseWeb.NetworkPanelTest do
     copy = event(draft, "copy", first)
     refute copy.assigns.review
     refute copy.assigns.editing
-    assert copy.assigns.fields == hd(draft.assigns.plan["rules"])
+    assert copy.assigns.fields == Map.put(hd(draft.assigns.plan["rules"]), "source_port", "any")
     appended = submit(copy, %{"port" => "443", "action" => "pass"})
     assert length(appended.assigns.plan["rules"]) == 2
     assert render(appended) =~ "Rule 1 already matches this traffic"

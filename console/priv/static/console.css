@@ -254,6 +254,7 @@ body {
 }
 @media(max-width:780px) {
   .gs .plan-grid {grid-template-columns:minmax(0,1fr)}
+  .gs .template-review {order:-1}
   .gs .mast-inner {padding-top:14px;flex-wrap:wrap;gap:10px}
   .gs nav {order:3;width:100%;height:44px;gap:10px;justify-content:space-between;overflow-x:auto}
   .gs nav button {white-space:nowrap}
@@ -363,7 +364,9 @@ body {
 .gs .planner .profile-diff span {display:block;white-space:pre-wrap;padding:0 12px}
 .gs .profile-diff .del {color:#ffd0ce;background:#4e3035}
 .gs .profile-diff .ins {color:#adf5cd;background:#124645}
-.gs .service-panel .edit-approval button:is([value=profile_deploy], [value=batch_deploy]) {background:#7a4034}
+.gs .service-panel .edit-approval button:is([value=profile_deploy], [value=batch_deploy], [value=template_apply]) {background:#7a4034}
+.gs .template-steps {list-style:decimal;padding-left:20px;margin:12px 0;font-size:14px;line-height:1.55}
+.gs .template-steps li+li {margin-top:6px}
 .gs .joint-actions {border-top:1px solid var(--line);margin-top:10px}
 .gs .service-panel .plan-error p {color:inherit;margin:0}
 .gs .service-panel .plan-error p+p {margin-top:4px}
@@ -498,7 +501,7 @@ body {
   .gs .rates strong {font-size:18px}
   .gs .telemetry .rates {gap:22px}
 }
-.gs #trial-clock {color:#8b520e;background:#fff2dc;padding:4px 10px;border-radius:16px;font:600 13px system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.gs #trial-clock, .gs #template-clock {color:#8b520e;background:#fff2dc;padding:4px 10px;border-radius:16px;font:600 13px system-ui,sans-serif;font-variant-numeric:tabular-nums}
 
 /* Inspect draft relationships in the topology and the managed policy. */
 .gs .nic-dependencies summary {cursor:pointer;list-style:none}
@@ -547,9 +550,8 @@ body {
 .gs .wan-address dl div {padding:5px 0 0}
 .gs .wan-address dl div+div {border:0}
 @media(max-width:920px) {
-  .gs .service-panel .plan-tabs {display:grid;width:100%;grid-template-columns:repeat(12,minmax(0,1fr))}
-  .gs .service-panel .plan-tabs button:not(.btn) {grid-column:span 4;padding:7px 0;font-size:13px}
-  .gs .service-panel .plan-tabs button:nth-last-child(-n+2) {grid-column:span 6}
+  .gs .service-panel .plan-tabs {display:grid;width:100%;grid-template-columns:repeat(3,minmax(0,1fr))}
+  .gs .service-panel .plan-tabs button:not(.btn) {padding:7px 0;font-size:13px}
 }
 @media(max-width:360px) {
   .gs .service-panel .plan-tabs button:not(.btn) {font-size:12px;letter-spacing:-.02em}

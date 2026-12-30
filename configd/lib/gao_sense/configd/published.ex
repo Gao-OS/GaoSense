@@ -75,6 +75,7 @@ defmodule GaoSense.Configd.Published do
     names = Map.fetch!(@groups, group)
     unless Enum.all?(names, &(Actions.mode(&1, definitions[&1]) == :native)), do: throw(:denied)
 
+    if group == "traffic" and origin != "operator", do: throw(:denied)
     before = generation.()
     xml = probe.(:xml)
     sampled_at = System.system_time(:millisecond)
@@ -82,7 +83,7 @@ defmodule GaoSense.Configd.Published do
     source = source(group, probe, xml)
 
     reports =
-      if group in ~w(queries tables) do
+      if group in ~w(queries tables traffic) do
         ReportProjection.collect(group, source)
       else
         Map.new(names, fn name ->
@@ -110,8 +111,12 @@ defmodule GaoSense.Configd.Published do
   rescue
     _ -> {:error, :unavailable}
   catch
-    code when code in [:unavailable, :invalid_response, :denied, :too_large] -> {:error, code}
-    _ -> {:error, :unavailable}
+    code
+    when code in [:unavailable, :invalid_response, :denied, :too_large, :invalid_parameters] ->
+      {:error, code}
+
+    _ ->
+      {:error, :unavailable}
   end
 
   # Read each counter source only once. State and table views must agree
@@ -265,6 +270,7 @@ defmodule GaoSense.Configd.Published do
     with true <- is_binary(identity) and byte_size(identity) == 64 and byte_size(bytes) <= @bytes,
          [2, origin, group, at, ^current, ^identity, reports]
          when is_integer(at) and origin in ["sampler", "operator"] <- JSON.decode!(bytes),
+         true <- group != "traffic" or origin == "operator",
          true <-
            at >= imported_at and now >= at and now - at <= 1000 * ReportGroups.age_limit(group),
          names = Map.fetch!(@groups, group),

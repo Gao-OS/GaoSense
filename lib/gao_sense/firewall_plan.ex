@@ -11,6 +11,10 @@ defmodule GaoSense.FirewallPlan do
 
   def validate(plan), do: validate(plan, :complete)
 
+  # Keep metadata and drafts compact. Expand only for the appliance
+  # compiler, which handles scalar translations in both import paths.
+  def bind(plan), do: validate(plan, :bind)
+
   # Allow an alias library or an in-progress draft before the first filter.
   # All existing references are still validated, including NAT destinations.
   def validate_draft(plan), do: validate(plan, :draft)
@@ -27,8 +31,29 @@ defmodule GaoSense.FirewallPlan do
              do: throw(:invalid_rule)
 
       unless Enum.all?(plan["nat"], &nat?(&1, aliases)), do: throw(:invalid_nat)
-      unless Enum.all?(plan["forwards"], &forward?(&1, aliases)), do: throw(:invalid_forward)
-      :ok
+
+      {entries, _} =
+        Enum.map_reduce(plan["forwards"], 0, fn row, total ->
+          {first, last, offset} = forward(row, aliases)
+          count = total + last - first + 1
+          if count > 256, do: throw(:too_large)
+          {{row, first, last, offset}, count}
+        end)
+
+      if mode == :bind do
+        forwards =
+          for {row, first, last, offset} <- entries, port <- first..last do
+            %{
+              row
+              | "port" => Integer.to_string(port),
+                "target_port" => Integer.to_string(port + offset)
+            }
+          end
+
+        {:ok, %{plan | "forwards" => forwards}}
+      else
+        :ok
+      end
     else
       _ -> {:error, :invalid_plan}
     end
@@ -51,8 +76,9 @@ defmodule GaoSense.FirewallPlan do
 
     case type do
       "port" ->
-        unless Enum.all?(values, &port?/1), do: throw(:invalid_alias)
-        {name, %{families: [], type: :port, single: length(values) == 1}}
+        spans = Enum.map(values, &port_span/1)
+        if nil in spans or overlap?(Enum.sort(spans)), do: throw(:invalid_alias)
+        {name, %{families: [], type: :port, spans: spans}}
 
       kind when kind in ["host", "network"] ->
         for value <- values do
@@ -74,14 +100,12 @@ defmodule GaoSense.FirewallPlan do
   defp parse_alias(_), do: throw(:invalid_alias)
 
   defp rule?(row, aliases) do
-    fields?(row, ~w(action interface family protocol source destination port)) and
+    fields?(row, ~w(action interface family protocol source destination port), ~w(source_port)) and
       row["action"] in ["pass", "block"] and row["family"] in ["inet", "inet6"] and
       protocol?(row["family"], row["protocol"]) and
       address?(row["source"], row["family"], aliases) and
       address?(row["destination"], row["family"], aliases) and
-      (row["port"] == "any" or
-         (row["protocol"] in ["tcp", "udp"] and
-            (port?(row["port"]) or match?(%{type: :port}, aliases[row["port"]]))))
+      match_port?(row, "port", aliases) and match_port?(row, "source_port", aliases)
   end
 
   defp protocol?("inet", "icmp"), do: true
@@ -93,25 +117,50 @@ defmodule GaoSense.FirewallPlan do
   defp target?(value, aliases),
     do: ipv4?(value) or match?(%{type: "host", single: true, families: ["inet"]}, aliases[value])
 
-  defp translation_port?(value, aliases),
-    do: port?(value) or match?(%{type: :port, single: true}, aliases[value])
+  defp match_port?(row, key, aliases) do
+    value = Map.get(row, key, "any")
+
+    value == "any" or
+      (row["protocol"] in ~w(tcp udp) and
+         (port_span(value) != nil or match?(%{type: :port}, aliases[value])))
+  end
 
   defp nat?(row, aliases) do
-    fields?(row, ~w(interface source destination target)) and
+    fields?(row, ~w(interface source destination target), ~w(protocol source_port port port_mode)) and
+      Map.get(row, "protocol", "any") in ~w(any tcp udp) and
+      Map.get(row, "port_mode", "auto") in ~w(auto static) and
+      match_port?(row, "port", aliases) and match_port?(row, "source_port", aliases) and
       address?(row["source"], "inet", aliases) and address?(row["destination"], "inet", aliases) and
       (row["target"] == row["interface"] <> "ip" or target?(row["target"], aliases))
   end
 
-  defp forward?(row, aliases) do
-    fields?(row, ~w(interface protocol source port target target_port)) and
-      row["protocol"] in ["tcp", "udp"] and address?(row["source"], "inet", aliases) and
-      translation_port?(row["port"], aliases) and translation_port?(row["target_port"], aliases) and
-      target?(row["target"], aliases)
+  defp forward(row, aliases) do
+    with true <-
+           fields?(row, ~w(interface protocol source port target target_port), ~w(source_port)),
+         true <- row["protocol"] in ~w(tcp udp),
+         true <- match_port?(row, "source_port", aliases),
+         true <- address?(row["source"], "inet", aliases) and target?(row["target"], aliases),
+         {first, last} <- translation(row["port"], aliases),
+         {target, final} <- translation(row["target_port"], aliases),
+         true <- last - first == final - target and last - first < 64 do
+      {first, last, target - first}
+    else
+      _ -> throw(:invalid_forward)
+    end
   end
 
-  defp fields?(row, keys) do
-    is_map(row) and map_size(row) == length(keys) and
-      Enum.all?(keys, &(is_binary(row[&1]) and byte_size(row[&1]) in 1..64)) and
+  defp translation(value, aliases) do
+    case aliases[value] do
+      %{type: :port, spans: [span]} -> span
+      nil -> port_span(value)
+      _ -> nil
+    end
+  end
+
+  defp fields?(row, required, optional) do
+    is_map(row) and Map.keys(row) -- (required ++ optional) == [] and
+      Enum.all?(required, &Map.has_key?(row, &1)) and
+      Enum.all?(row, fn {_, v} -> is_binary(v) and byte_size(v) in 1..64 end) and
       Regex.match?(@interface, row["interface"])
   end
 
@@ -120,9 +169,30 @@ defmodule GaoSense.FirewallPlan do
       (is_map(aliases[value]) and family in aliases[value].families) or literal?(value, family)
   end
 
-  defp port?(s),
-    do:
-      is_binary(s) and Regex.match?(~r/\A[1-9][0-9]{0,4}\z/, s) and String.to_integer(s) <= 65_535
+  @doc "Parse an inclusive decimal port or first:last interval without enumerating the ports."
+  def port_span(value) when is_binary(value) and byte_size(value) in 1..11 do
+    case Regex.run(~r/\A([1-9][0-9]{0,4})(?::([1-9][0-9]{0,4}))?\z/, value,
+           capture: :all_but_first
+         ) do
+      [one] ->
+        port = String.to_integer(one)
+        if port <= 65_535, do: {port, port}
+
+      [first, last] ->
+        lo = String.to_integer(first)
+        hi = String.to_integer(last)
+        if lo < hi and hi <= 65_535, do: {lo, hi}
+
+      _ ->
+        nil
+    end
+  end
+
+  def port_span(_), do: nil
+
+  defp overlap?([{_, hi}, {lo, _} | _]) when lo <= hi, do: true
+  defp overlap?([_ | rest]), do: overlap?(rest)
+  defp overlap?([]), do: false
 
   defp ipv4?(value), do: not String.contains?(value, "/") and literal?(value, "inet")
 

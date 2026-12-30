@@ -19,9 +19,9 @@ defmodule GaoSenseWeb.NetworkPlan do
   @definitions Enum.uniq(Map.values(@actions) ++ @links)
   @fields %{
     "aliases" => ~w(name type values),
-    "rules" => ~w(action interface family protocol source destination port),
-    "nat" => ~w(interface source destination target),
-    "forwards" => ~w(interface protocol source port target target_port)
+    "rules" => ~w(action interface family protocol source source_port destination port),
+    "nat" => ~w(interface protocol source source_port destination port target port_mode),
+    "forwards" => ~w(interface protocol source source_port port target target_port)
   }
   @plan %{"version" => 1, "aliases" => [], "rules" => [], "nat" => [], "forwards" => []}
 
@@ -295,8 +295,19 @@ defmodule GaoSenseWeb.NetworkPlan do
     end
   end
 
+  def defaults("nat"),
+    do: %{"protocol" => "any", "source_port" => "any", "port" => "any", "port_mode" => "auto"}
+
+  def defaults(kind) when kind in ~w(rules forwards), do: %{"source_port" => "any"}
+  def defaults("aliases"), do: %{}
+
   def draft(plan, kind, fields, index, interfaces) do
-    item = Map.take(fields, fields(kind))
+    # Keep the legacy shape for edits that do not use optional match fields.
+    defaults = defaults(kind)
+
+    item =
+      Map.take(fields, fields(kind))
+      |> Map.reject(fn {k, v} -> Map.fetch(defaults, k) == {:ok, v} end)
 
     item =
       if kind == "aliases" do

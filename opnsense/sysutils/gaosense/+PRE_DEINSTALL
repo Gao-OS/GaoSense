@@ -12,7 +12,7 @@ for rc in /usr/local/etc/rc.d/gaosense_radvd /usr/local/etc/rc.d/gaosense_kea6 /
     fi
 done
 # Drop root-published report snapshots before a service GID can be reused.
-for report in pf policy unbound gateways bpf ipsec pools spd tunnels wireguard openvpn monit monitor netflow shaper syslog zfs states fingerprints internal tables activity events queries; do
+for report in pf policy unbound gateways bpf ipsec pools spd tunnels wireguard openvpn monit monitor netflow shaper syslog zfs states fingerprints internal tables activity events queries traffic; do
     rm -f "/var/run/gaosense-reports-$report.json" || result=1
 done
 exit "$result"

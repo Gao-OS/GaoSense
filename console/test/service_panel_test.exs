@@ -8,6 +8,7 @@ defmodule GaoSenseWeb.ServicePanelTest do
     ServicePanel,
     ServicePlan,
     Source,
+    TemplatePlan,
     WanOverview
   }
 
@@ -118,6 +119,129 @@ defmodule GaoSenseWeb.ServicePanelTest do
     assert p.assigns.working
     {:noreply, p} = ServicePanel.handle_async(:manage, {:ok, result}, p)
     p
+  end
+
+  @group "unbound,dnsmasq"
+  @proof String.duplicate("b", 64)
+  @ticket String.duplicate("e", 48)
+  @files [
+    %{"service" => "unbound", "previous" => "", "content" => "server:\n  # <danger>"},
+    %{"service" => "dnsmasq", "previous" => "old", "content" => "new"}
+  ]
+  @template %{"revision" => 5, "review" => @proof, "profiles" => @files, "sha256" => @digest}
+  @trial %{"revision" => 5, "remaining_ms" => 59_000, "id" => @ticket}
+
+  defp reviewed(p) do
+    p
+    |> section("templates")
+    |> event("template-select", %{"group" => @group})
+    |> approve("template_review")
+    |> reply(TemplatePlan.decode(["template_review", @group], @template))
+  end
+
+  defp running(p) do
+    p
+    |> reviewed()
+    |> approve("template_apply")
+    |> reply(TemplatePlan.decode(["template_apply", @group, @digest, @proof], @trial))
+  end
+
+  test "service trials require a fresh approval at each step and keep proofs off the page", %{
+    panel: p
+  } do
+    selected = section(p, "templates")
+    assert render(selected) =~ "Compare service files"
+    refute approve(selected, "template_apply").assigns.working
+    refute approve(selected, "template_review", %{"_operator_password" => @login}).assigns.working
+    reviewed = reviewed(p)
+    html = render(reviewed)
+    assert html =~ "Start 60s trial"
+    assert html =~ "template-diff-unbound"
+    assert html =~ "template-diff-dnsmasq"
+    assert html =~ "&lt;danger&gt;"
+    assert html =~ @digest
+    refute html =~ @proof
+    refute inspect(reviewed.assigns.checked) =~ @proof
+
+    refute approve(reviewed, "template_apply", %{"nonce" => selected.assigns.gate.nonce}).assigns.working
+
+    refute approve(reviewed, "confirm").assigns.working
+
+    assert {:ok, ["template_apply", @group, @digest, @proof]} =
+             TemplatePlan.command("template_apply", @group, reviewed.assigns.checked)
+
+    live = running(p)
+    assert render(live) =~ "template-clock"
+    refute render(live) =~ @ticket
+    refute inspect(live.assigns.checked) =~ @ticket
+    assert live.assigns.checked.proof == nil
+    assert section(live, "profile") == live
+    denied = live |> approve("confirm") |> reply({:error, :denied})
+    assert denied.assigns.gate.nonce != live.assigns.gate.nonce
+
+    assert {:ok, ["confirm", @ticket]} =
+             TemplatePlan.command("confirm", @group, denied.assigns.checked)
+
+    confirmed = denied |> approve("confirm") |> reply(:ok)
+    assert render(confirmed) =~ "Service deployment confirmed"
+    assert confirmed.assigns.checked == nil
+  end
+
+  test "rollback survives telemetry errors, expiry clears only the current trial", %{
+    panel: p,
+    state: state
+  } do
+    plan = reviewed(p)
+    {:ok, expired} = ServicePanel.update(%{template_expired: plan.assigns.checked.ref}, plan)
+    assert render(expired) =~ "Review expired"
+    refute approve(expired, "template_apply").assigns.working
+    live = running(p)
+    assert {:ok, ^live} = ServicePanel.update(%{template_expired: plan.assigns.checked.ref}, live)
+    {:ok, down} = ServicePanel.update(%{state | error: :unavailable, snapshot: nil}, live)
+    assert render(down) =~ "Roll back"
+    refute render(down) =~ "Confirm changes"
+    refused = approve(down, "confirm")
+    refute refused.assigns.working
+    assert refused.assigns.checked.ticket == @ticket
+    cancelled = refused |> approve("cancel") |> reply(:ok)
+    assert render(cancelled) =~ "Trial cancelled"
+    {:ok, expired} = ServicePanel.update(%{template_expired: live.assigns.checked.ref}, live)
+    assert expired.assigns.checked == nil
+    refute approve(expired, "confirm").assigns.working
+    {:ok, demo} = ServicePanel.update(%{state | mode: :demo}, plan)
+    refute render(demo) =~ "Compare service files"
+    refute approve(demo, "template_review").assigns.working
+  end
+
+  test "reject malformed, reordered and stale template plans" do
+    args = ["template_review", @group]
+
+    for bad <- [
+          %{@template | "profiles" => Enum.reverse(@files)},
+          %{@template | "profiles" => tl(@files)},
+          %{@template | "revision" => -1},
+          %{@template | "review" => @digest},
+          %{@template | "sha256" => "invalid"},
+          Map.put(@template, "ticket", @ticket)
+        ] do
+      assert {:error, :unknown} = TemplatePlan.decode(args, bad)
+    end
+
+    assert {:ok, plan} = TemplatePlan.decode(args, @template)
+    assert :error = TemplatePlan.command("template_apply", "unbound", plan)
+
+    assert :error =
+             TemplatePlan.command("template_apply", @group, %{
+               plan
+               | deadline: System.monotonic_time(:millisecond)
+             })
+
+    assert :error = TemplatePlan.started(plan, %{revision: 6, id: @ticket, remaining_ms: 59_000})
+    apply = ["template_apply", @group, @digest, @proof]
+
+    for bad <- [%{@trial | "remaining_ms" => 60_001}, %{@trial | "id" => "bad"}] do
+      assert {:error, :unknown} = TemplatePlan.decode(apply, bad)
+    end
   end
 
   @route %{
@@ -304,6 +428,21 @@ defmodule GaoSenseWeb.ServicePanelTest do
   end
 
   defp review_wan(p, action), do: event(p, "wan-review", %{"action" => action})
+
+  test "WAN uplink projection accepts only an active role and no provider identity", %{panel: p} do
+    html = render(read_wan(p, Map.put(@wan, "upstream", "backup")))
+    assert html =~ "Active uplink"
+    assert html =~ "Backup"
+    refute html =~ @digest
+
+    for bad <- [
+          Map.put(@wan, "upstream", "em0"),
+          Map.put(@paused, "upstream", "primary"),
+          Map.put(@wan, "client", "duid")
+        ] do
+      assert {:error, :unknown} = WanOverview.decode(["wan_overview"], bad)
+    end
+  end
 
   test "WAN status is private, password protected and read-only without a separate grant", %{
     panel: p,

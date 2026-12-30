@@ -282,7 +282,7 @@ defmodule GaoSense.Configd.PublishedTest do
     groups =
       Map.drop(
         Published.groups(),
-        ~w(pf policy unbound states fingerprints internal tables activity events queries)
+        ~w(pf policy unbound states fingerprints internal tables activity events queries traffic)
       )
 
     results =

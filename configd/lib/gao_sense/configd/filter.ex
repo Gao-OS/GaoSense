@@ -70,15 +70,40 @@ defmodule GaoSense.Configd.Filter do
   defp sample_probe(source), do: run(source)
 
   # Publication is deliberately outside both the action registry and invoke/4.
+  # The privileged collector accepts only an explicit list of assignments.
+  # The sampler and the daemon cannot choose devices or start iftop.
+  defp operation("publish-traffic", [csv], definitions) do
+    GaoSense.Configd.Published.publish("traffic", definitions, fn
+      :traffic_selection -> csv
+      source -> run(source)
+    end)
+  end
+
+  defp operation("publish", ["traffic"], _), do: {:error, :invalid_parameters}
+
   defp operation("publish", [group], definitions),
     do: GaoSense.Configd.Published.publish(group, definitions, &run/1)
 
-  defp operation(name, args, definitions), do: invoke(name, args, definitions, &run/1)
+  # Only the root launcher can consume a template from stdin or stage a
+  # key file. Neither the reader nor any report calls these operations.
+  defp operation(name, args, definitions) do
+    case ActionRegistry.local_scope(name) do
+      kind when kind in [:transform, :keygen] ->
+        case Actions.mode(name, definitions[name]) do
+          :local when kind == :keygen -> GaoSense.Configd.KeyStage.generate(name, args)
+          :local -> GaoSense.Configd.PortalTemplate.convert(args)
+          _ -> {:error, :denied}
+        end
+
+      _ ->
+        invoke(name, args, definitions, &run/1)
+    end
+  end
 
   @doc false
   def invoke("interface.show.top" = name, [csv], definitions, probe) do
     case Actions.mode(name, definitions[name]) do
-      :partial -> GaoSense.Configd.TrafficTop.collect(csv, probe)
+      :native -> GaoSense.Configd.TrafficTop.collect(csv, probe)
       _ -> {:error, :denied}
     end
   end
@@ -94,6 +119,8 @@ defmodule GaoSense.Configd.Filter do
     with %{handler: handler, mode: mode}
          when handler in [
                 :filter,
+                :state_preview,
+                :power_preview,
                 :impact_review,
                 :published,
                 :firmware_cache,
@@ -118,6 +145,9 @@ defmodule GaoSense.Configd.Filter do
          ^mode <- Actions.mode(name, definitions[name]) do
       value =
         case handler do
+          h when h in [:state_preview, :power_preview] ->
+            GaoSense.Configd.OutagePreview.dispatch(name, args, probe)
+
           :impact_review ->
             GaoSense.Configd.ImpactReview.dispatch(name, args, probe)
 

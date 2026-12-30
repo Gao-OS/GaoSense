@@ -5,9 +5,9 @@ defmodule GaoSense.AliasCatalog do
   """
 
   @references %{
-    "rules" => ~w(source destination port),
-    "nat" => ~w(source destination target),
-    "forwards" => ~w(source port target target_port)
+    "rules" => ~w(source source_port destination port),
+    "nat" => ~w(source source_port destination port target),
+    "forwards" => ~w(source source_port port target target_port)
   }
 
   def snapshot(revision, rows)

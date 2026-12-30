@@ -1,6 +1,6 @@
 # Services for dynamic WAN prefixes
 
-The [version 2 WAN client](wan-prefix.md) can manage one service group
+The [WAN client](wan-prefix.md) in versions 2 and 3 can manage one service group
 for one to four LANs. Each port receives a /64 and the gateway uses its
 first host address. This feature is off by default. Test it on an isolated
 gateway with independent management access.
@@ -106,10 +106,12 @@ Check that the records, listeners and aliases have gone. Follow the
 ## Repeating the recovery test
 
 From `configd`, run
-`GAOSENSE_WAN_CYCLES=360 mix test test/wan_gateway_test.exs --max-cases 1`.
+`GAOSENSE_WAN_CYCLES=960 mix test test/wan_gateway_test.exs --max-cases 1`.
 The normal suite runs three cycles. Each cycle advances the simulated lease
-clock by one minute. It acquires a prefix, renumbers two LANs and verifies
-cleanup. Every tenth cycle and the last cycle kill the gateway writer and
+clock by 90 seconds. The extended run models 24 hours of lease time.
+Each cycle acquires a primary prefix, renumbers two LANs at renewal,
+withholds the next renewal and checks a fresh acquisition on the backup.
+It checks both LAN records, the one retiring generation and cleanup. Every tenth cycle and the last cycle kill the gateway writer and
 leave the upstream offline through restart. The test checks the unchanged
 XML, cleared address and service journals, bounded audit retention and the
 absence of live service state after cleanup.

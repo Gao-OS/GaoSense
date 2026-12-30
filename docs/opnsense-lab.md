@@ -75,12 +75,17 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    before issuing any operator request. Require the edit listener to be
    offline. Verify that the private profile and service and firewall
    change records survived. Check the saved Unbound revision, Dnsmasq
-   fragment, live DNS response and running daemon. Trial and confirm restoration of the
+   fragment, live DNS response and running daemon. Temporarily start the
+   edit listener for the service and PD checks. Trial and confirm restoration of the
    previous empty snapshot. Inspect the saved rule by version, trial it,
    cancel and require the empty snapshot again.
 8. Save the guest XML, check all five spare MAC addresses and assign
-   the three OPT ports listed below. Stop and disable Dnsmasq. Review an
-   Unbound EEx draft, check its live A and AAAA answers, let the ticket
+   the three OPT ports listed below. Stop and disable Dnsmasq. Stage an
+   Unbound EEx draft. Check that the console UID needs a separate Web
+   grant and change password. Compare, activate and cancel via the edit
+   socket. Check live A answers during and after the trial, reject replay
+   and verify access is revoked. Start a root CLI trial of the same
+   draft, check its live A and AAAA answers, let the ticket
    expire and verify the previous answer. Reject late confirmation, then
    run a new trial and confirm it. Check the revision, undo state and
    unchanged XML. Deploy Unbound and standalone Kea together. Inject a failed Kea start with a changed lease
@@ -185,18 +190,21 @@ transcript, XML, credential or backup is uploaded.
 
 ## Dynamic IPv6 and restart checks
 
-A separate job uses a fresh Nano disk and the same package. Three private
-QEMU streams connect a [DHCPv6 server and two clients](../test/opnsense/wan.py)
-to vtnet4, vtnet5 and vtnet6. The [guest](../test/opnsense/wan.sh) assigns
+A separate job uses a fresh Nano disk and the same package. Four private
+QEMU streams connect [two DHCPv6 providers and two clients](../test/opnsense/wan.py)
+to vtnet4 (primary), vtnet3 (backup), vtnet5 and vtnet6. The [guest](../test/opnsense/wan.sh) assigns
 the ports only on this disk. It stops the stock WAN client and its delayed
 RA fallback, verifies UDP/546 is free, permits DHCPv6 and ICMPv6 and enables
-the private service instances. The upstream delegates a /56, then returns
-a different /56 at renewal. On **each** LAN check both generations of
+the private service instances. The primary delegates a /56, then returns
+a different /56 at renewal. Withhold its next reply and verify that the
+backup receives a new solicitation with its own identity and no previous
+prefix. After the third /56 arrives, require the oldest aliases to be gone.
+On **each** LAN check all three generations of
 kernel addresses, Unbound AAAA answers, autonomous prefixes, RDNSS and
 stateless Kea6 replies. Require the former prefix to have zero preferred
 lifetime on renumbering.
 
-Take 13 watchdog samples five seconds apart while checking both services
+Take 25 watchdog samples five seconds apart while checking both services
 and DNS. Require an unchanged PID and limit end-to-start growth to 64 MiB
 RSS and 24 descriptors. Log the peaks. Kill only the disposable gateway
 worker, stop replying upstream and check that the restarted writer removes

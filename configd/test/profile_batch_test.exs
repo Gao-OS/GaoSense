@@ -343,7 +343,145 @@ defmodule GaoSense.Configd.ProfileBatchTest do
       Gateway.request(pid, ["template_trial", "0", sha, group])
     end
 
-    test "only local review and confirmation can change the active files, leaving XML intact",
+    defp grant_web(ctx) do
+      marker = Path.join(ctx.tmp_dir, "enable-template-web")
+      :ok = PrivateFiles.replace(marker, "template-web-v1\n")
+      marker
+    end
+
+    defp web_apply(pid, group \\ "unbound,dnsmasq") do
+      assert {:ok, %{sha256: sha, review: token, profiles: rows}} =
+               Gateway.request(pid, ["template_review", group], :web)
+
+      assert Enum.map_join(rows, ",", & &1.service) == group
+      assert sha != token
+      ["template_apply", group, sha, token]
+    end
+
+    test "web template edits require the password, separate grant and exact ordered group", ctx do
+      pid = writer(ctx.opts)
+
+      dispatch = fn args, password ->
+        data = JSON.encode!([1, password, args])
+
+        GaoSense.Configd.EditControl.handle(
+          data,
+          &(&1 == "approved"),
+          &Gateway.request(pid, &1, :web),
+          nil
+        )
+        |> JSON.decode!()
+      end
+
+      plan = ~w(template_review unbound)
+      assert [1, "error", "denied"] = dispatch.(plan, "approved")
+      marker = grant_web(ctx)
+      assert [1, "error", "denied"] = dispatch.(plan, "login")
+      File.chmod!(marker, 0o644)
+      assert [1, "error", "denied"] = dispatch.(plan, "approved")
+      File.chmod!(marker, 0o600)
+      assert {:error, :invalid_request} = Gateway.request(pid, plan)
+
+      for bad <- [
+            ~w(template_plan 0 unbound),
+            ~w(template_trial 0 abc unbound),
+            ~w(template_apply unbound abc def),
+            ~w(template_review dnsmasq,unbound),
+            ~w(template_review unbound,kea6),
+            ~w(template_review /etc),
+            ~w(template_review unbound extra)
+          ] do
+        assert [1, "error", "invalid_request"] = dispatch.(bad, "approved")
+      end
+
+      assert [1, "ok", %{"sha256" => sha, "review" => token}] = dispatch.(plan, "approved")
+      args = ["template_apply", "unbound", sha, token]
+      assert [1, "error", "denied"] = dispatch.(args, "login")
+      assert [1, "ok", %{"id" => ticket}] = dispatch.(args, "approved")
+      assert [1, "error", "denied"] = dispatch.(["confirm", ticket], "login")
+      assert [1, "ok", "cancelled"] = dispatch.(["cancel", ticket], "approved")
+      assert [1, "error", "stale_preview"] = dispatch.(args, "approved")
+      refute File.exists?(path(ctx, "unbound"))
+    end
+
+    test "web confirmation binds the initiating channel and a single review to all files", ctx do
+      pid = writer(ctx.opts)
+      grant_web(ctx)
+      apply = web_apply(pid)
+      assert {:error, :invalid_request} = Gateway.request(pid, apply)
+      assert {:ok, %{id: id}} = Gateway.request(pid, apply, :web)
+      assert {:error, :invalid_ticket} = Gateway.request(pid, ["confirm", id])
+      assert {:error, :invalid_ticket} = Gateway.request(pid, ["cancel", id])
+      assert {:ok, %{revision: 1}} = Gateway.request(pid, ["confirm", id], :web)
+      assert {:error, :invalid_ticket} = Gateway.request(pid, ["confirm", id], :web)
+      assert {:error, :stale_preview} = Gateway.request(pid, apply, :web)
+      assert File.read!(ctx.xml) == @xml
+      assert {:ok, entries} = ChangeAudit.list(ctx.audit)
+
+      assert Enum.any?(
+               entries,
+               &match?(
+                 %{"origin" => "web", "action" => "template.confirm", "outcome" => "ok"},
+                 &1
+               )
+             )
+
+      for secret <- [id, List.last(apply)] do
+        refute JSON.encode!(entries) =~ secret
+        refute File.read!(ctx.opts[:path]) =~ secret
+      end
+    end
+
+    test "rejects a replaced marker, edited draft, wrong selection, older or expired web review",
+         ctx do
+      pid = writer(ctx.opts)
+      grant_web(ctx)
+      previous = web_apply(pid)
+      fresh = web_apply(pid)
+      assert {:error, :stale_preview} = Gateway.request(pid, previous, :web)
+      assert {:error, :stale_preview} = Gateway.request(pid, fresh, :web)
+      args = web_apply(pid)
+      grant_web(ctx)
+      assert {:error, :stale_preview} = Gateway.request(pid, args, :web)
+      args = web_apply(pid)
+
+      assert {:error, :stale_preview} =
+               Gateway.request(pid, List.replace_at(args, 1, "unbound"), :web)
+
+      expired = web_apply(pid)
+
+      :sys.replace_state(pid, fn s ->
+        %{
+          s
+          | template_review:
+              put_elem(s.template_review, 5, System.monotonic_time(:millisecond) - 1)
+        }
+      end)
+
+      assert {:error, :stale_preview} = Gateway.request(pid, expired, :web)
+      args = web_apply(pid)
+      publish(ctx, "unbound", String.replace(@record, "300", "600"))
+      assert {:error, :stale_preview} = Gateway.request(pid, args, :web)
+      refute_received {:activated, _}
+    end
+
+    test "revoking web permission blocks commit and still permits safe rollback", ctx do
+      pid = writer(ctx.opts)
+
+      for verb <- ["cancel", "confirm"] do
+        marker = grant_web(ctx)
+        assert {:ok, %{id: id}} = Gateway.request(pid, web_apply(pid), :web)
+        File.rm!(marker)
+        expected = if verb == "confirm", do: {:error, :unconfirmed}, else: {:ok, :cancelled}
+        assert ^expected = Gateway.request(pid, [verb, id], :web)
+        assert_received {:rollback, "dnsmasq"}
+        assert_received {:rollback, "unbound"}
+        assert {:ok, %{pending: nil, revision: 0}} = Gateway.request(pid, ["status"])
+        refute ProfileDeploy.pending?(ctx.store)
+      end
+    end
+
+    test "local tickets only allow local confirmation, leaving XML intact",
          ctx do
       pid = writer(ctx.opts)
       plan = ~w(template_plan 0 unbound,dnsmasq)

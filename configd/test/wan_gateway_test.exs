@@ -109,7 +109,7 @@ defmodule GaoSense.Configd.WanGatewayTest do
         clock: clock,
         mono: clock,
         run: &kernel(host, &1, &2),
-        request: fn "em0", _, cfg, previous, now ->
+        request: fn dev, _, cfg, previous, now when dev == cfg.wan ->
           WanDHCP6.exchange(cfg, previous, now, &reply(host, cfg, &1))
         end
     }
@@ -148,7 +148,7 @@ defmodule GaoSense.Configd.WanGatewayTest do
     if is_function(s.interrupt, 1), do: s.interrupt.(kind)
 
     case s.offer do
-      :offline ->
+      x when x == :offline or (x == 0xAB01 and cfg.wan == "em0") ->
         {:error, :timeout}
 
       n ->
@@ -156,7 +156,7 @@ defmodule GaoSense.Configd.WanGatewayTest do
 
         {:ok,
          <<code, xid::24, 1::16, 10::16, cfg.client::binary, 2::16, 10::16, cfg.server::binary,
-           25::16, 41::16, 7::32, 30::32, 60::32, 26::16, 25::16, 150::32, 200::32, 56,
+           25::16, 41::16, cfg.iaid::32, 30::32, 60::32, 26::16, 25::16, 150::32, 200::32, 56,
            0x20010DB8::32, n::16, 0::80>>}
     end
   end
@@ -211,7 +211,7 @@ defmodule GaoSense.Configd.WanGatewayTest do
     s = read(host)
 
     text =
-      for i <- 0..2, into: "" do
+      for i <- 0..3, into: "" do
         dev = "em#{i}"
 
         rows =
@@ -533,11 +533,35 @@ defmodule GaoSense.Configd.WanGatewayTest do
     run: dir
   } do
     assert @cycles in 1..10_000
+
+    primary =
+      @config
+      |> Map.take([:wan, :client, :server, :length, :iaid, :aggregate])
+      |> Map.put(:aggregate, "2001:db8::/40")
+
+    backup = %{
+      primary
+      | wan: "em3",
+        iaid: 8,
+        aggregate: "2001:db8:ab00::/40",
+        client: "00:03:00:01:02:00:00:00:00:03",
+        server: "00:03:00:01:02:00:00:00:00:04"
+    }
+
+    pair =
+      Map.merge(Map.take(@config, [:lans, :grace, :services]), %{
+        version: 3,
+        upstreams: [primary, backup]
+      })
+
+    xml = String.replace(@xml, "</interfaces>", "<opt2><if>em3</if><enable/></opt2></interfaces>")
+    :ok = PrivateFiles.replace(opts[:source].path, xml)
+    :ok = PrivateFiles.replace(opts[:wan].config, JSON.encode!(pair))
     started = System.monotonic_time(:millisecond)
 
     pid =
       Enum.reduce(1..@cycles, first, fn i, pid ->
-        now = @initial.now + i * 60
+        now = @initial.now + i * 90
         set(h, now: now, offer: 11, packets: [])
         assert {:ok, %{status: :bound, deprecated: []}} = Gateway.request(pid, ["wan_refresh"])
         set(h, now: now + 30, offer: 12)
@@ -546,6 +570,24 @@ defmodule GaoSense.Configd.WanGatewayTest do
                  Gateway.request(pid, ["wan_refresh"])
 
         assert read(h).packets == [1, 3, 5]
+        assert view(pid).upstream == :primary
+
+        # Withhold a renewal. Only a fresh SOLICIT and REQUEST on em3 work.
+        set(h, now: now + 60, offer: 0xAB01)
+
+        assert {:ok, %{status: :bound, upstream: :backup, deprecated: [_, _]}} =
+                 Gateway.request(pid, ["wan_refresh"])
+
+        assert read(h).packets == [1, 3, 5, 5, 1, 3]
+        assert view(pid).upstream == :backup
+
+        for subnet <- 1..2 do
+          assert read(h).records["gw-em#{subnet}.pd.home.arpa."] == "2001:db8:ab01:#{subnet}::1"
+          refute read(h).addresses["2001:db8:b:#{subnet}::1"]
+          assert {_, retired, _} = read(h).addresses["2001:db8:c:#{subnet}::1"]
+          assert retired == now + 60
+        end
+
         assert map_size(read(h).processes) == 2
         assert map_size(read(h).records) == 2
         assert map_size(read(h).addresses) == 4
@@ -572,7 +614,7 @@ defmodule GaoSense.Configd.WanGatewayTest do
 
         s = read(h)
         assert [s.addresses, s.records, s.processes] == [%{}, %{}, %{}]
-        assert File.read!(opts[:source].path) == @xml
+        assert File.read!(opts[:source].path) == xml
         assert File.read!(opts[:wan].file) == "[1,[]]"
         refute File.exists?(Path.join(dir, "wan-services.json"))
         assert length(File.ls!(opts[:audit].dir)) <= 256

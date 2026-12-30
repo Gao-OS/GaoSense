@@ -6,10 +6,11 @@ defmodule GaoSenseWeb.ServicePanel do
   import GaoSenseWeb.ServiceEditor, only: [editor: 1]
   import GaoSenseWeb.ServiceRecords, only: [versions: 1, leases: 1, picker: 1]
   alias GaoSenseWeb.{EditClient, Poller, ServiceActivity, ServiceDraft, ServicePlan, Source}
-  alias GaoSenseWeb.{PDOverview, PDPanel, WanOverview, WanPanel}
+  alias GaoSenseWeb.{PDOverview, PDPanel, TemplatePanel, TemplatePlan, WanOverview, WanPanel}
 
   @sections [
     {"profile", "DNS & DHCP"},
+    {"templates", "Service trials"},
     {"wan", "Dynamic IPv6"},
     {"pd", "PD routes"},
     {"versions", "Versions"},
@@ -40,6 +41,17 @@ defmodule GaoSenseWeb.ServicePanel do
   end
 
   @impl true
+  def update(%{template_expired: ref}, socket) do
+    case socket.assigns do
+      %{working: nil, checked: %TemplatePlan{ref: ^ref, ticket: id}} ->
+        message = if id, do: message(:expired), else: "Review expired. Compare the files again."
+        {:ok, invalidate(socket, message)}
+
+      _ ->
+        {:ok, socket}
+    end
+  end
+
   def update(%{pd_expired: ref}, socket) do
     case socket.assigns.pd do
       %PDOverview{ref: ^ref} ->
@@ -79,11 +91,18 @@ defmodule GaoSenseWeb.ServicePanel do
         available: is_nil(error) and not is_nil(snapshot)
       )
 
-    if old[:context] != context or old[:live] != live or old[:mode] != mode or
-         old.active != active or old[:error] != error do
-      {:ok, reset(socket)}
-    else
-      {:ok, socket}
+    cond do
+      # Keep a live rollback action available during a telemetry outage.
+      active and live and old.section == "templates" and
+          (TemplatePlan.running?(old[:checked]) or match?({"template_apply", _}, old.working)) ->
+        {:ok, socket}
+
+      old[:context] != context or old[:live] != live or old[:mode] != mode or
+        old.active != active or old[:error] != error ->
+        {:ok, reset(socket)}
+
+      true ->
+        {:ok, socket}
     end
   end
 
@@ -110,8 +129,12 @@ defmodule GaoSenseWeb.ServicePanel do
   def handle_event(_, _, %{assigns: %{working: op}} = socket) when not is_nil(op),
     do: {:noreply, socket}
 
+  def handle_event(event, _, %{assigns: %{checked: %TemplatePlan{ticket: ticket}}} = socket)
+      when is_binary(ticket) and event != "approve",
+      do: {:noreply, socket}
+
   def handle_event("section", %{"section" => section}, socket)
-      when section in ~w(profile wan pd versions leases service activity audit) do
+      when section in ~w(profile templates wan pd versions leases service activity audit) do
     profile =
       if section == "leases" and socket.assigns.profile not in ~w(kea dnsmasq),
         do: "dnsmasq",
@@ -131,8 +154,20 @@ defmodule GaoSenseWeb.ServicePanel do
 
   # The audit store belongs to the watchdog and remains readable during a sampler outage.
   def handle_event(_, _, %{assigns: %{available: false, section: section}} = socket)
-      when section != "audit",
+      when section not in ["audit", "templates"],
       do: {:noreply, socket}
+
+  def handle_event(
+        "template-select",
+        %{"group" => group},
+        %{assigns: %{section: "templates", live: true, available: true, checked: nil}} = socket
+      ) do
+    if GaoSense.Configd.ProfileGroups.template?(group) do
+      {:noreply, socket |> invalidate() |> assign(review: group)}
+    else
+      {:noreply, invalidate(socket)}
+    end
+  end
 
   def handle_event(
         "pd-review",
@@ -266,7 +301,7 @@ defmodule GaoSenseWeb.ServicePanel do
     else
       _ ->
         {:noreply,
-         invalidate(socket, "Review the request again and use your separate change password.")}
+         retry_ticket(socket, "Review the request again and use your separate change password.")}
     end
   end
 
@@ -277,6 +312,12 @@ defmodule GaoSenseWeb.ServicePanel do
   end
 
   # All operands come from the reviewed assigns, never from the password form.
+  defp request(op, %{section: "templates", available: false}) when op != "cancel", do: :error
+
+  defp request(op, %{section: "templates"} = a) do
+    TemplatePlan.command(op, a.review || a.profile, a.checked)
+  end
+
   defp request("pd_overview", %{section: "pd", review: nil}), do: {:ok, ["pd_overview"]}
 
   defp request("pd_apply", %{section: "pd", pd: pd, review: action}),
@@ -359,12 +400,74 @@ defmodule GaoSenseWeb.ServicePanel do
     socket = assign(socket, :working, nil)
     a = socket.assigns
 
-    if a.active and a.live and (a.available or decision == "audit") and nonce == a.gate.nonce and
+    if a.active and a.live and
+         (a.available or decision in ~w(audit template_apply confirm cancel)) and
+         nonce == a.gate.nonce and
          Source.edits?() do
       {:noreply, finish(socket, decision, result)}
     else
       {:noreply, invalidate(socket, "View changed. Check the audit log before retrying.")}
     end
+  end
+
+  defp retry_ticket(socket, notice) do
+    case socket.assigns.checked do
+      %TemplatePlan{ticket: id} = plan when is_binary(id) ->
+        if TemplatePlan.remaining(plan) > 0 do
+          keep_template(socket, plan, notice)
+        else
+          invalidate(socket, message(:expired))
+        end
+
+      _ ->
+        invalidate(socket, notice)
+    end
+  end
+
+  defp keep_template(socket, plan, notice) do
+    if connected?(socket),
+      do:
+        send_update_after(
+          socket.assigns.myself,
+          [template_expired: plan.ref],
+          TemplatePlan.remaining(plan)
+        )
+
+    socket |> invalidate(notice) |> assign(review: plan.group, checked: plan)
+  end
+
+  defp finish(socket, "template_review", {:ok, {:ok, %TemplatePlan{} = plan}}) do
+    if plan.group == (socket.assigns.review || socket.assigns.profile),
+      do: keep_template(socket, plan, nil),
+      else: invalidate(socket, message(:stale))
+  end
+
+  defp finish(socket, "template_apply", {:ok, {:ok, ticket}}) do
+    case TemplatePlan.started(socket.assigns.checked, ticket) do
+      {:ok, plan} -> keep_template(socket, plan, nil)
+      _ -> invalidate(socket, message(:unknown))
+    end
+  end
+
+  defp finish(socket, decision, {:ok, :ok}) when decision in ["confirm", "cancel"] do
+    Poller.refresh()
+
+    message =
+      if decision == "confirm",
+        do: "Service deployment confirmed.",
+        else: "Trial cancelled. The previous service configuration was restored."
+
+    invalidate(socket, message)
+  end
+
+  defp finish(socket, decision, {:ok, {:error, :denied}})
+       when decision in ["confirm", "cancel"] do
+    retry_ticket(socket, "Authorization denied. The rollback timer is still running.")
+  end
+
+  defp finish(socket, decision, {:ok, {:error, :denied}})
+       when decision in ["template_review", "template_apply"] do
+    invalidate(socket, "Check the change password, service permissions and local template grant.")
   end
 
   defp finish(socket, decision, {:ok, {:ok, %PDOverview{} = report}})
@@ -531,6 +634,7 @@ defmodule GaoSenseWeb.ServicePanel do
   defp failure(socket, reason),
     do: socket |> invalidate(message(reason)) |> assign(history: nil, leases: nil)
 
+  defp message(:expired), do: "Trial window closed. Verify service health and the audit log."
   defp message(:denied), do: "Request denied. Check the action definition and change password."
   defp message(:busy), do: "The watchdog is busy or recovering. Check status before retrying."
   defp message(:stale), do: "The configuration changed. Review and validate the profile again."
@@ -567,7 +671,7 @@ defmodule GaoSenseWeb.ServicePanel do
               phx-click="section"
               phx-value-section={key}
               aria-pressed={to_string(@section == key)}
-              disabled={!!@working}
+              disabled={!!@working or TemplatePlan.running?(@checked)}
             >{label}</button>
           </div>
           <span class="plan-mode">
@@ -583,7 +687,7 @@ defmodule GaoSenseWeb.ServicePanel do
           </span>
         </div>
         <ServiceActivity.summary
-          :if={@section not in ~w(activity wan pd) and @available}
+          :if={@section not in ~w(activity templates wan pd) and @available}
           processes={@processes}
           events={@events}
           busy={!!@working}
@@ -603,8 +707,21 @@ defmodule GaoSenseWeb.ServicePanel do
             {if @working, do: "Waiting for the watchdog. Keep this window open.", else: @notice}
           </p>
         </div>
-        <div :if={(@section != "activity" and (@available or @section == "audit")) && !@working}>
+        <div :if={
+          (@section != "activity" and
+             (@available or @section == "audit" or TemplatePlan.running?(@checked))) && !@working
+        }>
           <%= case @section do %>
+            <% "templates" -> %>
+              <TemplatePanel.panel
+                live={@live}
+                profiles={@profiles}
+                group={@review || @profile}
+                plan={@checked}
+                available={@available}
+                gate={@gate}
+                target={@myself}
+              />
             <% "wan" -> %>
               <WanPanel.overview
                 live={@live}

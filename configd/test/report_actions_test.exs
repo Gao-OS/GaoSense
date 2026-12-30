@@ -160,6 +160,60 @@ defmodule GaoSense.Configd.ReportActionsTest do
     refute String.contains?(JSON.encode!(data), ["private.example", "diagnostics", "truncated"])
   end
 
+  test "traffic publication is explicit, time-bound and excludes peer pairs", %{defs: defs} do
+    alias GaoSense.Configd.{Published, ReportGroups}
+
+    xml = "<opnsense><interfaces><wan><if>em0</if><enable/></wan></interfaces></opnsense>"
+
+    read = fn
+      :xml -> xml
+      :devices -> %{"em0" => ["10.0.0.1"]}
+      :traffic_selection -> "wan"
+      {:iftop, "em0"} -> {:ok, "1 10.0.0.1 => 2.5Kb 0b 0b 1KB\n10.0.0.2 <= 3Mb 0b 0b 10B"}
+    end
+
+    action = "interface.show.top"
+    refute ReportGroups.live?(action)
+    gen = [1, 2, 3, 4, 5, 6]
+
+    assert {:error, :denied} =
+             Published.collect(
+               "traffic",
+               defs,
+               fn _ -> flunk("no capture") end,
+               fn -> gen end,
+               "sampler"
+             )
+
+    failed = fn
+      {:iftop, _} -> :timeout
+      key -> read.(key)
+    end
+
+    assert {:error, :unavailable} = Published.collect("traffic", defs, failed, fn -> gen end)
+    assert {:ok, body, 1} = Published.collect("traffic", defs, read, fn -> gen end)
+    refute body =~ "10.0.0.1"
+    refute body =~ "details"
+    [2, "operator", "traffic", at, ^gen, id, _] = JSON.decode!(body)
+
+    assert {:ok,
+            %{
+              value: %{
+                "devices" => %{
+                  "em0" => %{"records" => [%{"address" => "10.0.0.2", "rate_bits" => 3_002_500}]}
+                }
+              }
+            }} =
+             Published.decode(body, action, 0, id, gen, at + 30000)
+
+    spoofed = String.replace(body, "operator", "sampler")
+    assert {:error, :unavailable} = Published.decode(spoofed, action, 0, id, gen, at)
+    assert {:error, :unavailable} = Published.decode(body, action, 0, id, gen, at + 30001)
+
+    assert {:error, :unavailable} =
+             Published.decode(body, action, 0, String.duplicate("f", 64), gen, at)
+  end
+
   test "trust inventory reads the fixed public certificate source once and never returns PEM or paths" do
     options = [key: {:namedCurve, :secp256r1}, digest: :sha256]
     identity = :public_key.pkix_test_data(%{root: options, intermediates: [], peer: options})

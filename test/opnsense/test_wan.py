@@ -3,7 +3,8 @@
 import struct
 import unittest
 
-from wan import CLIENT, GROUP, MULTICAST, SERVER, advertisement, grant, ip, option, options, udp
+from wan import (BACKUP_CLIENT, BACKUP_SERVER, CLIENT, GROUP, MULTICAST, SERVER,
+                 advertisement, grant, ip, option, options, udp)
 
 
 class PeerTest(unittest.TestCase):
@@ -31,6 +32,32 @@ class PeerTest(unittest.TestCase):
                         header + option(25, ia)[:-1]):
             with self.assertRaises(RuntimeError):
                 grant(5, invalid, "c")
+
+    def test_backup_requires_a_new_identity_and_empty_solicit_hint(self):
+        def solicit(client, iaid, hint):
+            ia = struct.pack("!III", iaid, 0, 0) + option(26, bytes(8) + b"\x38" + ip(hint))
+            return b"\x01xyz" + option(1, client) + option(25, ia)
+
+        reply = grant(1, solicit(BACKUP_CLIENT, 8, "::"), "ab01")
+        self.assertEqual(options(reply[4:])[2], BACKUP_SERVER)
+        self.assertEqual(options(reply[4:])[25][:4], struct.pack("!I", 8))
+        for invalid in (solicit(CLIENT, 8, "::"), solicit(BACKUP_CLIENT, 7, "::"),
+                        solicit(BACKUP_CLIENT, 8, "2001:db8:c::")):
+            with self.assertRaises(RuntimeError):
+                grant(1, invalid, "ab01")
+
+    def test_backup_advertisement_drops_the_oldest_generation(self):
+        dns = ip("2001:db8:ab01:14::1")
+        header = struct.pack("!BBHBBHII", 134, 0, 0, 64, 0x40, 30, 0, 0)
+        rdnss = struct.pack("!BBHI", 25, 3, 0, 20) + dns
+
+        def prefix(gen, preferred):
+            return (struct.pack("!BBBBIII", 3, 4, 64, 0xc0, 20, preferred, 0)
+                    + ip(f"2001:db8:{gen}:14::"))
+
+        current = header + rdnss + prefix("ab01", 10) + prefix("c", 0)
+        self.assertTrue(advertisement(current, "ab01", "14", dns))
+        self.assertFalse(advertisement(current + prefix("b", 0), "ab01", "14", dns))
 
     def test_advertisement_requires_new_dns_and_deprecated_old_prefix(self):
         header = struct.pack("!BBHBBHII", 134, 0, 0, 64, 0x40, 30, 0, 0)

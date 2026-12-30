@@ -4,6 +4,7 @@ import json
 import os
 import socket
 import struct
+import subprocess
 import sys
 
 
@@ -106,7 +107,7 @@ def run(uid, mode):
 
     # The private test input is piped from the guest root shell, never argv.
     check(mode in ("trial", "activate", "rollback", "live", "revoked", "wan", "wan-disabled",
-                   "pd-refresh", "pd-drain", "pd-revoked"))
+                   "template-disabled", "template-cancel", "pd-refresh", "pd-drain", "pd-revoked"))
     password = sys.stdin.readline().rstrip("\n")
     login = sys.stdin.readline().rstrip("\n")
     policy = sys.stdin.read()
@@ -121,6 +122,28 @@ def run(uid, mode):
             print(f"\nGS-STEP Operator check returned {data}", flush=True)
         check(result == "ok")
         return data
+
+    if mode.startswith("template-"):
+        preview = ["template_review", "unbound"]
+        if mode == "template-disabled":
+            check(request(password, preview) == ("error", "denied"))
+            return
+        check(request(login, preview) == ("error", "denied"))
+        check(request(password, ["template_plan", "0", "unbound"]) == ("error", "invalid_request"))
+        view = ok(*preview)
+        row, = view["profiles"]
+        check(row["service"] == "unbound" and "192.168.1.10" in row["previous"])
+        check("192.168.1.11" in row["content"] and view["review"] != view["sha256"])
+        args = ["template_apply", "unbound", view["sha256"], view["review"]]
+        check(request(login, args) == ("error", "denied"))
+        trial = ok(*args)
+        check(trial["revision"] == view["revision"] and 0 < trial["remaining_ms"] <= 60000)
+        check(ok("status")["pending"]["action"] == "template")
+        dns = subprocess.check_output(["/usr/bin/drill", "@127.0.0.1", "edge.example.test", "A"])
+        check(any(line.split()[3:] == [b"A", b"192.168.1.11"] for line in dns.splitlines()))
+        check(ok("cancel", trial["id"]) == "cancelled")
+        check(request(password, args) == ("error", "stale_preview"))
+        return
 
     if mode.startswith("pd-"):
         view = ok("pd_overview")

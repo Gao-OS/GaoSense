@@ -31,7 +31,7 @@ defmodule GaoSense.Configd.ReportRegistry do
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"interface.show.top", :partial, :interface_extra,
+      {"interface.show.top", :native, :interface_extra,
        %{
          "command" => "/usr/local/opnsense/scripts/interfaces/traffic_top.py",
          "parameters" => "--interfaces %s",

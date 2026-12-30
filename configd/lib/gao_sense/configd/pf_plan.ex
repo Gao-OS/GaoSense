@@ -11,10 +11,10 @@ defmodule GaoSense.Configd.PFPlan do
 
   def compile(xml, json) when is_binary(json) and byte_size(json) in 1..65_536 do
     with {:ok, plan} <- decode(json),
-         :ok <- FirewallPlan.validate(plan),
+         {:ok, bound} <- FirewallPlan.bind(plan),
          {:ok, tree} <- Config.parse(xml),
          [interfaces] <- Config.select(tree, ["interfaces"]) do
-      PFPolicy.compile_tree(document(interfaces, plan))
+      PFPolicy.compile_tree(document(interfaces, bound))
     else
       {:error, _} = error -> error
       _ -> {:error, :invalid_interface}
@@ -83,6 +83,7 @@ defmodule GaoSense.Configd.PFPlan do
       ipprotocol: r["family"],
       disablereplyto: "1",
       source_net: r["source"],
+      source_port: Map.get(r, "source_port", "any"),
       destination_net: r["destination"],
       destination_port: r["port"],
       statetype: "keep"
@@ -95,9 +96,12 @@ defmodule GaoSense.Configd.PFPlan do
       sequence: seq,
       interface: r["interface"],
       ipprotocol: "inet",
-      protocol: "any",
+      protocol: Map.get(r, "protocol", "any"),
       source_net: r["source"],
+      source_port: Map.get(r, "source_port", "any"),
       destination_net: r["destination"],
+      destination_port: Map.get(r, "port", "any"),
+      staticnatport: if(r["port_mode"] == "static", do: "1", else: "0"),
       target: r["target"]
     )
   end
@@ -118,7 +122,10 @@ defmodule GaoSense.Configd.PFPlan do
       natreflection: "disable"
     ) ++
       [
-        node("source", [node(key, [r["source"]])]),
+        node("source", [
+          node(key, [r["source"]]),
+          node("port", [Map.get(r, "source_port", "any")])
+        ]),
         node("destination", leaves(network: r["interface"] <> "ip", port: r["port"]))
       ]
   end

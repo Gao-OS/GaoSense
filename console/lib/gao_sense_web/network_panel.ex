@@ -245,7 +245,7 @@ defmodule GaoSenseWeb.NetworkPanel do
           }
       end
 
-    values
+    Map.merge(Plan.defaults(kind), values)
   end
 
   @impl true
@@ -442,7 +442,7 @@ defmodule GaoSenseWeb.NetworkPanel do
 
       fields =
         if event == "change" and socket.assigns.section == "policy" and
-             socket.assigns.kind == "rules",
+             socket.assigns.kind in ~w(rules nat),
            do: filter_fields(merged),
            else: merged
 
@@ -589,11 +589,14 @@ defmodule GaoSenseWeb.NetworkPanel do
     %{
       fields
       | "protocol" => if(family == "inet6", do: "ipv6-icmp", else: "icmp"),
-        "port" => "any"
+        "port" => "any",
+        "source_port" => "any"
     }
   end
 
-  defp filter_fields(%{"protocol" => "any"} = fields), do: %{fields | "port" => "any"}
+  defp filter_fields(%{"protocol" => "any"} = fields),
+    do: %{fields | "port" => "any", "source_port" => "any"}
+
   defp filter_fields(fields), do: fields
 
   defp issue("rules", index, coverage, _), do: coverage[index]
@@ -628,7 +631,9 @@ defmodule GaoSenseWeb.NetworkPanel do
     fields = Enum.at(rows, i)
 
     values =
-      if kind == "aliases", do: Map.update!(fields, "values", &Enum.join(&1, ", ")), else: fields
+      if kind == "aliases",
+        do: Map.update!(fields, "values", &Enum.join(&1, ", ")),
+        else: Map.merge(Plan.defaults(kind), fields)
 
     socket |> reset() |> assign(kind: kind, fields: values, editing: if(action == "edit", do: i))
   end
@@ -703,36 +708,44 @@ defmodule GaoSenseWeb.NetworkPanel do
   defp command(socket, {:error, text}), do: assign(socket, notice: text)
 
   defp message(:invalid_plan), do: "Paste a complete policy.json with unique keys and version 1."
-  defp message(:too_large), do: "Limit each group to 64 entries and the JSON file to 64 KiB."
+
+  defp message(:too_large),
+    do: "Limit each group to 64 entries, all forwards to 256 mapped ports and JSON to 64 KiB."
 
   defp message(:invalid_alias),
-    do: "Use a unique alias name and 1–32 distinct values of the selected type."
+    do:
+      "Use a unique alias name and 1–32 distinct values of the selected type. Port ranges must not overlap."
 
   defp message(:invalid_rule),
     do:
       "Include a filter rule. Check address families, aliases and ports. Ports require TCP or UDP."
 
   defp message(:invalid_nat),
-    do: "Check the IPv4 networks and use a single IPv4 host, host alias or the interface IP."
+    do:
+      "Check the IPv4 networks and use a single IPv4 host, host alias or the interface IP. Ports require TCP or UDP."
 
   defp message(:invalid_forward),
     do:
-      "Use one IPv4 host and ports from 1 to 65535. Each target or port alias must have exactly one value."
+      "Use one IPv4 host and equal-length port ranges (1–64 ports each). Each target or mapping alias must have exactly one value."
 
   defp message(:interface), do: "Use only active interfaces from the current snapshot."
   defp message(_), do: "Check the draft fields and referenced aliases."
 
   defp hint("rules"),
-    do: "Inbound quick rules run in order. Use an IP, CIDR, interface, alias or any."
+    do:
+      "Inbound quick rules run in order. TCP and UDP accept any, a port, a range (8000:8010) or a port alias."
 
-  defp hint("aliases"), do: "Use a unique name and up to 32 addresses, networks or ports."
+  defp hint("aliases"),
+    do:
+      "Use a unique name and up to 32 addresses, networks or ports. Enter port ranges as 8000:8010."
 
   defp hint("nat"),
-    do: "Translate to the interface IP, an IPv4 address or a single-host IPv4 alias."
+    do:
+      "Translate to the interface IP, an IPv4 address or a single-host IPv4 alias. Choose TCP or UDP to match ports. Preserving the original source port can cause collisions."
 
   defp hint("forwards"),
     do:
-      "Use one IPv4 host and one port per field. Single-value aliases are supported. Review the translated destination in a separate filter rule."
+      "Map equal-length ranges in order, e.g. 9440:9443 to 8440:8443. Use up to 64 ports per mapping and 256 total. Review the translated destination in a separate filter rule."
 
   defp total(plan) do
     case Enum.sum(for {k, _} <- @groups, do: length(plan[k])) do
@@ -1610,15 +1623,23 @@ defmodule GaoSenseWeb.NetworkPanel do
         options={[{"inet", "IPv4"}, {"inet6", "IPv6"}]}
       />
       <.choice
-        :if={@kind != "nat"}
         name="fields[protocol]"
         title="Protocol"
         value={@fields["protocol"]}
         options={
-          if @kind == "rules",
-            do: [{"any", "Any"}, {"tcp", "TCP"}, {"udp", "UDP"}, @icmp],
-            else: [{"tcp", "TCP"}, {"udp", "UDP"}]
+          case @kind do
+            "rules" -> [{"any", "Any"}, {"tcp", "TCP"}, {"udp", "UDP"}, @icmp]
+            "nat" -> [{"any", "Any"}, {"tcp", "TCP"}, {"udp", "UDP"}]
+            "forwards" -> [{"tcp", "TCP"}, {"udp", "UDP"}]
+          end
         }
+      />
+      <.choice
+        :if={@kind == "nat"}
+        name="fields[port_mode]"
+        title="Source port translation"
+        value={@fields["port_mode"]}
+        options={[{"auto", "Automatic"}, {"static", "Preserve original"}]}
       />
       <datalist id="policy-addresses"><option :for={option <- @suggestions.addresses} value={option}>
       </option></datalist>
@@ -1627,8 +1648,12 @@ defmodule GaoSenseWeb.NetworkPanel do
         value={option}
       >
       </option></datalist>
-      <datalist :if={@kind != "nat"} id="policy-ports"><option
-        :for={option <- if @kind == "rules", do: @suggestions.ports, else: @suggestions.single_ports}
+      <datalist id="policy-source-ports"><option :for={option <- @suggestions.ports} value={option}>
+      </option></datalist>
+      <datalist id="policy-ports"><option
+        :for={
+          option <- if @kind == "forwards", do: @suggestions.single_ports, else: @suggestions.ports
+        }
         value={option}
       >
       </option></datalist>
@@ -1638,6 +1663,14 @@ defmodule GaoSenseWeb.NetworkPanel do
         values={@fields}
         example="lan or any"
         options="policy-addresses"
+      />
+      <.field
+        :if={@fields["protocol"] in ~w(tcp udp)}
+        name="source_port"
+        title="Source port"
+        values={@fields}
+        example="any, 4000:4999 or alias"
+        options="policy-source-ports"
       />
       <.field
         :if={@kind != "forwards"}
@@ -1651,9 +1684,9 @@ defmodule GaoSenseWeb.NetworkPanel do
         :if={@fields["protocol"] in ~w(tcp udp)}
         name="port"
         options="policy-ports"
-        title={if @kind == "rules", do: "Destination port", else: "Listen port"}
+        title={if @kind == "forwards", do: "Listen port", else: "Destination port"}
         values={@fields}
-        example={if @kind == "rules", do: "any, number or alias", else: "8443"}
+        example={if @kind == "forwards", do: "9440:9443", else: "any, port, range or alias"}
       />
       <label :if={@kind == "rules" and @fields["protocol"] not in ~w(tcp udp)}>
         Destination port <input type="text" name="fields[port]" value="any" readonly />

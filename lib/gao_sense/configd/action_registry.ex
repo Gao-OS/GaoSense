@@ -164,7 +164,8 @@ defmodule GaoSense.Configd.ActionRegistry do
                }}
             end)
 
-  @additional GaoSense.Configd.ImpactReviewRegistry.definitions() ++
+  @additional GaoSense.Configd.OperatorTasksRegistry.definitions() ++
+                GaoSense.Configd.ImpactReviewRegistry.definitions() ++
                 GaoSense.Configd.TransitionRegistry.definitions() ++
                 GaoSense.Configd.InterfaceRegistry.definitions() ++
                 GaoSense.Configd.FilterRegistry.definitions() ++
@@ -204,12 +205,15 @@ defmodule GaoSense.Configd.ActionRegistry do
   end
 
   defp local_handler(h) when h in [:service, :operator_service], do: :services
+  defp local_handler(h) when h in [:keygen, :transform], do: h
   defp local_handler(:gateway), do: :gateway
   defp local_handler(:network_preview), do: :network
   defp local_handler(h) when h in [:report, :filter, :interface_extra, :dnsbl], do: :reads
 
   defp local_handler(h)
        when h in [
+              :power_preview,
+              :state_preview,
               :impact_review,
               :review,
               :transition,
@@ -260,6 +264,7 @@ defmodule GaoSense.Configd.ActionRegistry do
   # additionally require a byte-identical stock source file and the existing
   # root CLI, root-published summary or authenticated watchdog operation.
   @legacy_group ~w(
+    firmware.poweroff firmware.reboot system.reset_factory_defaults filter.kill.gateway_states filter.kill.states
     ipsec.disconnect unbound.dnsblquick ipsec.saddelete ipsec.spddelete
     system.ha.exec openvpn.kill captiveportal.disconnect
     ipfw.flush netflow.flush syslog.reset system.clear.log
