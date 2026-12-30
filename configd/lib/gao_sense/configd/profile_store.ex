@@ -23,6 +23,7 @@ defmodule GaoSense.Configd.ProfileStore do
   def store do
     %{
       dir: "/usr/local/etc/gaosense-services",
+      wan_journal: "/var/run/gaosense-gateway/wan.json",
       uid: 0,
       read: &NetworkConfig.read_only/0,
       check: &validate/2,
@@ -32,11 +33,12 @@ defmodule GaoSense.Configd.ProfileStore do
 
   def request(_, ["leases", name], _, _) when name in ~w(kea dnsmasq), do: LeaseView.read(name)
 
-  def request(store, [op, "unbound", dhcp | args], audit, origin)
-      when dhcp in ~w(kea dnsmasq) and
-             ((op == "batch_preview" and args == []) or
-                (op == "batch_deploy" and length(args) == 1 and byte_size(hd(args)) == 64)),
-      do: deployment(store, ["unbound", dhcp], List.first(args), audit, origin)
+  def request(store, [op | _] = args, audit, origin) when op in ~w(batch_preview batch_deploy) do
+    case GaoSense.Configd.ProfileGroups.parse(args) do
+      {:ok, names, sha} -> deployment(store, names, sha, audit, origin)
+      :error -> {:error, :invalid_parameters}
+    end
+  end
 
   def request(store, [op, name | args], audit, origin)
       when name in @names and
@@ -134,8 +136,9 @@ defmodule GaoSense.Configd.ProfileStore do
 
       with :ok <- PrivateFiles.directory(sub),
            {:ok, bytes} <- read(sub, "current.conf"),
-           {:ok, _, draft} <- source(%{sub: sub, xml: xml}, bytes) do
-        {:cont, {:ok, acc ++ [Map.merge(draft, %{name: name, xml: xml})]}}
+           {:ok, params, draft} <- source(%{sub: sub, xml: xml}, bytes) do
+        info = %{name: name, xml: xml, fields: JSON.decode!(params)}
+        {:cont, {:ok, acc ++ [Map.merge(draft, info)]}}
       else
         error -> {:halt, error}
       end

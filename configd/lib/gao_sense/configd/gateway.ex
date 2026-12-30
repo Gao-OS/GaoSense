@@ -23,6 +23,7 @@ defmodule GaoSense.Configd.Gateway do
     Import,
     NetworkAdapter,
     NetworkConfig,
+    PFAliasStore,
     PFAnchor,
     PFCheckpoint
   }
@@ -54,7 +55,7 @@ defmodule GaoSense.Configd.Gateway do
       do: GenServer.call(pid, {{verb, :crypto.hash(:sha256, ticket)}, now(), origin}, 175_000)
 
   def request(pid, [verb | _] = args, origin)
-      when verb in ~w(profile_deploy batch_deploy profile_preview batch_preview bundle_plan bundle_trial drain pd_refresh pd_drain),
+      when verb in ~w(profile_deploy batch_deploy profile_preview batch_preview bundle_plan bundle_trial drain pd_refresh pd_drain wan_refresh wan_drain),
       do: GenServer.call(pid, {args, now(), origin}, 175_000)
 
   def request(pid, args, origin), do: GenServer.call(pid, {args, now(), origin}, 30_000)
@@ -69,6 +70,10 @@ defmodule GaoSense.Configd.Gateway do
       state = %{
         path: path,
         drift: GatewayDrift.init(opts),
+        wan: opts[:wan],
+        wan_status: %{status: :pending},
+        wan_lease: nil,
+        wan_paused: false,
         pd: opts[:pd],
         pd_status: %{status: :pending},
         pd_paused: false,
@@ -80,6 +85,7 @@ defmodule GaoSense.Configd.Gateway do
         adapter: Keyword.get(opts, :adapter, GatewayAdapter),
         network: Keyword.get(opts, :network, NetworkAdapter),
         checkpoint: opts[:checkpoint],
+        alias_review: nil,
         boot_policy: nil,
         policy_ready: is_nil(opts[:checkpoint]),
         reconcile_ms: Keyword.get(opts, :reconcile_ms, 15_000),
@@ -104,6 +110,7 @@ defmodule GaoSense.Configd.Gateway do
       end
 
       if state.checkpoint, do: send(self(), :reconcile)
+      if state.wan, do: Process.send_after(self(), :wan_tick, 5_000)
       if state.pd, do: Process.send_after(self(), :pd_tick, 5_000)
 
       if record.pending do
@@ -161,6 +168,17 @@ defmodule GaoSense.Configd.Gateway do
     end
   end
 
+  def handle_info(:wan_tick, s) do
+    next =
+      if s.draining or s.wan_paused or s.record.pending != nil or not s.policy_ready or
+           blocked?(s),
+         do: s,
+         else: elem(run_wan(s, :refresh), 1)
+
+    if s.wan, do: Process.send_after(self(), :wan_tick, 10_000)
+    {:noreply, next}
+  end
+
   def handle_info(:pd_tick, s) do
     next =
       if s.draining or s.pd_paused or s.record.pending != nil or not s.policy_ready or
@@ -178,6 +196,27 @@ defmodule GaoSense.Configd.Gateway do
     do: {:noreply, GatewayDrift.handle({:down, ref}, s)}
 
   def handle_info(_, state), do: {:noreply, state}
+
+  defp run_wan(s, operation) do
+    authority = fn ->
+      with :ok <- allowed(s, "interface.newipv6"),
+           do: NetworkConfig.snapshot(s.source)
+    end
+
+    {reply, summary, lease} =
+      case GaoSense.Configd.WanPrefix.run(s.wan, operation, s.wan_lease, authority) do
+        {:ok, report, lease} -> {{:ok, report}, report, lease}
+        {:error, reason} = error -> {error, %{status: :error, reason: reason}, s.wan_lease}
+      end
+
+    {reply,
+     %{
+       s
+       | wan_status: Map.put(summary, :checked_at, System.system_time(:second)),
+         wan_paused: operation == :drain or (s.wan_paused and match?({:error, _}, reply)),
+         wan_lease: lease
+     }}
+  end
 
   defp run_pd(s, operation) do
     result = DelegatedPrefixes.run(s.pd, operation)
@@ -265,9 +304,11 @@ defmodule GaoSense.Configd.Gateway do
     {:reply, {:ok, info}, s}
   end
 
+  defp dispatch(["wan_status"], %{origin: :local} = s), do: {:reply, {:ok, s.wan_status}, s}
   defp dispatch(["pd_status"], %{origin: :local} = s), do: {:reply, {:ok, s.pd_status}, s}
 
-  defp dispatch([op], %{origin: :local} = s) when op in ~w(pd_refresh pd_drain) do
+  defp dispatch([op], %{origin: :local} = s)
+       when op in ~w(pd_refresh pd_drain wan_refresh wan_drain) do
     cond do
       s.draining ->
         {:reply, {:error, :draining}, s}
@@ -279,12 +320,61 @@ defmodule GaoSense.Configd.Gateway do
         {:reply, {:error, :recovery_required}, s}
 
       true ->
-        {reply, next} = run_pd(s, if(op == "pd_refresh", do: :refresh, else: :drain))
+        {reply, next} =
+          case op do
+            "wan_drain" -> run_wan(s, :drain)
+            "wan_refresh" -> run_wan(s, :refresh)
+            "pd_refresh" -> run_pd(s, :refresh)
+            "pd_drain" -> run_pd(s, :drain)
+          end
+
         {:reply, reply, next}
     end
   end
 
   defp dispatch(["audit"], s), do: {:reply, ChangeAudit.list(s.audit), s}
+
+  defp dispatch(["alias_read"], s) do
+    result = with :ok <- policy_readable(s), do: PFAliasStore.read(s.checkpoint)
+    {:reply, result, s}
+  end
+
+  defp dispatch(["alias_save", key, json], s)
+       when byte_size(key) == 64 and byte_size(json) in 1..65_536 do
+    result =
+      with :ok <- policy_readable(s),
+           true <- not is_nil(s.audit) or {:error, :unavailable} do
+        ChangeAudit.run(s.audit, s.origin, "alias.save", "gaosense", fn ->
+          PFAliasStore.save(s.checkpoint, key, json)
+        end)
+      end
+
+    {:reply, result, s}
+  end
+
+  defp dispatch(["alias_plan"], %{origin: :local} = s) do
+    result =
+      with :ok <- policy_readable(s),
+           {:ok, preview, _} <- alias_plan(s),
+           do: {:ok, preview}
+
+    {:reply, result, s}
+  end
+
+  # An alias refresh only replaces the managed anchor. The normal PF
+  # journal takes care of rollback even if the VM exits during the trial.
+  defp dispatch(["alias_trial", rev, sha], %{origin: :local} = s) when byte_size(sha) == 64 do
+    prepare = fn ->
+      with :ok <- policy_readable(s),
+           {:ok, body} <- reviewed_aliases(s, sha),
+           do: prepare_policy(s, {:bundle, body})
+    end
+
+    case begin_trial(s, rev, prepare) do
+      {:reply, {:ok, _} = result, next} -> {:reply, result, %{next | alias_review: sha}}
+      other -> other
+    end
+  end
 
   defp dispatch(["policy_history"], s) do
     result = with :ok <- policy_readable(s), do: PFCheckpoint.history(s.checkpoint, active(s))
@@ -341,7 +431,8 @@ defmodule GaoSense.Configd.Gateway do
       {:reply, {:error, :recovery_required}, s}
     else
       # Even on a storage fault, leases have a bounded in-kernel expiry.
-      {_, next} = run_pd(s, :drain)
+      {_, next} = run_wan(s, :drain)
+      {_, next} = run_pd(next, :drain)
       {:reply, {:ok, :draining}, %{next | draining: true}}
     end
   end
@@ -485,6 +576,28 @@ defmodule GaoSense.Configd.Gateway do
     with :ok <- available(s, Integer.to_string(s.record.revision)),
          :ok <- allowed(s, "filter.reload") do
       if is_map(s.checkpoint), do: :ok, else: {:error, :no_snapshot}
+    end
+  end
+
+  defp alias_plan(s) do
+    with :ok <- allowed(s, "filter.refresh_aliases"),
+         do: PFAliasStore.plan(s.checkpoint, s.source, active(s))
+  end
+
+  defp reviewed_aliases(s, sha) do
+    case alias_plan(s) do
+      {:ok, %{sha256: ^sha}, body} -> {:ok, body}
+      {:ok, _, _} -> {:error, :stale_preview}
+      error -> error
+    end
+  end
+
+  defp aliases_current?(%{alias_review: nil}, _), do: true
+
+  defp aliases_current?(s, op) do
+    case reviewed_aliases(s, s.alias_review) do
+      {:ok, body} -> GaoSense.Configd.PFPreviewCLI.digest(body) == op["address"]
+      _ -> false
     end
   end
 
@@ -686,7 +799,10 @@ defmodule GaoSense.Configd.Gateway do
          :ok <- allowed(s, "filter.reload"),
          {:ok, programs} <- s.firewall.programs(op),
          :ok <- GatewayJournal.write(s.path, s.record, intent, valid) do
-      check = fn -> valid.() and s.firewall.state(op) == :after end
+      check = fn ->
+        valid.() and s.firewall.state(op) == :after and aliases_current?(s, op)
+      end
+
       next = reset(s, intent)
 
       case PFCheckpoint.publish(store, active(s), programs, check, valid) do
@@ -748,7 +864,7 @@ defmodule GaoSense.Configd.Gateway do
 
   defp reset(s, record) do
     if s.timer, do: Process.cancel_timer(s.timer)
-    %{s | record: record, timer: nil, deadline: nil, digest: nil}
+    %{s | record: record, timer: nil, deadline: nil, digest: nil, alias_review: nil}
   end
 
   defp revert(s, reason) do

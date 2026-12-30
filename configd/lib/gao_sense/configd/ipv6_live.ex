@@ -90,6 +90,7 @@ defmodule GaoSense.Configd.IPv6Live do
          {:ok, bytes} when bytes != "" <- ProfileDeploy.committed(sub),
          {:ok, xml} <- store.read.(),
          true <- ProfileStore.reproducible?(sub, xml, bytes),
+         true <- ProfileDeploy.pool_clear?(sub, bytes),
          {:ok, _} <- context(env, name, "", bytes, xml),
          expected = runtime(name, bytes),
          {:ok, ^expected} <- installed(sub),
@@ -151,6 +152,7 @@ defmodule GaoSense.Configd.IPv6Live do
     candidate = runtime(name, new)
 
     with true <- old == "" or ProfileStore.reproducible?(sub, xml, old),
+         true <- ProfileDeploy.pool_clear?(sub, new),
          {:ok, fingerprint} <- context(env, name, old, new, xml),
          {:ok, ^previous} <- installed(sub),
          :ok <- ready(env, name, state(old)),
@@ -171,6 +173,7 @@ defmodule GaoSense.Configd.IPv6Live do
 
     with {:ok, xml} <- sub.read.(),
          true <- old == "" or ProfileStore.reproducible?(sub, xml, old),
+         true <- ProfileDeploy.pool_clear?(sub, new),
          {:ok, fingerprint} <- context(env, name, old, new, xml),
          ^approved <- digest([xml, 0, fingerprint, 0, previous, 0, candidate]),
          {:ok, ^previous} <- installed(sub),
@@ -200,6 +203,7 @@ defmodule GaoSense.Configd.IPv6Live do
         true ->
           with {:ok, xml} <- sub.read.(),
                true <- ProfileStore.reproducible?(sub, xml, old),
+               true <- ProfileDeploy.pool_clear?(sub, old),
                {:ok, _} <- context(env, name, "", old, xml),
                do: change(sub, env, found, previous)
       end
@@ -268,6 +272,9 @@ defmodule GaoSense.Configd.IPv6Live do
         :unknown
     end
   end
+
+  @doc false
+  def matches?(sub, bytes), do: installed(sub) == {:ok, runtime(sub.name, bytes)}
 
   defp installed(sub) do
     case PrivateFiles.read(Path.join(sub.dir, "active.conf"), sub.uid, 32_768) do

@@ -1,6 +1,7 @@
 defmodule GaoSenseWeb.ServiceRecords do
   @moduledoc false
   use Phoenix.Component
+  alias GaoSenseWeb.ServicePlan
   import DuskmoonPhoenix.Component.DataDisplay.Table, only: [dm_table: 1]
   import GaoSenseWeb.OperatorApproval, only: [approval: 1]
 
@@ -77,20 +78,19 @@ defmodule GaoSenseWeb.ServiceRecords do
               <button :if={@history.deployable} type="button" phx-click="deploy" phx-target={@target}>Review deployment</button>
             </div>
             <div
-              :if={@history.deployable and @profile in ~w(unbound dnsmasq kea)}
+              :if={@history.deployable}
               class="joint-actions"
             >
               <h3>Joint deployment</h3>
-              <p>Both saved profiles must have changes and local deployment permission.</p>
+              <p>Every selected profile needs changes and local deployment permission.</p>
               <div class="plan-buttons">
                 <button
-                  :for={dhcp <- ~w(dnsmasq kea)}
-                  :if={@profile in ["unbound", dhcp]}
+                  :for={{key, names} <- ServicePlan.groups(@profile)}
                   type="button"
                   phx-click="batch"
-                  phx-value-dhcp={dhcp}
+                  phx-value-dhcp={key}
                   phx-target={@target}
-                >Unbound + {label(@profiles, dhcp)}</button>
+                >{group_label(@profiles, names)}</button>
               </div>
             </div>
             <p :if={is_nil(@history.fields)}>
@@ -127,12 +127,15 @@ defmodule GaoSenseWeb.ServiceRecords do
             <% :deploy -> %>
               <h3>Deploy the saved {@label} profile</h3>
               <.warning services={[@profile]} />
-            <% {:batch, dhcp} -> %>
-              <h3>Unbound + {label(@profiles, dhcp)}</h3>
+            <% {:batch, key} -> %>
+              <h3>{group_label(@profiles, ServicePlan.group(key))}</h3>
               <p>
-                One approval covers both changes. If either service fails, the watchdog attempts to restore the previous configurations.
+                One approval deploys the group immediately. On failure the watchdog attempts to restore the previous configurations in reverse order.
               </p>
-              <.warning services={["unbound", dhcp]} />
+              <p :if={"radvd" in ServicePlan.group(key)}>
+                Use managed or assisted advertisements on the same interface with the same DNS server as Kea DHCPv6.
+              </p>
+              <.warning services={ServicePlan.group(key)} />
             <% {:revision, row} -> %>
               <h3>Current private profile → revision {row.id}</h3>
               <p>Restoring creates a private version. The running configuration is unchanged.</p>
@@ -140,7 +143,7 @@ defmodule GaoSenseWeb.ServiceRecords do
           <div :if={@checked}>
             <%= if match?({:batch, _}, @review) do %>
               <p :if={!@checked.allowed} class="plan-error">
-                Both profiles must change. Deploy a single service if only one profile changed.
+                {if length(@checked.profiles) == 2, do: "Both profiles", else: "All three profiles"} must change. Deploy a single service if only one profile changed.
               </p>
               <div :for={{service, change} <- @checked.profiles}>
                 <h3>{label(@profiles, service)} · Live → saved</h3>
@@ -164,6 +167,8 @@ defmodule GaoSenseWeb.ServiceRecords do
     </div>
     """
   end
+
+  defp group_label(profiles, names), do: Enum.map_join(names, " + ", &label(profiles, &1))
 
   defp label(profiles, name), do: elem(List.keyfind(profiles, name, 0), 1)
 
@@ -208,8 +213,14 @@ defmodule GaoSenseWeb.ServiceRecords do
     """
   end
 
-  defp actions({:batch, _}, nil), do: [{"batch_preview", "Compare both profiles"}]
-  defp actions({:batch, _}, _), do: [{"batch_deploy", "Deploy both services"}]
+  defp actions({:batch, key}, checked) do
+    scope = if length(ServicePlan.group(key)) == 2, do: "both", else: "all three"
+
+    if checked,
+      do: [{"batch_deploy", "Deploy #{scope} services"}],
+      else: [{"batch_preview", "Compare #{scope} profiles"}]
+  end
+
   defp actions(:deploy, nil), do: [{"profile_preview", "Compare with live profile"}]
   defp actions(:deploy, _), do: [{"profile_deploy", "Deploy profile"}]
   defp actions({:revision, _}, nil), do: [{"profile_compare", "Read comparison"}]

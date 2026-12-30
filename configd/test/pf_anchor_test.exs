@@ -235,6 +235,95 @@ defmodule GaoSense.Configd.PFAnchorTest do
   @fixture Path.expand("../../test/freebsd/policy-alias.json", __DIR__)
   @external_resource @fixture
   @portable File.read!(@fixture)
+  test "alias catalog refresh follows typed dependencies and requires the current action and reviewed bytes",
+       ctx do
+    xml =
+      "<opnsense><interfaces><lan><enable/><if>igb0</if></lan><wan><enable/><if>igb1</if></wan></interfaces></opnsense>"
+
+    file = Path.join(ctx.tmp_dir, "config.xml")
+    File.write!(file, xml)
+    File.chmod!(file, 0o600)
+    disk = store(ctx)
+
+    opts =
+      ctx.opts
+      |> Keyword.put(:source, %{path: file, uid: disk.uid})
+      |> Keyword.put(:audit, %{dir: Path.join(ctx.tmp_dir, "audit"), uid: disk.uid})
+
+    ctx = %{ctx | opts: opts}
+    {:ok, %{content: body}} = GaoSense.Configd.PFPreviewCLI.build(xml, @portable)
+    sha = digest(body)
+    Device.update(%{ctx: %{Device.ctx() | candidate: fn ^sha -> {:ok, body} end}})
+    pid = start(ctx, checkpoint: disk)
+
+    assert {:ok, %{"revision" => 0, "sha256" => key}} = request(pid, ["alias_read"])
+    assert {:ok, %{id: ticket}} = request(pid, ["firewall", "0", sha])
+    assert {:error, :busy} = request(pid, ["alias_save", key, "[]"])
+    assert {:ok, _} = request(pid, ["confirm", ticket])
+    old = Device.live()
+    assert old =~ "8443"
+    assert {:error, :denied} = request(pid, ["alias_plan"])
+
+    File.write!(
+      ctx.source,
+      @source <>
+        """
+
+        [refresh_aliases]
+        command:/usr/local/bin/flock -n -E 0 -o /tmp/filter_update_tables.lock /usr/local/opnsense/scripts/filter/update_tables.py
+        parameters:
+        type:script_output
+        """
+    )
+
+    assert {:error, :no_snapshot} = request(pid, ["alias_plan"])
+    rows = JSON.decode!(@portable)["aliases"]
+    json = JSON.encode!(rows) |> String.replace("8443", "8444")
+    assert {:ok, %{"sha256" => two}} = Gateway.request(pid, ["alias_save", key, json], :web)
+
+    assert {:ok, [%{"action" => "alias.save", "outcome" => "ok", "origin" => "web"} | _] = events} =
+             request(pid, ["audit"])
+
+    refute inspect(events) =~ "private_tls"
+    assert Device.live() == old
+
+    assert {:ok, %{policy_sha256: ^sha, aliases_sha256: ^two, changes: [change], sha256: preview}} =
+             request(pid, ["alias_plan"])
+
+    assert change.name == "private_tls"
+
+    assert [%{kind: "rules", fields: ["port"]}, %{kind: "forwards", fields: ["target_port"]}] =
+             change.usages
+
+    assert {:error, :invalid_request} = Gateway.request(pid, ["alias_trial", "1", preview], :web)
+
+    assert {:ok, %{"sha256" => three}} = request(pid, ["alias_save", two, "[]"])
+    assert {:error, :invalid_rule} = request(pid, ["alias_plan"])
+    assert {:ok, %{"sha256" => four}} = request(pid, ["alias_save", three, json])
+    assert {:error, :stale_preview} = request(pid, ["alias_trial", "1", preview])
+    assert {:ok, %{sha256: review}} = request(pid, ["alias_plan"])
+    assert {:ok, %{id: ticket}} = request(pid, ["alias_trial", "1", review])
+    assert Device.live() =~ "8444"
+    assert {:ok, :cancelled} = request(pid, ["cancel", ticket])
+    assert Device.live() == old
+    assert {:ok, %{id: ticket}} = request(pid, ["alias_trial", "1", review])
+    valid = File.read!(ctx.source)
+    File.write!(ctx.source, @source)
+    assert {:error, :unconfirmed} = request(pid, ["confirm", ticket])
+    assert Device.live() == old
+    File.write!(ctx.source, valid)
+    assert {:ok, %{id: ticket}} = request(pid, ["alias_trial", "1", review])
+    assert {:ok, %{revision: 2}} = request(pid, ["confirm", ticket])
+    pid = reboot(ctx)
+    assert Device.live() =~ "8444"
+    assert {:ok, %{"sha256" => ^four}} = request(pid, ["alias_read"])
+    assert {:ok, %{id: ticket}} = request(pid, ["restore", "0"])
+    assert Device.live() == old
+    assert {:ok, :cancelled} = request(pid, ["cancel", ticket])
+    assert Device.live() =~ "8444"
+    assert xml == File.read!(file)
+  end
+
   test "a portable policy beyond the undo slot can be reviewed, cancelled, and re-confirmed after reboot",
        ctx do
     xml = """

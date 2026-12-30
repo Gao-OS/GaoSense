@@ -112,7 +112,10 @@ revision. Restoring requires the original inputs to regenerate the same bytes
 from current XML. Only the watchdog can read the source files directly.
 
 The [deployment coordinator](../configd/lib/gao_sense/configd/profile_deploy.ex)
-accepts a single profile or Unbound followed by one DHCPv4 profile. A digest
+accepts a single profile, Unbound followed by one DHCPv4 profile, or
+Kea6 and radvd optionally preceded by Unbound. The console and gateway
+share the [ordered group list](../lib/gao_sense/configd/profile_groups.ex).
+A digest
 binds the ordered set, private drafts, XML, predecessors and live context.
 Each adapter requires a separate root opt-in. The watchdog rechecks inputs
 and syncs a reverse undo stack to `transaction.json` before each activation.
@@ -125,8 +128,10 @@ and syncs a reverse undo stack to `transaction.json` before each activation.
 - [Kea](../configd/lib/gao_sense/configd/kea_live.ex) requires both stock services
   disabled. It checks process ownership and a live lease query before success.
 
-After DHCP activation the watchdog checks DNS again, records each active
-version and removes the shared undo file to commit. Clients can observe
+The watchdog checks DNS again after DHCP activation. Before and after RA
+activation it verifies earlier providers, including Kea6 ownership and
+the UDP/547 listener. Each service-only batch commits by recording all
+active versions and removing the shared undo file. Clients can observe
 intermediate changes. Any failure or process restart before commit triggers
 reverse-order recovery. Unknown external edits are preserved. Failure to
 verify one restoration leaves the journal in place and blocks new changes,
@@ -172,7 +177,7 @@ current compilation, drift checks and a timed trial before confirmation.
 
 The [bundle coordinator](../configd/lib/gao_sense/configd/gateway_bundle.ex)
 prepares an ordered [network batch](../configd/lib/gao_sense/configd/network_batch.ex),
-an optional portable policy and zero to two saved profiles against one XML
+an optional portable policy and up to three saved profiles against one XML
 snapshot. The same policy and private profiles must resolve identically
 against the projected assignments. The review binds the gateway revision,
 both XML hashes, prepared operations, kernel baselines and service digests.

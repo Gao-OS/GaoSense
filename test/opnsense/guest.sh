@@ -332,7 +332,7 @@ print(review["sha256"])' "$name")
 
 verify_ipv6_services() (
     for name in kea6 radvd; do
-        /usr/local/etc/rc.d/gaosense_"$name" status
+        /usr/local/etc/rc.d/gaosense_"$name" onestatus
         test "$(stat -f '%u/%Lp/%l' "/usr/local/etc/gaosense-services/$name/active.conf")" = 0/600/1
     done
     test "$(cat /var/run/gaosense-radvd-service.pid)" = "$(cat /var/run/gaosense-radvd-child.pid)"
@@ -370,12 +370,53 @@ recover_ipv6_services() {
         step "Verified one-shot recovery of $name without redeploying a draft"
     done
 }
+# Exercise the first-install rollback with a real DNS preimage. Use only
+# the isolated OPT3 link. No upstream prefix or default route is needed.
+ipv6_bundle() (
+    step "Reviewing DNS DHCPv6 and RA with a temporary IPv6 gateway and route"
+    before=$(sha256 -q "$xml")
+    for name in unbound kea6 radvd; do
+        printf '%s\n' "$name-v1" > "$root/$name/enable-live"
+    done
+    sed 's/192\.168\.1\.13/192.168.1.14/' /root/gs-dns.json > /root/gs-dns6.json
+    publish_dns() {
+        review=$(gaosense-gateway profile_plan unbound < "$1")
+        sha=$(printf '%s\n' "$review" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
+        gaosense-gateway profile_publish unbound "$sha" < "$1" >/dev/null
+    }
+    publish_dns /root/gs-dns6.json
+    cat > /root/gs-bundle6.json <<'JSON'
+{"network":[{"action":"gateway6-add","target":"GS_OPT6","address":"2001:db8:6::99"},
+ {"action":"route6-add","target":"2001:db8:9::/64","address":"2001:db8:6::99"}],
+ "policy":null,"services":["unbound","kea6","radvd"]}
+JSON
+    rev=$(gaosense-gateway status | sed -n 's/.*"revision":\([0-9]*\).*/\1/p')
+    review=$(gaosense-gateway bundle_plan "$rev" < /root/gs-bundle6.json)
+    sha=$(printf '%s\n' "$review" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
+    test "${#sha}" = 64
+    step "Checking three live services and their IPv6 route during one trial"
+    trial bundle_trial "$rev" "$sha" < /root/gs-bundle6.json
+    check_dual_dns 192.168.1.14
+    verify_ipv6_services
+    netstat -rnW -f inet6 | grep -F '2001:db8:9::/64' | grep -qF '2001:db8:6::99'
+    test "$(sha256 -q "$xml")" = "$before"
+    gaosense-gateway cancel "$ticket"
+    check_dual_dns 192.168.1.13
+    test ! -e "$root/kea6/active.conf" && test ! -e "$root/radvd/active.conf"
+    test ! -e "$root/bundle.json" && test ! -e "$root/transaction.json"
+    if netstat -rnW -f inet6 | grep -qF '2001:db8:9::/64'; then exit 1; fi
+    test "$(sha256 -q "$xml")" = "$before"
+    publish_dns /root/gs-dns.json
+    rm "$root/unbound/enable-live" /root/gs-dns6.json /root/gs-bundle6.json
+    step "Verified IPv6 route DNS DHCPv6 and RA rollback with unchanged XML"
+)
 deploy_ipv6_profiles() {
     root=/usr/local/etc/gaosense-services
     if ! ifconfig vtnet6 | grep -qF 'inet6 fe80:'; then
         ifconfig vtnet6 inet6 fe80::6 prefixlen 64 alias
         sleep 3
     fi
+    ipv6_bundle
     for name in kea6 radvd; do
         step "Reviewing exclusive $name control on OPT3"
         printf '%s\n' "$name-v1" > "$root/$name/enable-live"

@@ -4,7 +4,7 @@ A [deployed Kea6 profile](service-ipv6.md) can delegate prefixes to routers
 on its LAN. The gateway watchdog can install a temporary FreeBSD route for
 each active IA_PD lease whose router you have registered. This option is
 off by default. It handles downstream delegations from one configured pool.
-WAN prefix acquisition, upstream renumbering, PF policy and DNS remain
+[WAN prefix acquisition and renumbering](wan-prefix.md), PF policy and DNS remain
 separate.
 
 ## Prepare the link

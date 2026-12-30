@@ -166,13 +166,40 @@ defmodule GaoSense.Configd.InspectionTest do
              Lookup.invoke("interface.capture.macinfo", ["aa:bb:cc:00:11:22"], read)
 
     assert {:ok, [^row]} = Lookup.invoke("interface.capture.macinfo", [], read)
-    assert {:ok, %{vendors: page, next: 100}} = Lookup.invoke("interface.list.macdb", [], read)
-    assert map_size(page) == 100
 
-    assert {:ok, %{vendors: %{"000100" => "Name"}, next: nil}} =
+    assert {:ok, %{vendors: page, next: 100, total: 101, sha256: digest}} =
+             Lookup.invoke("interface.list.macdb", [], read)
+
+    assert map_size(page) == 100
+    assert byte_size(digest) == 64
+
+    assert {:ok, %{sha256: ^digest, vendors: %{"AABBCC" => "Name, \"A\""}, next: nil}} =
              Lookup.invoke("interface.list.macdb", ["100"], read)
 
     refute JSON.encode!(page) =~ "private"
+  end
+
+  test "GeoIP includes valid update metadata without leaking download paths or URLs" do
+    data = %{
+      address_count: 200,
+      file_count: 5,
+      timestamp: "2026-12-30T12:34:56",
+      locations_filename: "private/Locations.csv",
+      url: "private",
+      address_sources: %{IPv4: "private/IPv4.csv", IPv6: nil, source: "private"}
+    }
+
+    read = fn row ->
+      Lookup.invoke("filter.geoip.stats", [], fn :geoip -> {:ok, JSON.encode!(row)} end)
+    end
+
+    assert {:ok, result} = read.(data)
+    refute JSON.encode!(result) =~ "private"
+    assert result["locations_filename"] == "Locations.csv"
+    assert result["address_sources"] == %{"IPv4" => "IPv4.csv", "IPv6" => nil}
+    assert result["timestamp"] == data.timestamp
+    assert {:error, :invalid_response} = read.(%{data | timestamp: "invalid"})
+    assert {:error, :invalid_response} = read.(%{data | locations_filename: "host?secret"})
   end
 
   test "only supported spellings can request a diagnostic" do

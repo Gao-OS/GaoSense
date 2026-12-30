@@ -135,11 +135,11 @@ defmodule GaoSenseWeb.NativePanelTest do
     end
   end
 
-  test "topic totals distinguish operator diagnostics from trials and reset across imports", %{
+  test "topic totals distinguish local change previews from trials and reset across imports", %{
     socket: socket
   } do
     root = %{
-      name: "filter.diag.top",
+      name: "filter.refresh_aliases",
       type: "script_output",
       parameterized: false,
       native: false,
@@ -154,13 +154,42 @@ defmodule GaoSenseWeb.NativePanelTest do
     assert {"local", "Local CLI", 2} in one.assigns.filters
     html = render(one)
     assert html =~ "Gateway trial · 60s"
-    assert html =~ "Read only"
+    assert html =~ "Local preview · Separate watchdog operation"
     refute html =~ "Read filter."
     assert event(one, "read", %{"name" => trial.name}) == one
     assert one == event(one, "search", %{"query" => "", "topic" => "invalid"})
     assert event(one, "reset").assigns.topic == ""
     {:ok, updated} = NativePanel.update(%{compat: @snapshot}, one)
     assert updated.assigns.topic == ""
+  end
+
+  test "CLI-only reports and legacy impact reviews are never offered as native reads", %{
+    socket: socket
+  } do
+    rows =
+      for name <- ~w(auth.list.groups openvpn.kill interface.legacy.apply) do
+        %{options: opts} = GaoSense.Configd.ActionRegistry.lookup(name)
+
+        %{
+          name: name,
+          type: opts["type"],
+          parameterized: String.contains?(opts["parameters"], "%s"),
+          native: false,
+          support: "local"
+        }
+      end
+
+    {:ok, socket} =
+      NativePanel.update(%{compat: %{@snapshot | actions: rows}, active: true}, socket)
+
+    html = render(socket)
+    assert html =~ "Read only"
+    assert html =~ "Local preview"
+
+    for row <- rows do
+      refute html =~ "Read #{row.name}"
+      assert event(socket, "read", %{"name" => row.name}) == socket
+    end
   end
 
   test "published reports show their group and freshness separately from local cache reads", %{
@@ -171,6 +200,9 @@ defmodule GaoSenseWeb.NativePanelTest do
           {"interface.gateways.list", "Published · policy · 5 min"},
           {"filter.list.legacy_rules", "Published · policy · 5 min"},
           {"unbound.stats", "Published · unbound · 30 s"},
+          {"filter.diag.top", "Published · states · 30 s"},
+          {"system.diag.log", "Published · events · 30 s"},
+          {"unbound.qstats.query", "Published · queries · 30 s"},
           {"wireguard.show", "Published · wireguard · 30 s"},
           {"ipsec.list.status", "Published · ipsec · 30 s"},
           {"monit.fetch", "Published · monitor · 30 s"},

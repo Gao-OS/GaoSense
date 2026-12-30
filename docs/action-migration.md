@@ -4,35 +4,35 @@
 
 | Topic | Native | Partial | Local CLI | Catalog only | Total |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **Total** | 120 | 34 | 181 | 31 | 366 |
-| auth | 0 | 0 | 5 | 1 | 6 |
-| captiveportal | 3 | 0 | 3 | 4 | 10 |
+| **Total** | 140 | 29 | 181 | 16 | 366 |
+| auth | 0 | 0 | 6 | 0 | 6 |
+| captiveportal | 3 | 0 | 6 | 1 | 10 |
 | configd | 1 | 2 | 0 | 0 | 3 |
 | cron | 0 | 0 | 1 | 0 | 1 |
 | dhcrelay | 0 | 0 | 1 | 0 | 1 |
 | dns | 0 | 0 | 2 | 0 | 2 |
 | dnsmasq | 4 | 0 | 3 | 0 | 7 |
-| filter | 14 | 1 | 18 | 2 | 35 |
+| filter | 21 | 0 | 12 | 2 | 35 |
 | firmware | 20 | 0 | 19 | 4 | 43 |
 | health | 2 | 0 | 1 | 0 | 3 |
 | hostwatch | 1 | 2 | 3 | 0 | 6 |
 | ids | 7 | 0 | 7 | 0 | 14 |
-| interface | 15 | 14 | 37 | 4 | 70 |
+| interface | 16 | 13 | 39 | 2 | 70 |
 | ipfw | 0 | 0 | 2 | 0 | 2 |
-| ipsec | 8 | 0 | 6 | 2 | 16 |
+| ipsec | 8 | 0 | 8 | 0 | 16 |
 | kea | 5 | 0 | 4 | 0 | 9 |
 | monit | 3 | 0 | 4 | 0 | 7 |
 | netflow | 8 | 0 | 11 | 0 | 19 |
 | ntpd | 1 | 0 | 0 | 0 | 1 |
 | openssh | 1 | 0 | 3 | 0 | 4 |
-| openvpn | 1 | 0 | 4 | 2 | 7 |
-| plugins | 0 | 0 | 0 | 2 | 2 |
+| openvpn | 1 | 0 | 5 | 1 | 7 |
+| plugins | 0 | 0 | 2 | 0 | 2 |
 | radvd | 1 | 0 | 4 | 0 | 5 |
 | shaper | 1 | 0 | 1 | 0 | 2 |
 | syslog | 2 | 1 | 6 | 0 | 9 |
-| system | 9 | 11 | 10 | 8 | 38 |
+| system | 16 | 8 | 10 | 4 | 38 |
 | template | 0 | 3 | 0 | 0 | 3 |
-| unbound | 8 | 0 | 13 | 0 | 21 |
+| unbound | 13 | 0 | 8 | 0 | 21 |
 | webgui | 0 | 0 | 1 | 0 | 1 |
 | wireguard | 3 | 0 | 5 | 2 | 10 |
 | zfs | 2 | 0 | 7 | 0 | 9 |
@@ -44,11 +44,13 @@
   Missing or private data is unavailable. The ordinary listener never opens Kea control sockets.
   A private Kea data directory, an ongoing lease file cleanup or multiple providers can prevent the
   offline read. Leave its permissions unchanged. Use the operator command for a live query.
-  Of the 120 native handlers, 84 use ordinary local sources, including three offline firmware
-  checks against the last package plan and a local license lookup. The other 36 require a recent report.
-  Their original CLI reads still work independently.
+  Of the 140 native handlers, 89 use ordinary local sources, including three offline firmware
+  checks against the last package plan and a local license lookup. The other 51 require a recent report.
+  Their original CLI reads still work independently. The complete MAC vendor index uses
+  deterministic pages with a file digest. TLS catalogs include cipher properties, installed
+  RFC labels and the stock group list. GeoIP reports include source filenames and a timestamp when present.
 - **Partial** supports a subset of the arguments, output or effects. Template reload and cleanup affect private previews.
-  Hostwatch uses current ARP and NDP entries. TLS inventory lists the local library's reported choices.
+  Hostwatch uses current ARP and NDP entries.
   System alerts cover root disk space. Sysctl defaults exclude values derived from configuration.
   Traffic ranks interfaces over one interval. Environment reads expose locale settings only.
   HA, trust and Syslog catalogs use core options, source IDs and literal program names.
@@ -59,9 +61,12 @@
   `filter.reload` updates the reserved GaoSense anchor only.
   The local CLI supports 15 [network previews](../configd#network-configuration-previews).
   Bridge, LAGG and VIP also gate selected live operations through the watchdog.
-  The [maintenance tools](../configd#maintenance-previews) add 97 previews covering packages, storage, PF, ARP, VPN, SSH, accounts, data retention and DHCP.
+  The [maintenance tools](../configd#maintenance-previews) add 112 previews covering packages, storage, PF, ARP, VPN, SSH, accounts, data retention and DHCP.
   Local change previews also cover DNS, link events, pending assignments, diagnostic jobs, NetFlow,
-  alias refreshes, shaping, CARP, HA synchronization, Unbound, Web GUI restart and trust stores. They do not run hooks, fetch updates or modify the host.
+  alias refreshes, shaping, CARP, HA synchronization, Unbound, Web GUI restart and trust stores.
+  The 15 additional change reviews cover legacy interface changes, DNS and DHCP plugin impact,
+  LDAP cleanup, config hooks, backup, HA, alerts and VPN or captive portal session impact.
+  These previews do not run hooks, fetch updates or modify the host.
   Reconciliation reports cover installed and configured plugins, repository cache alignment,
   update blockers, changelog files, effective Suricata rule counts, IPFW counters and CRL references.
   Core log retention covers system, filter, dhcpd, resolver, routing and vpn. NetFlow removal
@@ -82,8 +87,12 @@ the resulting root-owned report, never trigger collection or contact the control
 
 | Operator command | Maximum age | Included actions |
 | --- | ---: | --- |
+| `gaosense-filter publish activity` | 30 s | `system.diag.activity` |
 | `gaosense-filter publish bpf` | 30 s | `interface.show.bpf` |
+| `gaosense-filter publish events` | 30 s | `system.diag.log`, `system.diag.log_stream`, `system.diag.log_live` |
+| `gaosense-filter publish fingerprints` | 30 s | `filter.list.osfp` |
 | `gaosense-filter publish gateways` | 30 s | `interface.gateways.status` |
+| `gaosense-filter publish internal` | 30 s | `filter.list.non_mvc_rules` |
 | `gaosense-filter publish ipsec` | 30 s | `ipsec.list.status`, `ipsec.list.sad` |
 | `gaosense-filter publish monit` | 30 s | `monit.check` |
 | `gaosense-filter publish monitor` | 30 s | `monit.fetch` |
@@ -92,9 +101,12 @@ the resulting root-owned report, never trigger collection or contact the control
 | `gaosense-filter publish pf` | 30 s | `filter.diag.info`, `filter.diag.state_size`, `filter.diag.table_size`, `filter.list.tables`, `filter.list.pfsync`, `filter.list.rule_ids`, `filter.rule.stats` |
 | `gaosense-filter publish policy` | 300 s | `filter.list.legacy_rules`, `filter.list.legacy_outbound_nat`, `interface.gateways.list` |
 | `gaosense-filter publish pools` | 30 s | `ipsec.list.pools`, `ipsec.list.leases` |
+| `gaosense-filter publish queries` | 30 s | `unbound.qstats.clients`, `unbound.qstats.details`, `unbound.qstats.query`, `unbound.qstats.rolling`, `unbound.qstats.totals` |
 | `gaosense-filter publish shaper` | 30 s | `shaper.stats` |
 | `gaosense-filter publish spd` | 30 s | `ipsec.list.spd` |
+| `gaosense-filter publish states` | 30 s | `filter.list.states`, `filter.diag.top` |
 | `gaosense-filter publish syslog` | 30 s | `syslog.stats` |
+| `gaosense-filter publish tables` | 30 s | `filter.list.table`, `filter.find_table_references` |
 | `gaosense-filter publish tunnels` | 30 s | `ipsec.list.legacy_vti`, `ipsec.get.swanctl` |
 | `gaosense-filter publish unbound` | 30 s | `unbound.stats`, `unbound.check`, `unbound.dumpinfra`, `unbound.dumpcache`, `unbound.listinsecure`, `unbound.listlocaldata`, `unbound.listlocalzones` |
 | `gaosense-filter publish wireguard` | 30 s | `wireguard.show`, `wireguard.showconf`, `wireguard.showhandshake` |
@@ -103,12 +115,20 @@ the resulting root-owned report, never trigger collection or contact the control
 To sample automatically, configure the [optional gateway sampler](../configd#report-sampler)
 before starting the gateway. Both paths use the same validation and expiry limits.
 The separate, authenticated [Live button](../configd#live-report-reads) can query
-17 of these actions on demand. Enable the corresponding group first.
+21 of these actions on demand. Enable the corresponding group first.
 Each approval returns a single current projection without updating the report file.
 WireGuard counters and handshake summaries are grouped by device. IPsec leases are
 counts per pool. IPsec VTI and SPD rows omit tunnel and selector addresses.
 The resolver cache and upstream reports omit individual records and
 server addresses. For full local output, run the individual CLI action as root.
+
+The `queries`, `events` and `activity` groups are nine restricted upstream reads.
+Only root collects them. Their socket projections omit process names, PIDs, log text,
+DNS names, client addresses and stable client identifiers. They have no Live button.
+The `tables` group publishes complete PF table names and entries, including negated networks,
+for at most 16 tables and 4,096 total entries. Validate this disclosure before enabling.
+The `states` group omits endpoints. The `internal` group shows filter fields from
+generated rules or legacy XML on 26.7. No runtime plugin code runs during a read.
 
 Only opt in if the console account may see those fields, including configured names and addresses.
 Files under `/var/run/gaosense-reports-*.json` are root-owned, mode 0640, group `_gaosense`.
@@ -122,13 +142,14 @@ socket reads. It does not erase the files.
 ## Coverage
 
 The [26.7 compatibility test](../test/release_actions.exs) checks the release inventory independently.
-Stock 26.7 includes 327 of these handlers across 359 definitions. Eight registered names are absent.
-For 49 older signatures that omit access groups, matching requires a byte-identical upstream file.
-WireGuard restart, IDS update and IDS reload also require the stock file for their older signatures.
+Stock 26.7 includes 337 of these handlers across 359 definitions. Thirteen registered names are absent.
+For 54 older signatures that omit access groups, matching requires a byte-identical upstream file.
+WireGuard restart, IDS update, IDS reload and portal session restriction changes also require the stock file for their older signatures.
 The two-argument route deletion definition has its own strict match and the same watchdog constraints.
 
-Of 366 baseline definitions, 335 have a handler. The 181 local entries include 43 service operations,
-19 reads, 112 CLI previews and 7 gateway operations. Three previews also gate live bundle changes.
+Of 366 baseline definitions, 350 have a handler. The 181 local entries include 43 service operations,
+4 reads, 127 CLI previews and 7 gateway operations. 6 preview definitions also check live operations.
+These cover bridge, LAGG, VIP, router advertisements, WAN prefix changes and managed alias updates.
 Each name appears once. Separate GaoSense operations such as system overview, service discovery,
 configuration trials and offline XML edits contribute zero to these totals.
 
@@ -136,17 +157,17 @@ See the [execution contract](../configd#migration-boundary) and [operator guide]
 Regenerate from `configd/` with `mix run --no-start ../test/action_report.exs --write /path/to/core/src/opnsense/service/conf/actions.d`.
 CI verifies this report against the pinned checkout.
 
-## Native (120)
+## Native (140)
 
 - **captiveportal** `captiveportal.fetch_template`, `captiveportal.list_clients`, `captiveportal.status`
 - **configd** `configd.lookup`
 - **dnsmasq** `dnsmasq.list.dhcp_options`, `dnsmasq.list.dhcp_options6`, `dnsmasq.list.leases`, `dnsmasq.status`
-- **filter** `filter.diag.info`, `filter.diag.state_size`, `filter.diag.table_size`, `filter.list.automatic_destination_nat`, `filter.list.automatic_source_nat`, `filter.list.diverts`, `filter.list.legacy_outbound_nat`, `filter.list.legacy_rules`, `filter.list.pfsync`, `filter.list.rule_ids`, `filter.list.tables`, `filter.read.log`, `filter.rule.stats`, `filter.stream.log`
+- **filter** `filter.diag.info`, `filter.diag.state_size`, `filter.diag.table_size`, `filter.diag.top`, `filter.find_table_references`, `filter.geoip.stats`, `filter.list.automatic_destination_nat`, `filter.list.automatic_source_nat`, `filter.list.diverts`, `filter.list.legacy_outbound_nat`, `filter.list.legacy_rules`, `filter.list.non_mvc_rules`, `filter.list.osfp`, `filter.list.pfsync`, `filter.list.rule_ids`, `filter.list.states`, `filter.list.table`, `filter.list.tables`, `filter.read.log`, `filter.rule.stats`, `filter.stream.log`
 - **firmware** `firmware.changelog.current`, `firmware.changelog.date`, `firmware.changelog.html`, `firmware.changelog.latest`, `firmware.changelog.list`, `firmware.changelog.text`, `firmware.check`, `firmware.connection`, `firmware.details`, `firmware.health`, `firmware.license`, `firmware.local`, `firmware.log.show`, `firmware.plugin`, `firmware.probe`, `firmware.product`, `firmware.remote`, `firmware.running`, `firmware.status`, `firmware.tiers`
 - **health** `health.fetch`, `health.list`
 - **hostwatch** `hostwatch.status`
 - **ids** `ids.list.alertlogs`, `ids.list.installablerulesets`, `ids.list.rulemetadata`, `ids.list.rules`, `ids.query.alerts`, `ids.query.rules`, `ids.status`
-- **interface** `interface.capture.list`, `interface.capture.macinfo`, `interface.gateways.list`, `interface.gateways.status`, `interface.list.media-opts`, `interface.list.wlan-adapters`, `interface.ping.list`, `interface.ping.view`, `interface.show.bpf`, `interface.show.interfaces`, `interface.show.memory`, `interface.show.netisr`, `interface.show.protocol`, `interface.show.traffic`, `interface.wlan.regdomain`
+- **interface** `interface.capture.list`, `interface.capture.macinfo`, `interface.gateways.list`, `interface.gateways.status`, `interface.list.macdb`, `interface.list.media-opts`, `interface.list.wlan-adapters`, `interface.ping.list`, `interface.ping.view`, `interface.show.bpf`, `interface.show.interfaces`, `interface.show.memory`, `interface.show.netisr`, `interface.show.protocol`, `interface.show.traffic`, `interface.wlan.regdomain`
 - **ipsec** `ipsec.get.swanctl`, `ipsec.list.leases`, `ipsec.list.legacy_vti`, `ipsec.list.pools`, `ipsec.list.sad`, `ipsec.list.spd`, `ipsec.list.status`, `ipsec.status`
 - **kea** `kea.list.dhcp_options`, `kea.list.dhcp_options6`, `kea.list.leases4`, `kea.list.leases6`, `kea.status`
 - **monit** `monit.check`, `monit.fetch`, `monit.status`
@@ -157,60 +178,57 @@ CI verifies this report against the pinned checkout.
 - **radvd** `radvd.status`
 - **shaper** `shaper.stats`
 - **syslog** `syslog.stats`, `syslog.status`
-- **system** `system.diag.disk`, `system.list.locales`, `system.list.nameservers`, `system.list.shells`, `system.openssl.version`, `system.sensors`, `system.show.mbuf`, `system.show.swapinfo`, `system.show.vmstat_mem`
-- **unbound** `unbound.check`, `unbound.dumpcache`, `unbound.dumpinfra`, `unbound.listinsecure`, `unbound.listlocaldata`, `unbound.listlocalzones`, `unbound.stats`, `unbound.status`
+- **system** `system.diag.activity`, `system.diag.disk`, `system.diag.log`, `system.diag.log_live`, `system.diag.log_stream`, `system.list.locales`, `system.list.nameservers`, `system.list.shells`, `system.openssl.version`, `system.sensors`, `system.show.mbuf`, `system.show.swapinfo`, `system.show.vmstat_mem`, `system.ssl.ciphers`, `system.ssl.ciphers-keyval`, `system.tls.groups`
+- **unbound** `unbound.check`, `unbound.dumpcache`, `unbound.dumpinfra`, `unbound.listinsecure`, `unbound.listlocaldata`, `unbound.listlocalzones`, `unbound.qstats.clients`, `unbound.qstats.details`, `unbound.qstats.query`, `unbound.qstats.rolling`, `unbound.qstats.totals`, `unbound.stats`, `unbound.status`
 - **wireguard** `wireguard.show`, `wireguard.showconf`, `wireguard.showhandshake`
 - **zfs** `zfs.snapshot.list`, `zfs.snapshot.supported`
 
-## Partial (34)
+## Partial (29)
 
 - **configd** `configd.actions`, `configd.environment`
-- **filter** `filter.geoip.stats`
 - **hostwatch** `hostwatch.dump`, `hostwatch.dump_full`
-- **interface** `interface.address`, `interface.dump.sockstat`, `interface.list.arp`, `interface.list.assign-opts`, `interface.list.ifconfig`, `interface.list.macdb`, `interface.list.ndp`, `interface.list.stats`, `interface.routes.list`, `interface.settings.gen_duid`, `interface.show.carp`, `interface.show.sockets`, `interface.show.top`, `interface.stream.traffic`
+- **interface** `interface.address`, `interface.dump.sockstat`, `interface.list.arp`, `interface.list.assign-opts`, `interface.list.ifconfig`, `interface.list.ndp`, `interface.list.stats`, `interface.routes.list`, `interface.settings.gen_duid`, `interface.show.carp`, `interface.show.sockets`, `interface.show.top`, `interface.stream.traffic`
 - **syslog** `syslog.list.applications`
-- **system** `system.cpu.stream`, `system.ha.options`, `system.list.timezones`, `system.ssl.ciphers`, `system.ssl.ciphers-keyval`, `system.status`, `system.sysctl.defaults`, `system.sysctl.gather`, `system.sysctl.values`, `system.tls.groups`, `system.trust.ext_sources`
+- **system** `system.cpu.stream`, `system.ha.options`, `system.list.timezones`, `system.status`, `system.sysctl.defaults`, `system.sysctl.gather`, `system.sysctl.values`, `system.trust.ext_sources`
 - **template** `template.cleanup`, `template.list`, `template.reload`
 
 ## Local CLI (181)
 
-- **auth** `auth.add.user`, `auth.list.groups`, `auth.sync.group`, `auth.sync.user`, `auth.user.changed`
-- **captiveportal** `captiveportal.restart`, `captiveportal.start`, `captiveportal.stop`
+- **auth** `auth.add.user`, `auth.ldap.cleanup`, `auth.list.groups`, `auth.sync.group`, `auth.sync.user`, `auth.user.changed`
+- **captiveportal** `captiveportal.allow`, `captiveportal.disconnect`, `captiveportal.restart`, `captiveportal.set.session_restrictions`, `captiveportal.start`, `captiveportal.stop`
 - **cron** `cron.restart`
 - **dhcrelay** `dhcrelay.configure`
 - **dns** `dns.query`, `dns.reload`
 - **dnsmasq** `dnsmasq.restart`, `dnsmasq.start`, `dnsmasq.stop`
-- **filter** `filter.add.table`, `filter.delete.table`, `filter.diag.top`, `filter.find_table_references`, `filter.flush.sources`, `filter.flush.states`, `filter.kill.state`, `filter.kill.table`, `filter.list.non_mvc_rules`, `filter.list.osfp`, `filter.list.states`, `filter.list.table`, `filter.refresh_aliases`, `filter.reload`, `filter.schedule.bogons`, `filter.sync`, `filter.update.bogons`, `filter.update.geoip`
+- **filter** `filter.add.table`, `filter.delete.table`, `filter.flush.sources`, `filter.flush.states`, `filter.kill.state`, `filter.kill.table`, `filter.refresh_aliases`, `filter.reload`, `filter.schedule.bogons`, `filter.sync`, `filter.update.bogons`, `filter.update.geoip`
 - **firmware** `firmware.auto-update`, `firmware.changelog.cron`, `firmware.changelog.fetch`, `firmware.changelog.remove`, `firmware.cleanup`, `firmware.configure`, `firmware.flush`, `firmware.install`, `firmware.lock`, `firmware.log.clear`, `firmware.poll`, `firmware.reinstall`, `firmware.reload`, `firmware.remove`, `firmware.resync`, `firmware.sync`, `firmware.unlock`, `firmware.update`, `firmware.upgrade`
 - **health** `health.flush`
 - **hostwatch** `hostwatch.restart`, `hostwatch.start`, `hostwatch.stop`
 - **ids** `ids.drop.alertlog`, `ids.install.rules`, `ids.reload`, `ids.restart`, `ids.start`, `ids.stop`, `ids.update`
-- **interface** `interface.apply`, `interface.bridge.configure`, `interface.capture.archive`, `interface.capture.remove`, `interface.capture.start`, `interface.capture.stop`, `interface.capture.view`, `interface.carp`, `interface.carp_set_status`, `interface.flush.arp`, `interface.gif.configure`, `interface.gre.configure`, `interface.invoke.registration`, `interface.lagg.configure`, `interface.linkup.start`, `interface.linkup.stop`, `interface.loopback.configure`, `interface.monitor.configure`, `interface.neighbor.configure`, `interface.newip`, `interface.newipv6`, `interface.pfsync.configure`, `interface.ping.remove`, `interface.ping.start`, `interface.ping.stop`, `interface.reconfigure`, `interface.remove.arp`, `interface.route.del`, `interface.routes.alarm`, `interface.routes.configure`, `interface.settings.configure`, `interface.tap.configure`, `interface.update.carp.service_status`, `interface.vip.configure`, `interface.vlan.configure`, `interface.vxlan.configure`, `interface.wlan.configure`
+- **interface** `interface.apply`, `interface.bridge.configure`, `interface.capture.archive`, `interface.capture.remove`, `interface.capture.start`, `interface.capture.stop`, `interface.capture.view`, `interface.carp`, `interface.carp_set_status`, `interface.flush.arp`, `interface.gif.configure`, `interface.gre.configure`, `interface.invoke.registration`, `interface.lagg.configure`, `interface.legacy.apply`, `interface.linkup.start`, `interface.linkup.stop`, `interface.loopback.configure`, `interface.monitor.configure`, `interface.neighbor.configure`, `interface.newip`, `interface.newipv6`, `interface.pfsync.configure`, `interface.ping.remove`, `interface.ping.start`, `interface.ping.stop`, `interface.ppp.configure`, `interface.reconfigure`, `interface.remove.arp`, `interface.route.del`, `interface.routes.alarm`, `interface.routes.configure`, `interface.settings.configure`, `interface.tap.configure`, `interface.update.carp.service_status`, `interface.vip.configure`, `interface.vlan.configure`, `interface.vxlan.configure`, `interface.wlan.configure`
 - **ipfw** `ipfw.flush`, `ipfw.reload`
-- **ipsec** `ipsec.connect`, `ipsec.disconnect`, `ipsec.reload`, `ipsec.restart`, `ipsec.start`, `ipsec.stop`
+- **ipsec** `ipsec.connect`, `ipsec.disconnect`, `ipsec.reload`, `ipsec.restart`, `ipsec.saddelete`, `ipsec.spddelete`, `ipsec.start`, `ipsec.stop`
 - **kea** `kea.delete.lease`, `kea.restart`, `kea.start`, `kea.stop`
 - **monit** `monit.reload`, `monit.restart`, `monit.start`, `monit.stop`
 - **netflow** `netflow.aggregate.repair`, `netflow.aggregate.restart`, `netflow.aggregate.start`, `netflow.aggregate.stop`, `netflow.collect.restart`, `netflow.collect.start`, `netflow.collect.stop`, `netflow.flush`, `netflow.restart`, `netflow.start`, `netflow.stop`
 - **openssh** `openssh.restart`, `openssh.start`, `openssh.stop`
-- **openvpn** `openvpn.configure`, `openvpn.restart`, `openvpn.start`, `openvpn.stop`
+- **openvpn** `openvpn.configure`, `openvpn.kill`, `openvpn.restart`, `openvpn.start`, `openvpn.stop`
+- **plugins** `plugins.configure.dhcp`, `plugins.configure.dns`
 - **radvd** `radvd.configure`, `radvd.restart`, `radvd.start`, `radvd.stop`
 - **shaper** `shaper.reload`
 - **syslog** `syslog.archive`, `syslog.reload`, `syslog.reset`, `syslog.restart`, `syslog.start`, `syslog.stop`
-- **system** `system.clear.log`, `system.diag.activity`, `system.diag.log`, `system.diag.log_live`, `system.diag.log_stream`, `system.flush.config_history`, `system.ha_reconfigure_backup`, `system.trust.configure`, `system.trust.crl`, `system.trust.download_crls`
-- **unbound** `unbound.cache`, `unbound.dnsbl`, `unbound.dnsblquick`, `unbound.domain.test`, `unbound.qstats.clients`, `unbound.qstats.details`, `unbound.qstats.query`, `unbound.qstats.reset`, `unbound.qstats.rolling`, `unbound.qstats.totals`, `unbound.restart`, `unbound.start`, `unbound.stop`
+- **system** `system.clear.log`, `system.dismiss.status`, `system.event.config_changed`, `system.flush.config_history`, `system.ha.exec`, `system.ha_reconfigure_backup`, `system.remote.backup`, `system.trust.configure`, `system.trust.crl`, `system.trust.download_crls`
+- **unbound** `unbound.cache`, `unbound.dnsbl`, `unbound.dnsblquick`, `unbound.domain.test`, `unbound.qstats.reset`, `unbound.restart`, `unbound.start`, `unbound.stop`
 - **webgui** `webgui.restart`
 - **wireguard** `wireguard.configure`, `wireguard.renew`, `wireguard.restart`, `wireguard.start`, `wireguard.stop`
 - **zfs** `zfs.scrub`, `zfs.snapshot.activate`, `zfs.snapshot.clone`, `zfs.snapshot.create`, `zfs.snapshot.destroy`, `zfs.snapshot.rename`, `zfs.trim`
 
-## Catalog only (31)
+## Catalog only (16)
 
-- **auth** `auth.ldap.cleanup`
-- **captiveportal** `captiveportal.allow`, `captiveportal.disconnect`, `captiveportal.set.session_restrictions`, `captiveportal.strip_template`
+- **captiveportal** `captiveportal.strip_template`
 - **filter** `filter.kill.gateway_states`, `filter.kill.states`
 - **firmware** `firmware.audit`, `firmware.feed`, `firmware.poweroff`, `firmware.reboot`
-- **interface** `interface.legacy.apply`, `interface.portprobe`, `interface.ppp.configure`, `interface.traceroute`
-- **ipsec** `ipsec.saddelete`, `ipsec.spddelete`
-- **openvpn** `openvpn.genkey`, `openvpn.kill`
-- **plugins** `plugins.configure.dhcp`, `plugins.configure.dns`
-- **system** `system.dismiss.status`, `system.event.config_changed`, `system.ha.exec`, `system.ha.services_cached`, `system.halt`, `system.reboot`, `system.remote.backup`, `system.reset_factory_defaults`
+- **interface** `interface.portprobe`, `interface.traceroute`
+- **openvpn** `openvpn.genkey`
+- **system** `system.ha.services_cached`, `system.halt`, `system.reboot`, `system.reset_factory_defaults`
 - **wireguard** `wireguard.gen_keypair`, `wireguard.gen_psk`

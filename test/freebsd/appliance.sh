@@ -464,6 +464,10 @@ configd_eval _gaosense '
   {:ok, %{value: %{"used" => 0}}} = Client.invoke("filter.diag.state_size")
   {:ok, %{value: %{"details" => %{"gs_diag" => 1}}}} = Client.invoke("filter.diag.table_size")
   {:ok, %{value: ["gs_diag"]}} = Client.invoke("filter.list.tables")
+  {:ok, %{value: %{"items" => ["192.0.2.0/24"]}}} = Client.invoke("filter.list.table", ["gs_diag"])
+  {:ok, %{value: %{"matches" => ["gs_diag"]}}} = Client.invoke("filter.find_table_references", ["192.0.2.1"])
+  {:ok, %{value: %{"total" => 0}}} = Client.invoke("filter.list.states")
+  {:ok, %{value: %{"details" => []}}} = Client.invoke("filter.diag.top")
   {:ok, %{value: %{"nodes" => _}}} = Client.invoke("filter.list.pfsync")
   {:ok, %{value: ["123456789abcdef0123456789abcdef0"]}} = Client.invoke("filter.list.rule_ids")
   {:ok, %{value: %{"123456789abcdef0123456789abcdef0" => %{"pf_rules" => 1}}}} =
@@ -578,7 +582,7 @@ check_console delegated
 wait "$gateway_job" || failed=1
 test "$failed" -eq 0
 pkg delete -y os-gaosense
-for report in pf policy unbound gateways bpf ipsec pools spd tunnels wireguard openvpn monit monitor netflow shaper syslog zfs; do
+for report in pf policy unbound gateways bpf ipsec pools spd tunnels wireguard openvpn monit monitor netflow shaper syslog zfs states fingerprints internal tables activity events queries; do
   test ! -e "/var/run/gaosense-reports-$report.json"
 done
 test ! -e /usr/local/sbin/gaosense-gateway

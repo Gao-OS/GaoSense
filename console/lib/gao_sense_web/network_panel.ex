@@ -126,7 +126,7 @@ defmodule GaoSenseWeb.NetworkPanel do
         candidate: if(assigns.active, do: socket.assigns.candidate),
         live: live,
         obsolete:
-          gate.working in ~w(policy_current policy_history policy_version plan bundle_plan status drift drift_refresh repair_plan) and
+          gate.working in ~w(alias_read alias_save policy_current policy_history policy_version plan bundle_plan status drift drift_refresh repair_plan) and
             (socket.assigns.obsolete or changed or not assigns.active),
         gate: gate,
         trial: if(live, do: "restore", else: socket.assigns.trial),
@@ -371,6 +371,28 @@ defmodule GaoSenseWeb.NetworkPanel do
   end
 
   def handle_event(
+        "replace-aliases",
+        %{"nonce" => nonce},
+        %{
+          assigns:
+            %{
+              section: "policy",
+              kind: "aliases",
+              live: true,
+              editing: nil,
+              candidate: nil,
+              review: nil,
+              gate: %{nonce: nonce, library: %{"aliases" => saved}}
+            } = a
+        } = socket
+      ) do
+    case GaoSense.AliasCatalog.replace(a.plan, saved) do
+      {:ok, plan} -> {:noreply, replace_plan(socket, plan)}
+      {:error, reason} -> {:noreply, assign(socket, notice: message(reason))}
+    end
+  end
+
+  def handle_event(
         "replace-policy",
         %{"nonce" => nonce},
         %{assigns: %{section: "policy", candidate: %{plan: plan}, gate: %{nonce: nonce}}} = socket
@@ -522,6 +544,9 @@ defmodule GaoSenseWeb.NetworkPanel do
           do: send_update_after(socket.assigns.myself, [expired: gate.deadline], ms)
 
         {:noreply, socket}
+
+      previous.working in ~w(alias_read alias_save) and is_map(gate.library) ->
+        {:noreply, assign(socket, notice: nil)}
 
       previous.working == "policy_history" and is_list(gate.versions) ->
         {:noreply, socket}
@@ -971,6 +996,10 @@ defmodule GaoSenseWeb.NetworkPanel do
                   <p>
                     To replace the anchor, enable PF persistence. Each saved profile requires its own live deployment marker.
                   </p>
+                  <p :if={@fields["services"] in ~w(kea6.radvd unbound.kea6.radvd)}>
+                    Use the same interface and DNS server for DHCPv6 and managed or assisted advertisements.
+                    The watchdog checks DHCPv6 before starting RA. Clients may retain leases and advertisements after rollback.
+                  </p>
                 <% "trial" -> %>
                   <input :if={@live} type="hidden" name="fields[revision]" value={@gate.revision} />
                   <p :if={@trial == "firewall"}>
@@ -1028,7 +1057,7 @@ defmodule GaoSenseWeb.NetworkPanel do
             <div
               :if={
                 @section == "policy" and @live and @gate.durable and is_nil(@review) and
-                  is_nil(@candidate)
+                  is_nil(@candidate) and @kind != "aliases"
               }
               class="plan-import"
             >
@@ -1063,6 +1092,15 @@ defmodule GaoSenseWeb.NetworkPanel do
                 </fieldset>
               </.approval>
             </div>
+            <PolicyFlow.library
+              :if={
+                @section == "policy" and @live and @gate.durable and @kind == "aliases" and
+                  is_nil(@review) and is_nil(@candidate) and is_nil(@editing)
+              }
+              plan={@plan}
+              gate={@gate}
+              target={@myself}
+            />
             <details :if={@section == "policy"} class="plan-import" id="policy-import">
               <summary>Import policy.json</summary>
               <form

@@ -7,6 +7,7 @@ defmodule GaoSense.Configd.Lookup do
   alias GaoSense.Configd.{Interfaces, Probe}
   @contrib "/usr/local/opnsense/contrib/"
   @files %{
+    suites: {"/usr/local/opnsense/scripts/system/rfc5246_cipher_suites.csv", 262_144},
     shells: {"/etc/shells", 65_536},
     dhcp4: {@contrib <> "iana/dhcpv4-options.csv", 262_144},
     dhcp6: {@contrib <> "iana/dhcpv6-parameters-2.csv", 262_144},
@@ -63,9 +64,16 @@ defmodule GaoSense.Configd.Lookup do
 
   defp dispatch("filter.geoip.stats", [], read) do
     with {:ok, data} <- read.(:geoip) do
-      %{"address_count" => addresses, "file_count" => files} = JSON.decode!(data)
+      %{"address_count" => addresses, "file_count" => files} = stats = JSON.decode!(data)
       true = is_integer(addresses) and addresses >= 0 and is_integer(files) and files >= 0
-      {:ok, %{address_count: addresses, file_count: files}}
+
+      extra =
+        for key <- ~w(timestamp locations_filename address_sources),
+            Map.has_key?(stats, key),
+            into: %{},
+            do: {key, metadata(key, stats[key])}
+
+      {:ok, Map.merge(%{address_count: addresses, file_count: files}, extra)}
     end
   end
 
@@ -82,9 +90,22 @@ defmodule GaoSense.Configd.Lookup do
       start = String.to_integer(offset)
 
       with {:ok, data} <- read.(:oui) do
-        rows = data |> vendors() |> Stream.drop(start) |> Enum.take(@page + 1)
-        next = if length(rows) > @page, do: start + @page
-        {:ok, %{offset: start, next: next, vendors: Map.new(Enum.take(rows, @page))}}
+        # Produce deterministic pages of the complete indexed database.
+        # A digest lets callers detect replacement between pages.
+        index = data |> vendors() |> Map.new()
+        if map_size(index) > 100_000, do: throw(:too_large)
+        page = index |> Map.keys() |> Enum.sort() |> Enum.slice(start, @page)
+        next = if start + @page < map_size(index), do: start + @page
+        digest = Base.encode16(:crypto.hash(:sha256, data), case: :lower)
+
+        {:ok,
+         %{
+           offset: start,
+           next: next,
+           total: map_size(index),
+           sha256: digest,
+           vendors: Map.take(index, page)
+         }}
       end
     else
       {:error, :invalid_parameters}
@@ -151,6 +172,23 @@ defmodule GaoSense.Configd.Lookup do
   end
 
   defp dispatch(name, args, read), do: GaoSense.Configd.SystemCatalog.invoke(name, args, read)
+
+  defp metadata(_, nil), do: nil
+
+  defp metadata("timestamp", value) do
+    {:ok, timestamp} = NaiveDateTime.from_iso8601(value)
+    NaiveDateTime.to_iso8601(timestamp)
+  end
+
+  defp metadata("address_sources", map) when is_map(map) do
+    for key <- ~w(IPv4 IPv6), into: %{}, do: {key, metadata("filename", map[key])}
+  end
+
+  defp metadata(key, text) when key in ~w(filename locations_filename) and is_binary(text) do
+    basename = Path.basename(text)
+    true = Regex.match?(~r/\A[A-Za-z0-9_-][A-Za-z0-9_.-]{0,190}\.csv\z/, basename)
+    basename
+  end
 
   defp prefix(mac), do: mac |> String.replace(":", "") |> binary_part(0, 6) |> String.upcase()
 

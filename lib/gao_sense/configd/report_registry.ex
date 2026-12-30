@@ -137,35 +137,35 @@ defmodule GaoSense.Configd.ReportRegistry do
          "parameters" => "--option %s",
          "type" => "script_output"
        }},
-      {"unbound.qstats.clients", :local, :report,
+      {"unbound.qstats.clients", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/unbound/stats.py rolling",
          "parameters" => "--interval %s --timeperiod %s --clients",
          "type" => "script_output",
          "allowed_groups" => "wheel,wwwonly"
        }},
-      {"unbound.qstats.details", :local, :report,
+      {"unbound.qstats.details", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/unbound/stats.py details",
          "parameters" => "--limit %s",
          "type" => "script_output",
          "allowed_groups" => "wheel,wwwonly"
        }},
-      {"unbound.qstats.query", :local, :report,
+      {"unbound.qstats.query", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/unbound/stats.py details",
          "parameters" => "--client %s --start %s --end %s",
          "type" => "script_output",
          "allowed_groups" => "wheel,wwwonly"
        }},
-      {"unbound.qstats.rolling", :local, :report,
+      {"unbound.qstats.rolling", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/unbound/stats.py rolling",
          "parameters" => "--interval %s --timeperiod %s",
          "type" => "script_output",
          "allowed_groups" => "wheel,wwwonly"
        }},
-      {"unbound.qstats.totals", :local, :report,
+      {"unbound.qstats.totals", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/unbound/stats.py totals",
          "parameters" => "--max %s",

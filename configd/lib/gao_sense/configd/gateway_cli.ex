@@ -17,6 +17,7 @@ defmodule GaoSense.Configd.GatewayCLI do
        path: @root <> "/journal",
        name: Gateway,
        drift_ms: 30_000,
+       wan: GaoSense.Configd.WanPrefix.store(),
        pd: GaoSense.Configd.DelegatedPrefixes.store(),
        checkpoint: PFCheckpoint.config(),
        audit: ChangeAudit.store(),
@@ -51,6 +52,10 @@ defmodule GaoSense.Configd.GatewayCLI do
     :exit, _ -> JSON.encode!([1, "error", "unconfirmed"])
   end
 
+  defp valid_args?(["alias_save", key, json]),
+    do:
+      is_binary(key) and byte_size(key) == 64 and is_binary(json) and byte_size(json) in 1..65_536
+
   defp valid_args?(["bundle_plan", rev, json]),
     do:
       is_binary(rev) and byte_size(rev) in 1..19 and is_binary(json) and
@@ -76,8 +81,9 @@ defmodule GaoSense.Configd.GatewayCLI do
     args = for n <- 1..count, do: System.fetch_env!("GAOSENSE_ARG#{n}")
 
     case args do
-      [command | _] when command in ~w(profile_plan profile_publish bundle_plan bundle_trial) ->
-        limit = if command in ~w(bundle_plan bundle_trial), do: 65_536, else: 4096
+      [command | _]
+      when command in ~w(profile_plan profile_publish bundle_plan bundle_trial alias_save) ->
+        limit = if command in ~w(bundle_plan bundle_trial alias_save), do: 65_536, else: 4096
 
         case IO.binread(:stdio, limit + 1) do
           json when is_binary(json) and byte_size(json) in 1..limit//1 ->

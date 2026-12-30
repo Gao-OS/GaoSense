@@ -422,6 +422,7 @@ for dev in gsb0 gsb1 gsl2 gsl3; do
     spare=$(ifconfig epair create)
     ifconfig "$spare" vnet "$gw"
     ifconfig "${spare%a}b" vnet "$lan"
+    if [ "$dev" = gsb0 ]; then jexec "$lan" ifconfig "${spare%a}b" name peer1; fi
     jexec "$gw" ifconfig "$spare" name "$dev"
 done
 ports='<opt1><enable>1</enable><if>gsb0</if></opt1><opt2><enable>1</enable><if>gsb1</if></opt2>'
@@ -574,5 +575,50 @@ test "$(sha256 -q "$xml")" = "$original6"
 guard status | grep -qF '"revision":24'
 management 9
 echo "Verified IPv6 next hop and static route over TCP, compensation and exact XML restoration"
+echo "Gateway lab: requesting a WAN prefix over the isolated epair"
+guard wan_drain
+jexec "$lan" ifconfig peer1 up
+jexec "$gw" ifconfig gsb0 up
+jexec "$gw" ifconfig gsb0 inet6 -accept_rtadv -no_dad -ifdisabled
+if ! jexec "$gw" ifconfig gsl0 | grep -q 'inet6 fe80:'; then
+    jexec "$gw" ifconfig gsl0 inet6 fe80::11 prefixlen 64 alias
+fi
+if ! jexec "$lan" ifconfig peer0 | grep -q 'inet6 fe80:'; then
+    jexec "$lan" ifconfig peer0 inet6 fe80::12 prefixlen 64 alias
+fi
+sleep 3
+cat > "$xml" <<'XML'
+<opnsense><interfaces><wan><if>gsl0</if><enable/></wan>
+<lan><if>gsb0</if><enable/></lan></interfaces></opnsense>
+XML
+original_pd=$(sha256 -q "$xml")
+wan=/usr/local/etc/gaosense-wan-pd.json
+test ! -e "$wan"
+cat > "$wan" <<'JSON'
+{"version":1,"wan":"gsl0","lan":"gsb0","iaid":7,"aggregate":"2001:db8::/32","length":56,"subnet":19,
+ "client":"00:03:00:01:02:00:00:00:00:01","server":"00:03:00:01:02:00:00:00:00:02"}
+JSON
+chmod 0600 "$wan"
+jexec "$lan" /bin/timeout 100 /usr/local/bin/elixir --erl '+S 2:2' -e "$(cat test/freebsd/wan_peer.exs)" &
+peer_pid=$!
+for n in $(jot 20); do
+    if [ -f "$root/peer-ready" ]; then break; fi
+    sleep 1
+done
+test -f "$root/peer-ready"
+guard wan_refresh
+jexec "$gw" ifconfig -L gsb0 | grep -E 'inet6 2001:db8:b:13::1 prefixlen 64 pltime [0-9]+ vltime [0-9]+'
+# The watchdog must complete two renewals, first with a new /56, then
+# with the same prefix. The peer exits after the second reply.
+wait "$peer_pid"
+guard wan_status | grep -qF '"address":"2001:db8:c:13::1/64"'
+jexec "$gw" ifconfig -L gsb0 | grep -E 'inet6 2001:db8:c:13::1 prefixlen 64 pltime [0-9]+ vltime [0-9]+'
+if jexec "$gw" ifconfig gsb0 | grep -qF '2001:db8:b:13::1'; then exit 1; fi
+guard wan_drain
+rm "$wan" "$root/peer-ready"
+guard wan_refresh | grep -qF '"status":"disabled"'
+if jexec "$gw" ifconfig gsb0 | grep -qF '2001:db8:'; then exit 1; fi
+test "$(sha256 -q "$xml")" = "$original_pd"
+echo "Verified WAN DHCPv6-PD exchange, live LAN renumbering, renewal and withdrawal"
 checking_bundles=no
 jexec "$gw" "$rc" onestop

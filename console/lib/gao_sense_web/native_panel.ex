@@ -246,13 +246,25 @@ defmodule GaoSenseWeb.NativePanel do
   end
 
   defp local_operation(action) do
-    case ActionRegistry.lookup(action.name) do
-      %{handler: :gateway, source: "actions_interface.conf"} -> "XML on confirm · 60s"
-      %{handler: :gateway} -> "Gateway trial · 60s"
-      %{handler: kind} when kind in [:service, :operator_service] -> "Service change"
-      %{handler: :transition} -> "Local preview"
-      %{handler: kind} when kind in [:filter, :interface_extra] -> "Read only"
-      _ -> nil
+    case ActionRegistry.local_scope(action.name) do
+      :gateway ->
+        if String.starts_with?(action.name, "interface."),
+          do: "XML on confirm · 60s",
+          else: "Gateway trial · 60s"
+
+      :services ->
+        "Service change"
+
+      :reads ->
+        "Read only"
+
+      kind when kind in [:network, :maintenance] ->
+        if ActionRegistry.trial_gate?(action.name),
+          do: "Local preview · Separate watchdog operation",
+          else: "Local preview"
+
+      _ ->
+        nil
     end
   end
 

@@ -4,11 +4,32 @@ defmodule GaoSenseWeb.ServicePlan do
   The watchdog separately checks the installed definitions and validates
   DNS and DHCP profiles against current XML and the daemon syntax checker.
   """
-  alias GaoSense.Configd.ActionRegistry
+  alias GaoSense.Configd.{ActionRegistry, ProfileGroups}
   alias GaoSenseWeb.{NetworkPlan, ServiceDraft}
 
   @profiles ~w(unbound dnsmasq kea kea6 radvd)
   @verbs ~w(start stop restart reload)
+
+  # Keep the existing button values for DHCPv4 pairs. Only an entry from
+  # the shared ordered allowlist can become a socket request.
+  @groups (for names <- ProfileGroups.batches() do
+             key =
+               case names do
+                 ["unbound", name] -> name
+                 _ -> Enum.join(names, ".")
+               end
+
+             {key, names}
+           end)
+
+  def groups(profile), do: Enum.filter(@groups, fn {_, names} -> profile in names end)
+
+  def group(key) do
+    case List.keyfind(@groups, key, 0) do
+      {_, names} -> names
+      nil -> []
+    end
+  end
 
   def context(mode, snapshot) do
     ctx = NetworkPlan.context(mode, snapshot)
@@ -108,22 +129,22 @@ defmodule GaoSenseWeb.ServicePlan do
     comparison(sha, previous, text, true)
   end
 
-  def decode(["batch_preview", "unbound", dhcp], %{
-        "sha256" => sha,
-        "profiles" => [%{"service" => "unbound"} = resolver, %{"service" => dhcp} = provider]
-      })
-      when dhcp in ~w(dnsmasq kea) do
-    with {:ok, dns} <- deployment(sha, resolver),
-         {:ok, pool} <- deployment(sha, provider) do
-      {:ok,
-       %{
-         digest: sha,
-         allowed: dns.allowed and pool.allowed,
-         profiles: [{"unbound", dns}, {dhcp, pool}]
-       }}
-    else
-      _ -> {:error, :unknown}
-    end
+  def decode(["batch_preview" | _] = args, %{"sha256" => sha, "profiles" => rows}) do
+    {:ok, names, nil} = ProfileGroups.parse(args)
+    true = length(rows) == length(names)
+
+    profiles =
+      Enum.zip_with(names, rows, fn name, row ->
+        %{"service" => ^name, "previous" => previous, "content" => text} = row
+        true = map_size(row) == 3
+        {:ok, change} = comparison(sha, previous, text, true)
+        {name, change}
+      end)
+
+    {:ok,
+     %{digest: sha, allowed: Enum.all?(profiles, fn {_, p} -> p.allowed end), profiles: profiles}}
+  rescue
+    _ -> {:error, :unknown}
   end
 
   def decode(["profile_publish", service, sha, _], %{"service" => service, "sha256" => sha})
@@ -142,13 +163,16 @@ defmodule GaoSenseWeb.ServicePlan do
       when service in @profiles,
       do: confirm(sha)
 
-  def decode(["batch_deploy", "unbound", dhcp, sha], %{
-        "services" => ["unbound", dhcp],
+  def decode(["batch_deploy" | _] = args, %{
+        "services" => names,
         "sha256" => sha,
         "status" => "running"
-      })
-      when dhcp in ~w(dnsmasq kea),
-      do: confirm(sha)
+      }) do
+    case ProfileGroups.parse(args) do
+      {:ok, ^names, ^sha} -> confirm(sha)
+      _ -> {:error, :unknown}
+    end
+  end
 
   def decode(["leases", service], %{
         "service" => service,
@@ -192,11 +216,6 @@ defmodule GaoSenseWeb.ServicePlan do
     true = Regex.match?(~r/\A[1-9][0-9]{0,17}\z/, id) and digest?(sha)
     %{id: id, digest: sha}
   end
-
-  defp deployment(sha, %{"previous" => old, "content" => content}),
-    do: comparison(sha, old, content, true)
-
-  defp deployment(_, _), do: {:error, :unknown}
 
   defp comparison(sha, previous, text, allowed) do
     if digest?(sha) and content?(previous) and content?(text) and text != "" do

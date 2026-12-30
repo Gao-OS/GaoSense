@@ -5,11 +5,10 @@ defmodule GaoSense.Configd.InspectionRegistry do
   @dnsmasq @scripts <> "dnsmasq/dnsmasq_dhcp_options.py "
   @lookups [
     {"filter.list.diverts", :native, @scripts <> "filter/list_divert_sockets.php", "%s", "300"},
-    {"filter.geoip.stats", :partial, "cat /usr/local/share/GeoIP/alias.stats", "",
-     :ignore_errors},
+    {"filter.geoip.stats", :native, "cat /usr/local/share/GeoIP/alias.stats", "", :ignore_errors},
     {"dnsmasq.list.dhcp_options", :native, @dnsmasq <> "dhcp", "", "-1"},
     {"dnsmasq.list.dhcp_options6", :native, @dnsmasq <> "dhcp6", "", "-1"},
-    {"interface.list.macdb", :partial, @scripts <> "interfaces/list_macdb.py", "", nil},
+    {"interface.list.macdb", :native, @scripts <> "interfaces/list_macdb.py", "", nil},
     {"interface.capture.macinfo", :native, @scripts <> "interfaces/macinfo.py", "%s", nil}
   ]
 
@@ -44,9 +43,6 @@ defmodule GaoSense.Configd.InspectionRegistry do
         cond do
           name in ~w(dnsmasq.list.leases filter.list.automatic_source_nat filter.list.automatic_destination_nat) ->
             {name, :native, :passive, fields}
-
-          name in ~w(filter.list.osfp filter.list.non_mvc_rules) ->
-            {name, :local, :filter, fields}
 
           true ->
             {name, :native, :published, fields}

@@ -68,10 +68,10 @@ defmodule GaoSenseWeb.EditClient do
   def exchange(socket, password, [verb | _] = args) do
     timeout =
       cond do
-        verb in ~w(profile_deploy batch_deploy bundle_plan bundle_trial repair_plan repair_trial confirm cancel) ->
+        verb in ~w(profile_deploy batch_preview batch_deploy bundle_plan bundle_trial repair_plan repair_trial confirm cancel) ->
           180_000
 
-        verb in ~w(profile_preview batch_preview) ->
+        verb == "profile_preview" ->
           75_000
 
         true ->
@@ -182,6 +182,10 @@ defmodule GaoSenseWeb.EditClient do
        do: {:ok, %{revision: Integer.to_string(rev), durable: durable}}
 
   defp decode("status", _), do: {:error, :busy}
+
+  defp decode(verb, data) when verb in ~w(alias_read alias_save) do
+    if GaoSense.AliasCatalog.valid?(data), do: {:ok, data}, else: {:error, :unknown}
+  end
 
   defp decode("policy_history", rows) when is_list(rows) and length(rows) <= 8 do
     entries =

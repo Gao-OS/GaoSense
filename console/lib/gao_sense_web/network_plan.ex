@@ -312,22 +312,8 @@ defmodule GaoSenseWeb.NetworkPlan do
         if is_nil(index), do: rows ++ [item], else: List.replace_at(rows, index, item)
       end)
 
-    # The compiler requires a filter rule. Validate a draft's dependencies
-    # even before the first filter is added, without storing a synthetic rule.
-    placeholder = %{
-      "action" => "block",
-      "interface" => "lan",
-      "family" => "inet",
-      "protocol" => "any",
-      "source" => "any",
-      "destination" => "any",
-      "port" => "any"
-    }
-
-    checked = if updated["rules"] == [], do: %{updated | "rules" => [placeholder]}, else: updated
-
     with true <- kind == "aliases" or Enum.any?(interfaces, &(&1.id == item["interface"])),
-         :ok <- FirewallPlan.validate(checked) do
+         :ok <- FirewallPlan.validate_draft(updated) do
       {:ok, updated}
     else
       false -> {:error, :interface}

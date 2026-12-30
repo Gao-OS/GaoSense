@@ -47,7 +47,7 @@ defmodule GaoSense.Configd.IPv6LiveTest do
   defp run({:ipv6, name, "onestart"}) do
     send(self(), {:start, name})
 
-    if Process.delete(:fail_start) do
+    if Process.delete(:fail_start) || Process.delete({:fail_start, name}) do
       {:error, :unavailable}
     else
       Process.put(name, "82")
@@ -95,6 +95,137 @@ defmodule GaoSense.Configd.IPv6LiveTest do
   defp plan(store, name) do
     assert {:ok, %{sha256: sha}} = req(store, ["profile_preview", name])
     ["profile_deploy", name, sha]
+  end
+
+  test "the whole committed Kea6 aggregate remains reserved across private draft changes", %{
+    store: store
+  } do
+    check = &ProfileDeploy.available_prefix?(store, @xml, &1)
+    assert check.("2001:db8:7:ff::1")
+    :ok = save(store, "kea6", @kea)
+    assert check.("2001:db8:7:ff::1")
+    assert {:ok, _} = req(store, plan(store, "kea6"))
+    refute check.("2001:db8:7::1")
+    refute check.("2001:db8:7:ff::1")
+    assert check.("2001:db8:7:100::1")
+    :ok = save(store, "kea6", %{@kea | "delegation" => []})
+    refute check.("2001:db8:7:ff::1")
+    assert {:ok, _} = req(store, plan(store, "kea6"))
+    assert check.("2001:db8:7:ff::1")
+    File.write!(Path.join([store.dir, "kea6", "active.conf"]), "external change")
+    refute check.("2001:db8:7:100::1")
+  end
+
+  test "Kea6 rechecks both sides of WAN renumbering and rejects an ambiguous journal", %{
+    store: store,
+    tmp_dir: temp
+  } do
+    dir = Path.join(temp, "watchdog")
+    :ok = PrivateFiles.directory(%{dir: dir, uid: store.uid})
+    path = Path.join(dir, "wan.json")
+    store = Map.put(store, :wan_journal, path)
+
+    row = %{
+      "dev" => "em1",
+      "mac" => "02:00:00:00:00:01",
+      "address" => "2001:db8:9::1",
+      "expires" => 120,
+      "preferred" => 60
+    }
+
+    conflict = %{row | "address" => "2001:db8:7:ff::1"}
+    :ok = save(store, "kea6", @kea)
+    deploy = plan(store, "kea6")
+
+    for entries <- [[row, conflict], [conflict, row], [conflict], [%{"invalid" => true}]] do
+      :ok = PrivateFiles.replace(path, JSON.encode!([1, entries]))
+      assert {:error, _} = req(store, deploy)
+    end
+
+    refute_received {:start, _}
+    :ok = PrivateFiles.replace(path, JSON.encode!([1, [row]]))
+    assert {:ok, _} = req(store, deploy)
+    assert {:ok, _} = IPv6Live.committed(store, "kea6", :running)
+    :ok = PrivateFiles.replace(path, JSON.encode!([1, [conflict]]))
+    assert {:error, _} = IPv6Live.committed(store, "kea6", :running)
+    File.rm!(path)
+    assert {:ok, _} = IPv6Live.committed(store, "kea6", :running)
+  end
+
+  test "the RA profile checks the configure contract alongside each service action" do
+    alias GaoSense.Configd.{Actions, LiveCommand}
+
+    for verb <- ~w(start restart) do
+      name = "radvd." <> verb
+
+      conf = """
+      [#{verb}]
+      command:/usr/local/sbin/pluginctl -s radvd #{verb}
+      type:script
+      [configure]
+      command:/usr/local/sbin/pluginctl -c radvd
+      type:script
+      """
+
+      assert {:ok, defs} = Actions.parse("actions_radvd.conf", conf)
+      assert LiveCommand.authorized?(name, defs)
+      refute LiveCommand.authorized?(name, Map.delete(defs, "radvd.configure"))
+      refute LiveCommand.authorized?(name, Map.delete(defs, name))
+
+      refute LiveCommand.authorized?(
+               name,
+               put_in(defs["radvd.configure"].options["command"], "other")
+             )
+    end
+  end
+
+  test "the joint service path starts Kea6 before RA and restores both failed upgrades", %{
+    store: store
+  } do
+    names = ~w(kea6 radvd)
+    for {name, data, _} <- @profiles, do: :ok = save(store, name, data)
+
+    preview = fn ->
+      assert {:ok, %{profiles: profiles, sha256: sha}} = req(store, ["batch_preview" | names])
+      assert Enum.map(profiles, & &1.service) == names
+      ["batch_deploy" | names] ++ [sha]
+    end
+
+    assert {:ok, %{status: "running", services: ^names}} = req(store, preview.())
+    assert_received {:start, first}
+    assert first == "kea6"
+    assert_received {:start, "radvd"}
+
+    for {name, _, second} <- @profiles do
+      update = if name == "radvd", do: %{@ra | "mode" => "assisted"}, else: second
+      :ok = save(store, name, update)
+    end
+
+    paths = for name <- names, do: Path.join([store.dir, name, "active.conf"])
+    previous = Enum.map(paths, &File.read!/1)
+    Process.put({:fail_start, "radvd"}, true)
+    assert {:error, :rolled_back} = req(store, preview.())
+    assert Enum.map(paths, &File.read!/1) == previous
+    assert Enum.all?(names, &(Process.get(&1) == "82"))
+    refute ProfileDeploy.pending?(store)
+  end
+
+  test "joint mode, resolver and order are checked before opening a transaction", %{store: store} do
+    :ok = save(store, "kea6", @kea)
+
+    for ra <- [%{@ra | "mode" => "slaac"}, %{@ra | "dns6" => "2001:db8:6::54"}] do
+      :ok = save(store, "radvd", ra)
+      assert {:error, :invalid_parameters} = req(store, ~w(batch_preview kea6 radvd))
+    end
+
+    :ok = save(store, "radvd", @ra)
+    assert {:error, :invalid_parameters} = req(store, ~w(batch_preview radvd kea6))
+    assert {:ok, %{sha256: sha}} = req(store, ~w(batch_preview kea6 radvd))
+    assert {:error, :stale_preview} = req(store, ["profile_deploy", "kea6", sha])
+    File.rm!(Path.join([store.dir, "radvd", "enable-live"]))
+    assert {:error, :denied} = req(store, ["batch_deploy", "kea6", "radvd", sha])
+    refute_received {:start, _}
+    refute ProfileDeploy.pending?(store)
   end
 
   test "independent deployment, restart compensation and persistent committed source", %{

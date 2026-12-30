@@ -58,6 +58,8 @@ deny filter.flush.states apply
 deny filter.kill.table '-T'
 deny monit.stop
 jexec "$name" /sbin/pfctl -t gs_diag -T show | grep -qF 192.0.2.0/24
+check '"published":2' publish states
+check '"published":2' publish tables
 check '"published":7' publish pf
 if [ "$failures" -ne 0 ]; then
     # These tables and rules were created above in a fresh isolated VNET.

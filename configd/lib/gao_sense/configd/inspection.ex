@@ -309,6 +309,7 @@ defmodule GaoSense.Configd.Inspection do
     command(["/usr/local/sbin/unbound-control", "-c", "/var/unbound/unbound.conf", verb])
   end
 
+  def read({:review, id}), do: GaoSense.Configd.ImpactReview.read(id)
   def read({:transition, id}), do: GaoSense.Configd.TransitionReview.read(id)
   def read({:retention, id}), do: GaoSense.Configd.RetentionPlan.metadata(id)
   def read({:reporting, id}), do: GaoSense.Configd.ReportProbe.read(id, &command/1)

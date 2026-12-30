@@ -13,14 +13,15 @@ rows = Actions.summary(definitions)
 true = Enum.all?(rows, &ActionRegistry.valid?/1)
 
 counts = Enum.frequencies_by(rows, &ActionRegistry.support/1)
-%{native: 114, partial: 34, local: 179, catalog: 32} = counts
+%{native: 134, partial: 29, local: 174, catalog: 22} = counts
 IO.inspect(counts, label: "OPNsense 26.7 core release (359 actions)")
 
 # Every registered name present in stock core must match its reviewed contract.
 unavailable = ~w(
-  filter.list.automatic_destination_nat filter.list.automatic_source_nat
-  interface.list.media-opts interface.list.wlan-adapters
-  interface.tap.configure interface.wlan.configure interface.wlan.regdomain monit.fetch
+  auth.ldap.cleanup filter.list.automatic_destination_nat filter.list.automatic_source_nat
+  interface.legacy.apply interface.list.media-opts interface.list.wlan-adapters
+  interface.ppp.configure interface.tap.configure interface.wlan.configure interface.wlan.regdomain monit.fetch
+  plugins.configure.dhcp plugins.configure.dns
 )
 supported = for row <- rows, ActionRegistry.support(row) != :catalog, do: row.name
 ^unavailable = ActionRegistry.names() -- supported
@@ -30,7 +31,7 @@ true = Enum.all?(unavailable, &(not Map.has_key?(definitions, &1)))
 # the reviewed 26.7 release. The fixture on disk is never modified.
 guarded =
   for name <- supported,
-      %{mode: :local, options: %{"allowed_groups" => _}} = entry <- [ActionRegistry.lookup(name)],
+      %{options: %{"allowed_groups" => _}} = entry <- [ActionRegistry.lookup(name)],
       not Map.has_key?(definitions[name].options, "allowed_groups"),
       name != "interface.route.del" do
     row = definitions[name]
@@ -42,9 +43,9 @@ guarded =
     entry.source
   end
 
-49 = length(guarded)
+54 = length(guarded)
 
-for name <- ~w(wireguard.restart ids.reload ids.update) do
+for name <- ~w(wireguard.restart ids.reload ids.update captiveportal.set.session_restrictions) do
   row = definitions[name]
   :catalog = Actions.mode(name, %{row | stock_267: false})
 end

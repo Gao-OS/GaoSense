@@ -26,6 +26,7 @@ defmodule GaoSense.Configd.SystemCatalog do
     "uk_UA" => "Ukrainian",
     "vi_VN" => "Vietnamese"
   }
+  @core_groups ~w(ffdhe2048 ffdhe3072 ffdhe4096 ffdhe6144 ffdhe8192 X25519 X448)
   @zones ~w(Africa America Antarctica Arctic Asia Atlantic Australia Europe Indian Pacific Etc)
   @fallback %{openssl: :openssl_base, ciphers: :ciphers_base, curves: :curves_base}
 
@@ -73,7 +74,9 @@ defmodule GaoSense.Configd.SystemCatalog do
             into: %{},
             do: {curve, curve}
 
-      nonempty(entries)
+      with {:ok, curves} <- nonempty(entries) do
+        {:ok, Map.merge(Map.new(@core_groups, &{&1, &1}), curves)}
+      end
     end
   end
 
@@ -86,7 +89,7 @@ defmodule GaoSense.Configd.SystemCatalog do
         for {name, row} <- ciphers,
             args == [] or args == ["TLSv1.3"] == (row.version == "TLSv1.3"),
             into: %{},
-            do: {name, name}
+            do: {name, if(row.description == "", do: name, else: row.description)}
 
       {:ok, keys}
     end
@@ -95,18 +98,49 @@ defmodule GaoSense.Configd.SystemCatalog do
   def invoke(_, _, _), do: {:error, :invalid_parameters}
 
   defp ciphers(read) do
-    with {:ok, data} <- library(:ciphers, read) do
+    with {:ok, data} <- library(:ciphers, read), {:ok, descriptions} <- descriptions(read) do
       entries =
         for line <- String.split(data, "\n"),
-            [_, id, name, version] <-
+            [_, id, name, version, rest] <-
               Regex.scan(
-                ~r/\A\s*(0x[0-9a-fA-F]{2},0x[0-9a-fA-F]{2})\s+-\s+([A-Za-z0-9_-]+)\s+([A-Za-z0-9.]+)\s/,
+                ~r/\A\s*(0x[0-9a-fA-F]{2},0x[0-9a-fA-F]{2})\s+-\s+([A-Za-z0-9_-]+)\s+([A-Za-z0-9.]+)\s+(.*)\z/,
                 line
               ),
-            into: %{},
-            do: {name, %{version: version, id: id}}
+            into: %{} do
+          fields =
+            for [_, key, value] <-
+                  Regex.scan(~r/(?:^|\s)(Kx|Au|Enc|Mac)=([A-Za-z0-9_()+.-]{1,64})(?=\s|$)/, rest),
+                into: %{},
+                do: {key, value}
+
+          {name,
+           Map.merge(fields, %{
+             version: version,
+             id: id,
+             description: Map.get(descriptions, id, "")
+           })}
+        end
 
       nonempty(entries)
+    end
+  end
+
+  defp descriptions(read) do
+    case read.(:suites) do
+      {:ok, data} ->
+        suites =
+          for [_, id, label] <-
+                Regex.scan(~r/^"(0x[0-9A-F]{2},0x[0-9A-F]{2})",(TLS_[A-Za-z0-9_]{1,128}),/m, data),
+              into: %{},
+              do: {id, label}
+
+        {:ok, suites}
+
+      {:error, :unavailable} ->
+        {:ok, %{}}
+
+      error ->
+        error
     end
   end
 

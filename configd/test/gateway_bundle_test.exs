@@ -154,7 +154,7 @@ defmodule GaoSense.Configd.GatewayBundleTest do
       uid: uid,
       read: fn -> File.read(xml) end,
       live: %{},
-      drivers: %{"unbound" => Host},
+      drivers: Map.new(~w(unbound kea6 radvd), &{&1, Host}),
       check: fn _, _ -> :ok end
     }
 
@@ -195,7 +195,9 @@ defmodule GaoSense.Configd.GatewayBundleTest do
     do: JSON.encode!(Map.merge(%{network: @network, policy: @pf, services: ["unbound"]}, changes))
 
   defp plan(pid, json) do
-    assert {:ok, %{sha256: sha, revision: 0, network: @network}} =
+    %{"network" => network} = JSON.decode!(json)
+
+    assert {:ok, %{sha256: sha, revision: 0, network: ^network}} =
              Gateway.request(pid, ["bundle_plan", "0", json])
 
     sha
@@ -206,6 +208,175 @@ defmodule GaoSense.Configd.GatewayBundleTest do
              Gateway.request(pid, ["bundle_trial", "0", plan(pid, json), json])
 
     ticket
+  end
+
+  @xml6 String.replace(@xml, "</lan>", """
+          <ipaddrv6>2001:db8:6::1</ipaddrv6><subnetv6>64</subnetv6></lan>
+          <opt1><if>em1</if><enable/><ipaddrv6>2001:db8:8::1</ipaddrv6><subnetv6>64</subnetv6></opt1>
+        """)
+  @kea6 %{
+    "interface" => "lan",
+    "lease" => "3600",
+    "dhcp6" => [
+      %{"start" => "2001:db8:6::100", "end" => "2001:db8:6::1ff", "dns" => "2001:db8:6::53"}
+    ],
+    "delegation" => [%{"prefix" => "2001:db8:7::", "length" => "56", "size" => "64"}]
+  }
+  @ra %{"interface" => "lan", "dns6" => "2001:db8:6::53", "mode" => "managed"}
+  @gateway6 %{"action" => "gateway6-add", "target" => "GS_OPT6", "address" => "2001:db8:6::99"}
+  @route6 %{
+    "action" => "route6-add",
+    "target" => "2001:db8:9::/64",
+    "address" => "2001:db8:6::99"
+  }
+  @group ~w(unbound kea6 radvd)
+
+  defp save6(ctx, name, data) do
+    json = JSON.encode!(data)
+    req = &ProfileStore.request(ctx.profiles, &1, ctx.opts[:audit], :local)
+    assert {:ok, %{sha256: sha}} = req.(["profile_plan", name, json])
+    assert {:ok, _} = req.(["profile_publish", name, sha, json])
+
+    :ok =
+      PrivateFiles.replace(Path.join([ctx.profiles.dir, name, "enable-live"]), name <> "-v1\n")
+  end
+
+  defp setup6(ctx) do
+    PrivateFiles.replace(ctx.xml, @xml6)
+    save6(ctx, "kea6", @kea6)
+    save6(ctx, "radvd", @ra)
+    input(%{network: [@gateway6, @route6], services: @group})
+  end
+
+  defp assert_committed6(ctx) do
+    assert File.read!(ctx.xml) =~ "<gateway>GS_OPT6</gateway>"
+
+    for name <- @group do
+      sub = %{dir: Path.join(ctx.profiles.dir, name), uid: ctx.profiles.uid}
+      {:ok, active} = ProfileDeploy.committed(sub)
+      assert active != "" and active == Host.live(sub)
+    end
+
+    refute BundleJournal.pending?(ctx.profiles)
+    refute ProfileDeploy.pending?(ctx.profiles)
+  end
+
+  test "one timed IPv6 route, PF, DNS, Kea6 and RA trial commits in dependency order", ctx do
+    json = setup6(ctx)
+    pid = start(ctx)
+    id = trial(pid, json)
+    assert File.read!(ctx.xml) == @xml6
+
+    assert Enum.map(1..5, fn _ ->
+             assert_received {:apply, name}
+             name
+           end) == ~w(route6-add firewall unbound kea6 radvd)
+
+    assert ProfileDeploy.pending?(ctx.profiles)
+    assert {:ok, %{revision: 1}} = Gateway.request(pid, ["confirm", id])
+    assert_committed6(ctx)
+    assert {:ok, %{history: [%{"profiles" => refs}]}} = GatewayJournal.load(ctx.path)
+    assert Enum.map(refs, &hd/1) == @group
+    refute File.read!(ctx.path) =~ "2001:db8:6::53"
+  end
+
+  test "a later network-only route cannot cover active PD space before any leases exist", ctx do
+    setup6(ctx)
+    pid = start(ctx)
+    first = input(%{network: [@gateway6], services: ~w(kea6 radvd), policy: nil})
+    id = trial(pid, first)
+    assert {:ok, %{revision: 1}} = Gateway.request(pid, ["confirm", id])
+
+    bad =
+      input(%{network: [%{@route6 | "target" => "2001:db8:7:4::/64"}], services: [], policy: nil})
+
+    assert {:error, _} = Gateway.request(pid, ["bundle_plan", "1", bad])
+    good = input(%{network: [@route6], services: [], policy: nil})
+    assert {:ok, _} = Gateway.request(pid, ["bundle_plan", "1", good])
+  end
+
+  test "joint trials reject an incompatible link, resolver, mode or conflicting gateway and route",
+       ctx do
+    json = setup6(ctx)
+    pid = start(ctx)
+
+    for bad <- [
+          input(%{services: ~w(unbound radvd kea6)}),
+          input(%{services: ~w(unbound kea6)}),
+          input(%{services: ~w(radvd)}),
+          input(%{services: @group, network: [%{@gateway6 | "address" => "2001:db8:6::122"}]}),
+          input(%{
+            services: @group,
+            network: [@gateway6, %{@route6 | "target" => "2001:db8:7:1::/64"}]
+          })
+        ],
+        do: assert({:error, _} = Gateway.request(pid, ["bundle_plan", "0", bad]))
+
+    for ra <- [
+          %{@ra | "mode" => "slaac"},
+          %{@ra | "interface" => "opt1"},
+          %{@ra | "dns6" => "2001:db8:6::54"}
+        ] do
+      save6(ctx, "radvd", ra)
+      assert {:error, :invalid_parameters} = Gateway.request(pid, ["bundle_plan", "0", json])
+    end
+
+    save6(ctx, "radvd", %{@ra | "mode" => "assisted", "dns6" => "2001:db8:6:0:0:0:0:53"})
+    assert plan(pid, json)
+    refute_received {:apply, _}
+  end
+
+  test "RA activation failure compensates the entire group, PF and route", ctx do
+    json = setup6(ctx)
+    pid = start(ctx)
+    Host.change(%{fail: "radvd"})
+
+    assert {:error, :unconfirmed} =
+             Gateway.request(pid, ["bundle_trial", "0", plan(pid, json), json])
+
+    assert Enum.map(1..5, fn _ ->
+             assert_received {:undo, name}
+             name
+           end) == ~w(radvd kea6 unbound firewall route6-add)
+
+    assert File.read!(ctx.xml) == @xml6
+    refute BundleJournal.pending?(ctx.profiles)
+    refute ProfileDeploy.pending?(ctx.profiles)
+  end
+
+  test "timeout undoes all services and a revoked marker also stops confirmation", ctx do
+    json = setup6(ctx)
+    pid = start(ctx, timeout_ms: 1500)
+    trial(pid, json)
+    assert_receive {:undo, "route6-add"}, 4000
+    assert {:ok, %{revision: 0, pending: nil}} = Gateway.request(pid, ["status"])
+    id = trial(pid, json)
+    File.rm!(Path.join([ctx.profiles.dir, "kea6", "enable-live"]))
+    assert {:error, :unconfirmed} = Gateway.request(pid, ["confirm", id])
+    assert File.read!(ctx.xml) == @xml6
+    refute ProfileDeploy.pending?(ctx.profiles)
+  end
+
+  test "a cold boot completes all three deployment records after publication", ctx do
+    json = setup6(ctx)
+    pid = start(ctx)
+    trial(pid, json)
+    s = :sys.get_state(pid)
+    stop_supervised!(Gateway)
+    intent = put_in(s.record.pending["publishing"], true)
+
+    assert :published =
+             GatewayBundle.publish(
+               s,
+               fn -> GatewayJournal.write(ctx.path, s.record, intent.record) end,
+               fn -> true end
+             )
+
+    File.rm!(ctx.path)
+    fresh = start(ctx)
+    assert {:ok, %{pending: nil, recovery_required: false}} = Gateway.request(fresh, ["status"])
+    assert_committed6(ctx)
+    refute_received {:undo, _}
   end
 
   test "one digest and ticket commit network, managed PF and DNS with one XML backup", ctx do

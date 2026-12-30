@@ -346,6 +346,7 @@ defmodule GaoSense.Configd.TransitionReview do
 
   # Inspect only root-owned regular executable metadata. Never load a hook.
   @directories %{
+    config: "/usr/local/etc/rc.syshook.d/config",
     carp: "/usr/local/etc/rc.syshook.d/carp",
     checks: "/usr/local/etc/rc.carp_service_status.d",
     repos: "/usr/local/opnsense/scripts/firmware/repos"

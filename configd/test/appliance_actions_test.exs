@@ -253,6 +253,9 @@ defmodule GaoSense.Configd.ApplianceActionsTest do
       :openssl_base ->
         {:ok, "OpenSSL 3.5.0 other fields"}
 
+      :suites ->
+        {:ok, ~s("0xC0,0x2C",TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,Y,Y)}
+
       :curves ->
         {:ok, "  secp384r1 : label\n  prime256v1: label"}
 
@@ -265,6 +268,12 @@ defmodule GaoSense.Configd.ApplianceActionsTest do
     assert {:ok, %{"secp384r1" => "secp384r1"}} = Lookup.invoke("system.tls.groups", [], read)
     assert {:ok, entries} = Lookup.invoke("system.ssl.ciphers", [], read)
     assert map_size(entries) == 2
+
+    assert %{"Kx" => "ECDH", description: "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384"} =
+             entries["ECDHE-ECDSA-AES256-GCM-SHA384"]
+
+    assert {:ok, %{"X25519" => "X25519", "ffdhe4096" => "ffdhe4096"}} =
+             Lookup.invoke("system.tls.groups", [], read)
 
     for {filter, match} <- [
           {"TLSv1.3", "TLS_AES_256_GCM_SHA384"},

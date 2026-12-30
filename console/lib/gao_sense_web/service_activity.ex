@@ -11,7 +11,9 @@ defmodule GaoSenseWeb.ServiceActivity do
     "kea6" => "Kea DHCPv6",
     "radvd" => "Router advertisements",
     "unbound.dnsmasq" => "Unbound + Dnsmasq",
-    "unbound.kea" => "Unbound + Kea"
+    "unbound.kea" => "Unbound + Kea",
+    "kea6.radvd" => "Kea DHCPv6 + RA",
+    "unbound.kea6.radvd" => "Unbound + Kea DHCPv6 + RA"
   }
   @actions %{
     "profile.publish" => "Profile save",

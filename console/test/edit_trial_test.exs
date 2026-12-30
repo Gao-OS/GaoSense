@@ -264,6 +264,93 @@ defmodule GaoSenseWeb.EditTrialTest do
     end
   end
 
+  test "the alias library saves a compared set independently of the running rules", %{panel: p} do
+    p = p |> ready() |> section("policy")
+    refute decision(p, "alias_read").assigns.gate.working
+    p = event(p, "kind", %{"kind" => "aliases"})
+    assert render(p) =~ "Compare saved aliases"
+    p = submit(p, %{"name" => "web", "type" => "port", "values" => "443"})
+    assert p.assigns.plan["rules"] == []
+    assert [row] = p.assigns.plan["aliases"]
+    {:ok, empty} = GaoSense.AliasCatalog.snapshot(0, [])
+    {:ok, saved} = GaoSense.AliasCatalog.snapshot(1, [row])
+    approve = %{"replace_saved" => "yes"}
+    refute decision(p, "alias_save", approve).assigns.gate.working
+    compared = p |> decision("alias_read") |> reply(exchange(["alias_read"], [1, "ok", empty]))
+    assert render(compared) =~ "Save draft aliases"
+    refute decision(compared, "alias_save").assigns.gate.working
+    refute decision(compared, "alias_trial").assigns.gate.working
+    write = decision(compared, "alias_save", Map.put(approve, "aliases", []))
+    assert write.assigns.gate.summary == saved["sha256"]
+    refute inspect(write.assigns.gate) =~ "aliases\" =>"
+    assert render(reply(write, {:error, :stale})) =~ "library changed"
+    assert render(reply(write, {:ok, empty})) =~ "Outcome unknown"
+    saved_panel = reply(write, {:ok, saved})
+    assert saved_panel.assigns.gate.library == saved
+    assert saved_panel.assigns.plan == p.assigns.plan
+    assert render(saved_panel) =~ "Running policy unchanged"
+    refute render(saved_panel) =~ "Save draft aliases"
+
+    changed = event(compared, "change", %{"fields" => %{"values" => "80"}})
+    refute changed.assigns.gate.library
+    refute decision(changed, "alias_save", approve).assigns.gate.working
+
+    for bad <- [
+          Map.put(saved, "other", "unsafe"),
+          %{saved | "aliases" => []},
+          %{saved | "revision" => 2}
+        ] do
+      assert {:error, :unknown} = exchange(["alias_read"], [1, "ok", bad])
+    end
+  end
+
+  test "importing aliases checks each reference and supports undo without loading PF", %{
+    panel: p,
+    state: state
+  } do
+    p = p |> ready() |> section("policy") |> event("kind", %{"kind" => "aliases"})
+    row = %{"name" => "web", "type" => "port", "values" => "443"}
+
+    p =
+      p
+      |> submit(row)
+      |> event("kind", %{"kind" => "rules"})
+      |> submit(%{"port" => "web"})
+      |> event("kind", %{"kind" => "aliases"})
+
+    old = p.assigns.plan
+    assert [_] = old["rules"]
+    loading = decision(p, "alias_read")
+    {:ok, missing} = GaoSense.AliasCatalog.snapshot(2, [])
+    refused = reply(loading, {:ok, missing})
+    assert render(refused) =~ "Resolve missing"
+    assert render(refused) =~ "Rule 1 · LAN · port"
+    refute render(refused) =~ "Replace draft aliases with saved set"
+
+    assert event(refused, "replace-aliases", %{"nonce" => refused.assigns.gate.nonce}).assigns.plan ==
+             old
+
+    replacement = %{row | "values" => ["80"]}
+    {:ok, library} = GaoSense.AliasCatalog.snapshot(3, [replacement])
+    compared = reply(loading, {:ok, library})
+    assert compared.assigns.plan == old
+    assert render(compared) =~ "Replace draft aliases with saved set"
+
+    assert event(compared, "replace-aliases", %{"nonce" => p.assigns.gate.nonce}).assigns.plan ==
+             old
+
+    loaded = event(compared, "replace-aliases", %{"nonce" => compared.assigns.gate.nonce})
+    assert loaded.assigns.plan == %{old | "aliases" => [replacement]}
+    refute loaded.assigns.gate.library
+    refute loaded.assigns.gate.digest
+
+    assert event(loaded, "undo-policy", %{"nonce" => loaded.assigns.gate.nonce}).assigns.plan ==
+             old
+
+    {:ok, away} = NetworkPanel.update(%{state | active: false}, loading)
+    refute reply(away, {:ok, library}).assigns.gate.library
+  end
+
   test "checkpoint reads reject unconfirmed plans and unexpected fields on the wire", %{panel: p} do
     plan =
       p
@@ -409,6 +496,31 @@ defmodule GaoSenseWeb.EditTrialTest do
     confirmed = trial |> decision("confirm") |> reply(:ok)
     assert confirmed.assigns.bundle.queue == []
     assert render(confirmed) =~ "Change confirmed"
+  end
+
+  test "the trial review requires each DNS, DHCPv6 and RA diff in the approved order", %{panel: p} do
+    reviewed = p |> bundle() |> submit(%{"services" => "unbound.kea6.radvd"})
+    assert render(reviewed) =~ "same interface and DNS"
+    args = ["bundle_plan", "7", reviewed.assigns.review]
+    names = ~w(unbound kea6 radvd)
+    assert JSON.decode!(reviewed.assigns.review)["services"] == names
+
+    rows =
+      for name <- names, do: %{"service" => name, "previous" => "", "content" => "new " <> name}
+
+    good = Map.put(preview(reviewed), "profiles", rows)
+
+    assert {:error, :unknown} =
+             NetworkBundle.decode(args, %{good | "profiles" => Enum.reverse(rows)})
+
+    assert {:error, :unknown} =
+             NetworkBundle.decode(args, %{good | "profiles" => Enum.drop(rows, -1)})
+
+    checked = reviewed |> decision("bundle_plan") |> reply(NetworkBundle.decode(args, good))
+    for name <- names, do: assert(render(checked) =~ "deployment-diff-#{name}")
+    assert render(checked) =~ "Start 60s trial"
+    trial = checked |> decision("bundle_trial") |> reply(@trial)
+    assert trial |> decision("cancel") |> reply(:ok) |> render() =~ "Trial cancelled"
   end
 
   test "mismatched deployments and incomplete or malformed profile projections are unusable", %{

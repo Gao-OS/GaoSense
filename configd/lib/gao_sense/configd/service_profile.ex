@@ -50,6 +50,29 @@ defmodule GaoSense.Configd.ServiceProfile do
 
   def render(_, _, _), do: {:error, :invalid_parameters}
 
+  # Each set of fields has already reproduced its private configuration.
+  # Managed and assisted advertisements must describe the same link and
+  # resolver as DHCP option 23. SLAAC-only advertisements need no provider.
+  @doc false
+  def compatible_group?(drafts) do
+    case Map.new(drafts, &{&1.name, &1.fields}) do
+      %{
+        "kea6" => %{"interface" => id, "dhcp6" => [%{"dns" => dns}]},
+        "radvd" => %{"interface" => id, "mode" => mode, "dns6" => dns6}
+      } ->
+        mode in ~w(managed assisted) and ipv6(dns) == ipv6(dns6)
+
+      %{"radvd" => %{"mode" => "slaac"}} = fields ->
+        not Map.has_key?(fields, "kea6")
+
+      %{"radvd" => _} ->
+        false
+
+      _ ->
+        true
+    end
+  end
+
   defp decode(bytes) when is_binary(bytes) and byte_size(bytes) in 1..4096 do
     push = fn key, value, pairs ->
       if List.keymember?(pairs, key, 0), do: throw(:duplicate)

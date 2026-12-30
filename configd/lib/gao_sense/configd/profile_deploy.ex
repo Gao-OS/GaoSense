@@ -5,18 +5,34 @@ defmodule GaoSense.Configd.ProfileDeploy do
   context into a single review. Write an undo record before touching each
   daemon. Removal of the synced undo log commits the complete group.
   """
-  alias GaoSense.Configd.{ChangeAudit, DnsmasqLive, KeaLive, PrivateFiles, Services, UnboundLive}
+  alias GaoSense.Configd.{
+    ChangeAudit,
+    DnsmasqLive,
+    IPv6Live,
+    KeaLive,
+    PrivateFiles,
+    ProfileGroups,
+    ProfileStore,
+    ServiceProfile,
+    Services,
+    UnboundLive,
+    WanAddress
+  }
+
+  alias GaoSense.Configd.NetworkAdapter.IPv6
+
   import GaoSense.Configd.PFPreviewCLI, only: [digest: 1]
 
   @drivers %{
     "dnsmasq" => DnsmasqLive,
     "kea" => KeaLive,
     "unbound" => UnboundLive,
-    "kea6" => GaoSense.Configd.IPv6Live,
-    "radvd" => GaoSense.Configd.IPv6Live
+    "kea6" => IPv6Live,
+    "radvd" => IPv6Live
   }
   @max 16_384
   @undo "transaction.json"
+  @undo_limit 16 * @max
 
   def adapter do
     %{
@@ -76,10 +92,17 @@ defmodule GaoSense.Configd.ProfileDeploy do
   end
 
   defp valid?([name]), do: is_map_key(@drivers, name)
-  defp valid?(["unbound", dhcp]), do: dhcp in ~w(dnsmasq kea)
-  defp valid?(_), do: false
+  defp valid?(names), do: ProfileGroups.batch?(names)
 
   defp preflight(store, drafts) do
+    if length(drafts) == 1 or ServiceProfile.compatible_group?(drafts) do
+      check_all(store, drafts)
+    else
+      {:error, :invalid_parameters}
+    end
+  end
+
+  defp check_all(store, drafts) do
     Enum.reduce_while(drafts, {:ok, []}, fn draft, {:ok, acc} ->
       sub = member(store, draft.name)
       adapter = driver(sub)
@@ -121,7 +144,7 @@ defmodule GaoSense.Configd.ProfileDeploy do
 
     case rows do
       [only] -> Map.put(only, :sha256, sha)
-      pair -> %{profiles: pair, sha256: sha}
+      group -> %{profiles: group, sha256: sha}
     end
   end
 
@@ -133,9 +156,11 @@ defmodule GaoSense.Configd.ProfileDeploy do
   def bundle_prepare(store, names, xml, candidate) do
     with true <- valid?(names),
          :ok <- PrivateFiles.directory(store),
-         {:ok, drafts} <- GaoSense.Configd.ProfileStore.candidates(store, names, xml),
+         {:ok, drafts} <- ProfileStore.candidates(store, names, xml),
          # The same files must still render after the planned network edits.
-         {:ok, _} <- GaoSense.Configd.ProfileStore.candidates(store, names, candidate),
+         {:ok, proposed} <- ProfileStore.candidates(store, names, candidate),
+         true <- Enum.map(proposed, & &1.content) == Enum.map(drafts, & &1.content),
+         true <- ServiceProfile.compatible_group?(proposed),
          {:ok, plans} <- preflight(store, drafts),
          true <- Enum.all?(plans, &(&1.new != &1.old)),
          true <- fresh?(store, plans) do
@@ -253,8 +278,10 @@ defmodule GaoSense.Configd.ProfileDeploy do
       entry = %{name: plan.sub.name, old: plan.old, new: plan.new}
       undo = [entry | stack]
 
-      with true <- valid.() and fresh?(store, plans),
-           :ok <- PrivateFiles.replace(Path.join(store.dir, @undo), JSON.encode!(undo)),
+      with true <- valid.() and dependencies_ready?(plan, plans),
+           true <- valid.() and fresh?(store, plans),
+           bytes when byte_size(bytes) <= @undo_limit <- JSON.encode!(undo),
+           :ok <- PrivateFiles.replace(Path.join(store.dir, @undo), bytes),
            true <- valid.(),
            :ok <- plan.adapter.activate(plan.sub, plan.old, plan.new, plan.context) do
         {:cont, undo}
@@ -268,13 +295,22 @@ defmodule GaoSense.Configd.ProfileDeploy do
     end
   end
 
-  # Each adapter checks its own postcondition. Recheck the DNS result
-  # after the potentially slow DHCP restart before committing the pair.
-  defp still_healthy?([dns, _dhcp]) do
-    dns.adapter.preflight(dns.sub, dns.new, dns.new, dns.xml) == {:ok, dns.context}
-  end
+  # Advertising managed addresses before the DHCP and DNS checks pass
+  # can leave clients depending on a failed deployment even after rollback.
+  defp dependencies_ready?(%{sub: %{name: "radvd"}}, plans), do: still_healthy?(plans)
+  defp dependencies_ready?(_, _), do: true
 
-  defp still_healthy?([_]), do: true
+  # Each adapter checks its own postcondition. Recheck the earlier services
+  # after the last activation too. A first Kea6 install changes its context
+  # from "stopped" to "running", so verify its installed bytes and owner.
+  defp still_healthy?(plans) do
+    plans
+    |> Enum.drop(-1)
+    |> Enum.all?(fn
+      %{adapter: IPv6Live} = p -> IPv6Live.observed(p.sub, p.new) == :ok
+      p -> p.adapter.preflight(p.sub, p.new, p.new, p.xml) == {:ok, p.context}
+    end)
+  end
 
   defp remember(plans) do
     Enum.reduce_while(plans, :ok, fn p, :ok ->
@@ -374,13 +410,13 @@ defmodule GaoSense.Configd.ProfileDeploy do
   def pending?(_), do: false
 
   defp load(store) do
-    case PrivateFiles.read(Path.join(store.dir, @undo), store.uid, 12 * @max) do
+    case PrivateFiles.read(Path.join(store.dir, @undo), store.uid, @undo_limit) do
       :missing ->
         {:ok, []}
 
       {:ok, data} ->
         entries = JSON.decode!(data)
-        true = is_list(entries) and length(entries) in 1..2
+        true = is_list(entries) and length(entries) in 1..3
 
         names =
           for %{"name" => name, "old" => old, "new" => new} = row <- entries,
@@ -388,7 +424,9 @@ defmodule GaoSense.Configd.ProfileDeploy do
                 is_binary(new) and byte_size(new) in 1..@max and old != new,
               do: name
 
-        true = length(names) == length(entries) and valid?(Enum.reverse(names))
+        true =
+          length(names) == length(entries) and ProfileGroups.recoverable?(Enum.reverse(names))
+
         {:ok, entries}
 
       _ ->
@@ -398,6 +436,71 @@ defmodule GaoSense.Configd.ProfileDeploy do
     _ -> {:error, :storage}
   end
 
+  # A downstream PD pool belongs to Kea6 even before it has issued a
+  # lease or the kernel contains any routes. Check the actual upstream LAN
+  # /64 on every admission. A saved but undeployed draft reserves nothing.
+  @doc false
+  def available_prefix?(nil, _, _), do: true
+
+  def available_prefix?(store, xml, address) do
+    sub = member(store, "kea6")
+
+    with true <- private_or_missing?(store) and private_or_missing?(sub),
+         false <- pending?(store),
+         {:ok, bytes} <- committed(sub),
+         true <- bytes == "" or ProfileStore.reproducible?(sub, xml, bytes),
+         true <- IPv6Live.matches?(sub, bytes) do
+      disjoint?(pool(bytes), address)
+    else
+      _ -> false
+    end
+  rescue
+    _ -> false
+  end
+
+  # Conversely, never admit a Kea6 pool over an installed or in-flight
+  # WAN prefix. During renumbering both the old and new /64 are reserved.
+  @doc false
+  def pool_clear?(%{name: "kea6", wan_journal: path, uid: uid}, bytes) do
+    case pool(bytes) do
+      nil ->
+        true
+
+      range ->
+        with true <- private_or_missing?(%{dir: Path.dirname(path), uid: uid}),
+             {:ok, entries} <- WanAddress.entries(%{file: path, uid: uid}) do
+          Enum.all?(entries, &disjoint?(range, &1["address"]))
+        else
+          _ -> false
+        end
+    end
+  rescue
+    _ -> false
+  end
+
+  def pool_clear?(_, _), do: true
+
+  defp private_or_missing?(store) do
+    File.lstat(store.dir) == {:error, :enoent} or PrivateFiles.directory(store) == :ok
+  end
+
+  defp pool(""), do: nil
+
+  defp pool(bytes) do
+    %{"Dhcp6" => %{"subnet6" => [%{"pd-pools" => pools}]}} = JSON.decode!(bytes)
+
+    case pools do
+      [] ->
+        nil
+
+      [%{"prefix" => ip, "prefix-len" => width}] ->
+        {base, _, base, _} = IPv6.network(ip <> "/" <> Integer.to_string(width))
+    end
+  end
+
+  defp disjoint?(nil, _), do: true
+  defp disjoint?(pool, address), do: not IPv6.overlap?(pool, IPv6.network(address <> "/64"))
+
   @doc false
   def compatible_dhcp?(store, xml) do
     Enum.all?(~w(dnsmasq kea kea6 radvd), fn name ->
@@ -405,7 +508,7 @@ defmodule GaoSense.Configd.ProfileDeploy do
 
       case journal(sub) do
         {:ok, "", nil} -> true
-        {:ok, active, nil} -> GaoSense.Configd.ProfileStore.reproducible?(sub, xml, active)
+        {:ok, active, nil} -> ProfileStore.reproducible?(sub, xml, active)
         _ -> false
       end
     end)

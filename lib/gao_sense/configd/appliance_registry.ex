@@ -56,19 +56,19 @@ defmodule GaoSense.Configd.ApplianceRegistry do
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"system.ssl.ciphers", :partial, :lookup,
+      {"system.ssl.ciphers", :native, :lookup,
        %{
          "command" => "/usr/local/opnsense/scripts/system/ssl_ciphers.py",
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"system.ssl.ciphers-keyval", :partial, :lookup,
+      {"system.ssl.ciphers-keyval", :native, :lookup,
        %{
          "command" => "/usr/local/opnsense/scripts/system/ssl_ciphers.py",
          "parameters" => "--filter %s --format key_value",
          "type" => "script_output"
        }},
-      {"system.tls.groups", :partial, :lookup,
+      {"system.tls.groups", :native, :lookup,
        %{
          "command" => "/usr/local/opnsense/scripts/system/tls_groups.py",
          "parameters" => "",
@@ -100,7 +100,7 @@ defmodule GaoSense.Configd.ApplianceRegistry do
          "parameters" => "%s",
          "type" => "script_output"
        }},
-      {"system.diag.activity", :local, :filter,
+      {"system.diag.activity", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/system/activity.py",
          "parameters" => "%s",

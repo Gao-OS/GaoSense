@@ -87,6 +87,7 @@ defmodule GaoSense.Configd.Filter do
     with %{handler: handler, mode: mode}
          when handler in [
                 :filter,
+                :impact_review,
                 :published,
                 :firmware_cache,
                 :review,
@@ -110,7 +111,10 @@ defmodule GaoSense.Configd.Filter do
          ^mode <- Actions.mode(name, definitions[name]) do
       value =
         case handler do
-          :filter when name == "filter.list.non_mvc_rules" and args == [] ->
+          :impact_review ->
+            GaoSense.Configd.ImpactReview.dispatch(name, args, probe)
+
+          :published when name == "filter.list.non_mvc_rules" and args == [] ->
             if definitions[name].options["cache_ttl"] == "60" do
               # Stock 26.7 runs PHP plugins at query time and has no
               # rules_internal.json. Only return the static XML projection.
@@ -142,6 +146,10 @@ defmodule GaoSense.Configd.Filter do
 
           :published
           when name in ~w(ipsec.list.sad ipsec.get.swanctl monit.fetch openvpn.connections) ->
+            GaoSense.Configd.ReportRead.dispatch(name, args, probe)
+
+          :published
+          when name in ~w(unbound.qstats.clients unbound.qstats.details unbound.qstats.query unbound.qstats.rolling unbound.qstats.totals) ->
             GaoSense.Configd.ReportRead.dispatch(name, args, probe)
 
           :report ->

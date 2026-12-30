@@ -243,6 +243,29 @@ active
 wait "$changed_listener"
 control cancel "$ticket"
 active
+# Persist just the aliases. Replacing the private library must leave live
+# PF and the confirmed program untouched until a separate timed trial.
+old_catalog=$(control alias_read | sed -n 's/.*"sha256":"\([0-9a-f]*\)".*/\1/p')
+test "${#old_catalog}" -eq 64
+catalog=$(sed -n '/^  "aliases": \[/,/^  \],/p' "$alias_plan" |
+    sed '1s/^  "aliases": //;$s/,$//;s/"8443"/"8445"/')
+printf '%s\n' "$catalog" | control alias_save "$old_catalog" | grep -qF '"revision":1'
+test "$(stat -f '%u:%Lp' "$archive/aliases.json")" = 0:600
+if printf '[]\n' | control alias_save "$old_catalog"; then exit 1; fi
+active
+alias_sha=$(control alias_plan | sed -n 's/.*"sha256":"\([0-9a-f]*\)".*/\1/p')
+test "${#alias_sha}" -eq 64
+trial alias_trial 3 "$alias_sha"
+if forwarded; then diagnose; fi
+jexec "$lan" nc -4 -d -l 8445 >/dev/null &
+changed_listener=$!
+sleep 1
+active
+wait "$changed_listener"
+control cancel "$ticket"
+active
+control policy_current | grep -qF "$first"
+echo "Verified independent alias storage, stale refusal and linked port refresh rollback"
 trial restore 3
 control confirm "$ticket"
 original
@@ -278,6 +301,6 @@ control status | grep -qF '"revision":6'
 jexec "$gw" "$rc" onestop
 mv "$run" "$run.completed-pf-$$"
 cmp /conf/config.xml opnsense-fixtures/src/etc/config.xml.sample
-rm "$archive/confirmed" "$marker"
+rm "$archive/confirmed" "$archive/aliases.json" "$marker"
 rmdir "$archive" "$dir"
 echo "Verified PF filter, outbound NAT, port forward, cancellation and snapshot restore"

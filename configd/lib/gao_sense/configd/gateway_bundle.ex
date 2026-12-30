@@ -13,7 +13,8 @@ defmodule GaoSense.Configd.GatewayBundle do
     PFAnchor,
     PFCheckpoint,
     PFPreviewCLI,
-    ProfileDeploy
+    ProfileDeploy,
+    ProfileGroups
   }
 
   import PFPreviewCLI, only: [digest: 1]
@@ -39,7 +40,6 @@ defmodule GaoSense.Configd.GatewayBundle do
     "vip-delete" => "interface.vip.configure"
   }
 
-  @groups [[], ["unbound"], ["kea"], ["dnsmasq"], ["unbound", "dnsmasq"], ["unbound", "kea"]]
   defp hash?(value), do: is_binary(value) and Regex.match?(~r/\A[0-9a-f]{64}\z/, value)
 
   def validate(
@@ -54,7 +54,7 @@ defmodule GaoSense.Configd.GatewayBundle do
           "publishing" => publishing
         } = op
       )
-      when map_size(op) == 8 and is_boolean(publishing) and is_list(refs) and length(refs) <= 2 do
+      when map_size(op) == 8 and is_boolean(publishing) and is_list(refs) and length(refs) <= 3 do
     with true <- before != next and Enum.all?([before, next, sha], &hash?/1),
          :ok <- NetworkBatch.validate(ops),
          true <- is_nil(pf) or PFAnchor.validate(pf) == :ok,
@@ -63,7 +63,7 @@ defmodule GaoSense.Configd.GatewayBundle do
              [_, old, new] -> old != new and hash?(old) and hash?(new)
              _ -> false
            end),
-         true <- Enum.map(refs, &hd/1) in @groups do
+         true <- ProfileGroups.bundle?(Enum.map(refs, &hd/1)) do
       :ok
     else
       _ -> {:error, :invalid_parameters}
@@ -76,7 +76,8 @@ defmodule GaoSense.Configd.GatewayBundle do
     with {:ok, input} <- GaoSense.Configd.PFPlan.decode(data),
          %{"network" => network, "policy" => policy, "services" => names} = input
          when map_size(input) == 3 and is_list(network) and length(network) in 1..8 and
-                (is_map(policy) or is_nil(policy)) and names in @groups <- input,
+                (is_map(policy) or is_nil(policy)) <- input,
+         true <- ProfileGroups.bundle?(names),
          :ok <- authorize(s, network, policy),
          {:ok, xml} <- NetworkConfig.snapshot(s.source),
          {:ok, ops, candidate} <- NetworkBatch.prepare(s.network, network, xml),
@@ -190,13 +191,15 @@ defmodule GaoSense.Configd.GatewayBundle do
          do: s.firewall.apply(policy)
   end
 
-  # A new VIP or next hop must not take an address still being leased by
-  # an already committed profile, even when no new DHCP draft is selected.
+  # A VIP or next hop cannot take an address from an active lease pool.
+  # A static route also cannot occupy a delegated prefix. Check committed
+  # profiles even when this bundle contains no new DHCP draft.
   defp compatible?(s, ops, candidate) do
     not reserves?(ops) or ProfileDeploy.compatible_dhcp?(s.profiles, candidate)
   end
 
-  defp reserves?(ops), do: Enum.any?(ops, &(&1["action"] in ~w(vip-add gateway-add gateway6-add)))
+  defp reserves?(ops),
+    do: Enum.any?(ops, &(&1["action"] in ~w(vip-add gateway-add gateway6-add route6-add)))
 
   defp compatible_now?(s, op, xml) do
     ops = op["network"]

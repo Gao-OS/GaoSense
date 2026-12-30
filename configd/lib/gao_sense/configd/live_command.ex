@@ -2,7 +2,7 @@ defmodule GaoSense.Configd.LiveCommand do
   @moduledoc false
   # Closed vocabulary for the optional profile adapters. Do not take program
   # names or flags from the edit protocol, the action catalogue or the XML.
-  alias GaoSense.Configd.{Import, Limited, Services}
+  alias GaoSense.Configd.{Actions, Import, Limited, Services}
   import Bitwise, only: [band: 2]
 
   @helper "/usr/local/libexec/gaosense-unbound"
@@ -13,11 +13,20 @@ defmodule GaoSense.Configd.LiveCommand do
   def authorized(name)
       when name in ~w(unbound.restart kea.start kea.restart radvd.start radvd.restart) do
     with {:ok, all} <- Import.inventory(@defs),
-         true <- Services.authorized?(name, all[name]) do
+         true <- authorized?(name, all) do
       :ok
     else
       _ -> {:error, :denied}
     end
+  end
+
+  # Starting a private RA service loads a complete generated configuration.
+  # Require the installed configuration contract as well as the rc action.
+  @doc false
+  def authorized?(name, all) do
+    Services.authorized?(name, all[name]) and
+      (name not in ~w(radvd.start radvd.restart) or
+         Actions.mode("radvd.configure", all["radvd.configure"]) == :local)
   end
 
   def run(:unbound_group), do: execute("/usr/bin/id", ["-g", "unbound"], "2")

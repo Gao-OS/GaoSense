@@ -55,15 +55,19 @@ All screenshots use sample data.
 
 ## OPNsense compatibility
 
-Version 0.17.0 adds opt-in [Kea DHCPv6 and Router Advertisement
-deployment](docs/service-ipv6.md), recovery and [lease-driven routes for
-downstream routers](docs/delegated-prefixes.md). The [packet lab](test/profiles)
-exercises both daemons on an isolated link. The watchdog also retains
-[up to eight managed firewall versions](docs/policy-history.md).
-Back up the previous checkpoint before the first 0.17 confirmation.
-The [Live button](configd#live-report-reads) lets an authorized operator
-query 17 PF, policy and Unbound actions on demand. The ordinary Configd
-listener continues to read short-lived reports for those actions.
+Version 0.18.0 adds a [WAN DHCPv6-PD client](docs/wan-prefix.md)
+that assigns and renumbers one LAN /64 under a bounded kernel lifetime.
+Separately, a static IPv6 segment can use a single trial for an
+[IPv6 route, Unbound, Kea6 and radvd](docs/service-ipv6.md). A deployed
+Kea6 service can also install [downstream routes](docs/delegated-prefixes.md).
+The [packet lab](test/profiles) exercises both IPv6 daemons on an isolated link.
+
+The watchdog retains [up to eight managed firewall versions](docs/policy-history.md).
+Save aliases separately, inspect their filter and NAT dependencies and
+trial a refresh using the current policy. Keep a backup before migrating
+a 0.16 checkpoint. The [Live button](configd#live-report-reads) lets an
+authorized operator query 21 PF, policy and Unbound actions on demand.
+The ordinary listener reads short-lived reports for these actions.
 
 The [firewall editor](docs/images/policy-translations.png) tracks alias
 references through SNAT, redirects and filter rules. Review a single
@@ -97,7 +101,7 @@ and restores up to 16 previous
 Saving a profile leaves the running service untouched.
 
 With [root opt-in for each service](opnsense/sysutils/gaosense#coordinated-deployment),
-the watchdog can deploy Unbound and one DHCPv4 provider together under one
+the watchdog can deploy Unbound with a DHCPv4 provider or with Kea6 and radvd under one
 approval. It checks DNS answers and DHCP service health, and restores the
 previous versions in reverse order on failure. Standalone Kea requires
 exclusive DHCPv4 ownership. Dnsmasq uses a managed include.
@@ -128,19 +132,20 @@ Rerun `gaosense-import` after upgrading to refresh the classification of existin
 
 | [Pinned baseline](docs/action-migration.md) | Count | Scope |
 | --- | ---: | --- |
-| Native | 120 | Includes 36 [operator-published reports](opnsense/sysutils/gaosense#operator-published-reports) and three firmware cache reads. Also covers lease, IDS, NetFlow and PF data, firmware metadata, NTP and RRD reads, IDS rulesets, SSH algorithm inventory, diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
-| Partial | 34 | Socket counts, restricted arguments, single samples, catalog projection and EEx previews |
-| Local CLI | 181 | 43 service operations, 19 local reads, 112 previews and 7 gateway operations |
-| Catalog only | 31 | Browse definitions without execution |
+| Native | 140 | Includes 51 [operator-published reports](opnsense/sysutils/gaosense#operator-published-reports) and three firmware cache reads. Also covers lease, IDS, NetFlow and PF data, firmware metadata, NTP and RRD reads, IDS rulesets, SSH algorithm inventory, diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
+| Partial | 29 | Socket counts, restricted arguments, single samples, catalog projection and EEx previews |
+| Local CLI | 181 | 43 service operations, 4 local reads, 127 previews and 7 gateway operations |
+| Catalog only | 16 | Browse definitions without execution |
 
-335 of 366 baseline actions have handlers (91.5%). The 112 local previews
-show impact without applying changes. Local CLI counts privileged
+350 of 366 baseline actions have handlers (95.6%). The 127 local previews
+show impact without applying changes. Six also gate selected live operations
+through the watchdog. Coverage includes partial implementations and previews. Local CLI counts privileged
 operations, including the subset also available through Web approvals.
 CI checks all 366 definitions and the [migration report](docs/action-migration.md).
 A [separate check](test/release_actions.exs) compares the [26.7 core tag](https://github.com/opnsense/core/tree/821598263289e177b40971600f06f5a91d9faef3/src/opnsense/service/conf/actions.d).
 Its inventory includes 352 entries in `actions.d` and seven in the parent
-`actions_service.conf`. Of those 359 definitions, 327 match handlers
-(114 native, 34 partial, 179 local). Eight registered names are absent from that release.
+`actions_service.conf`. Of those 359 definitions, 337 match handlers
+(134 native, 29 partial, 174 local). Thirteen registered names are absent from that release.
 Installed plugins and updates can change the on-device totals. The boot lab
 prints aggregate counts from the installed files.
 The [local operator tools](opnsense/sysutils/gaosense#local-operator-commands)

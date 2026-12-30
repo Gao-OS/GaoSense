@@ -27,7 +27,7 @@ kernel data or legacy output compatibility.
 | `system.cpu.stream` | No argument or `1`. Returns one CPU sample over one second. No open stream. |
 | `system.sysctl.values`, `system.sysctl.gather` | Select a comma-separated subset of the 11 [permitted fields](lib/gao_sense/configd/system_info.ex), or gather all 11 with no arguments |
 | `system.list.shells`, `system.list.locales`, `system.list.timezones` | Login shells, 26.7 locale IDs with English display names, or installed regional time zones |
-| `system.openssl.version`, `system.ssl.ciphers`, `system.ssl.ciphers-keyval`, `system.tls.groups` | Installed OpenSSL version, cipher IDs, cipher names with optional `TLSv1.3` or `pre-TLSv1.3` selection, or EC curve names |
+| `system.openssl.version`, `system.ssl.ciphers`, `system.ssl.ciphers-keyval`, `system.tls.groups` | Installed OpenSSL version, cipher IDs, properties and locally installed RFC labels, cipher names with optional `TLSv1.3` or `pre-TLSv1.3` selection, or the seven core groups plus local EC curves |
 | `interface.show.interfaces`, `interface.show.memory`, `system.show.mbuf` | Sampled RX/TX bytes per link and network buffer counts |
 | `interface.address`, `interface.list.ifconfig`, `interface.list.stats` | Optional kernel interface name or imported logical ID. Address defaults to configured assignments. |
 | `interface.routes.list`, `interface.list.arp`, `interface.list.ndp` | Local numeric tables. Optional `-n` for routes or `json` for neighbors. No reverse lookups. |
@@ -39,7 +39,7 @@ kernel data or legacy output compatibility.
 | `interface.show.sockets`, `interface.dump.sockstat` | Protocol counts limited to visible kernel sockets or descriptors. Peer addresses, ports and processes are omitted. |
 | `interface.settings.gen_duid` | Preview DUIDs for a local MAC or an IPv4 neighbor already in the ARP table. No client file is installed. |
 | `services.list` | Independent of import. Discover installed programs from the fixed registry. Operations describe capabilities, subject to definition checks. |
-| `*.status` for eight [registered names](../docs/action-migration.md#native-120) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
+| `*.status` for eight [registered names](../docs/action-migration.md#native-140) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
 | `captiveportal.status`, `ipsec.status`, `netflow.aggregate.status`, `radvd.status`, `unbound.status` | Check the service PID and kernel process name. Missing processes under restricted visibility return unknown. The listener never opens Unbound's control channel. |
 | `ntpd.status`, `health.fetch NAME`, `ids.list.alertlogs` | Numeric NTP peer view, an hour of RRD averages for one exact report name, or file sizes and timestamps for Suricata alert logs. No alert contents. |
 | `firmware.local`, `firmware.health` | Local package metadata, or installed core version comparison and package locks. No update or integrity scan. |
@@ -55,15 +55,15 @@ kernel data or legacy output compatibility.
 | `firmware.license PACKAGE` | Up to 16 readable installed license files from the package metadata. No online lookups. |
 | `firmware.remote [PACKAGE]`, `firmware.tiers [PACKAGE]` | Cached package versions and origins or numeric tier annotations. Select one exact package on large repositories. No update or mirror access. |
 | `firmware.check`, `firmware.connection`, `firmware.probe` | Use retained firmware state. No network check or mirror access. |
-| [Published reports](lib/gao_sense/configd/published.ex) | 36 [report actions](../docs/action-migration.md#optional-report-snapshots) from a root export or the [optional gateway sampler](#report-sampler). Check `sampled_at` (Unix milliseconds) and `origin`. Samples expire after 30 seconds, except `policy` at five minutes. See [operator instructions](../opnsense/sysutils/gaosense#operator-published-reports). |
+| [Published reports](lib/gao_sense/configd/published.ex) | 51 [report actions](../docs/action-migration.md#optional-report-snapshots) from a root export or the [optional gateway sampler](#report-sampler). Check `sampled_at` (Unix milliseconds) and `origin`. Samples expire after 30 seconds, except `policy` at five minutes. See [operator instructions](../opnsense/sysutils/gaosense#operator-published-reports). |
 | [Passive reports](lib/gao_sense/configd/passive.ex) | Twenty local reads also run under Configd. Kea uses readable memfile CSVs, never the control socket. Dnsmasq returns only expiry and address. Job, NAT, PF, IDS, portal and NetFlow summaries require access under the daemon UID. A private or missing source returns unavailable. Keep the original permissions. |
 | `health.list`, `system.list.nameservers` | Installed RRD names and topics or numeric resolver addresses from resolv.conf. No report data, gateway mapping or search domains. |
 | `zfs.snapshot.supported`, `system.sensors` | Root filesystem ZFS support or sorted temperature sensor names. Also available through the operator CLI. |
 | `configd.lookup`, `configd.actions` | Look up a dotted or space-separated name, or list the sanitized catalog with no argument or `json` |
 | `dnsmasq.list.dhcp_options`, `dnsmasq.list.dhcp_options6`, `kea.list.dhcp_options`, `kea.list.dhcp_options6` | Installed IANA DHCP option catalogs for IPv4 and IPv6. Dnsmasq also merges its own help output. |
 | `hostwatch.dump`, `hostwatch.dump_full` | Current passive ARP/NDP neighbors. The full view also adds vendor names. No archived discovery data. |
-| `filter.list.diverts`, `filter.geoip.stats` | Divert targets or aggregate GeoIP counts |
-| `interface.capture.macinfo`, `interface.list.macdb` | Local neighbor and vendor lookup, or one page of MAC vendors |
+| `filter.list.diverts`, `filter.geoip.stats` | Divert targets or GeoIP counts with optional timestamp and CSV basenames |
+| `interface.capture.macinfo`, `interface.list.macdb` | Local neighbor and vendor lookup, or the sorted MAC vendor index in pages of 100. Pass `next` as a decimal offset and restart if `sha256` changes between pages. |
 | `template.list`, `template.reload`, `template.cleanup` | List supported namespaces, stage an EEx preview or remove one private preview. |
 
 The [registry](../lib/gao_sense/configd/action_registry.ex) fixes the set
@@ -211,12 +211,27 @@ WireGuard reports contain per-device aggregates and interface settings only.
 IPsec leases expose per-pool counts. SPD and VTI rows omit tunnel and selector
 addresses. Configured names and XML policy fields may still identify networks. Review group membership before enabling publication.
 
+Use the following optional groups after reviewing what is visible to both service users.
+
+| Group | Ordinary listener scope |
+| --- | --- |
+| `activity` | CPU rank, CPU percentage and resident memory for up to 100 processes. Names and PIDs stay private. |
+| `events` | Counts by numeric facility and severity for 50 recent system events or a one-second sample. The text view uses tab-separated numbers. No raw messages or process identities. |
+| `queries` | One offline DNS export. Counts, 100 recent event outcomes, five-minute client distribution and totals, and the top 100 clients by volume with a per-sample rank only. No address, name or permanent identifier. |
+| `states` | PF state measurements and top 20 by bytes from the same sample. No connection addresses. |
+| `tables` | **All PF table names and addresses**, up to 16 tables and 4,096 entries. `filter.list.table` takes an optional exact name. `filter.find_table_references` takes an optional numeric address and checks longest prefixes and exclusions within each table. Without a parameter these return the forward or reverse index. |
+| `internal`, `fingerprints` | Selected generated rule fields or legacy XML on 26.7, and loaded PF operating system fingerprints. |
+
+The nine upstream actions behind `activity`, `events` and `queries` retain their
+strict action matching and root-only collection. Their ordinary socket views
+read only the explicitly published summaries. They have no direct live path.
+
 ### Live report reads
 
 With [Web approvals](../opnsense/sysutils/gaosense) enabled, select **Live**
-on a **Monitor → OPNsense snapshot** action in the `pf`, `policy` or `unbound`
-group. The selected group must be enabled in the report marker. Enter the
-change password once for each read. The 17 eligible actions query one live
+on a **Monitor → OPNsense snapshot** action in the `pf`, `policy`, `unbound`, `states`,
+`internal` or `fingerprints` group. The selected group must be enabled in the report marker. Enter the
+change password once for each read. The 21 eligible actions query one live
 projection through the separate edit socket. Results have origin `live`.
 The action must match the installed definition before and after collection.
 The current XML can differ from the last import. Reimport to update the
@@ -230,7 +245,7 @@ The gateway writer does not wait for these probes.
 
 ### Maintenance previews
 
-Use `gaosense-filter ACTION [ARG]` locally as root. These 97 previews set
+Use `gaosense-filter ACTION [ARG]` locally as root. These 112 previews set
 `preview` to true. They take no locks, change no live state and never
 return an apply ticket. They cannot establish whether an operation will
 succeed. Recheck on the appliance before making any independent change.
@@ -268,14 +283,32 @@ handles 15 of these operations. Only `system.clear.log` accepts an argument.
 | `syslog.archive`, `syslog.reset`, `system.clear.log NAME` | Log retention and file sizes for system, filter, dhcpd, resolver, routing and vpn. Use one of these six names for `system.clear.log`. |
 | `netflow.flush`, `ipfw.flush`, `system.trust.crl` | Flow database and log sizes, mutable IPFW counters, or CRL references and revocations |
 
+These 15 [local impact reviews](lib/gao_sense/configd/impact_review.ex)
+are included. Each argument is a single string. The session results exclude
+client identities. They do not issue changes, grant access or terminate sessions.
+
+| Action | Input and impact |
+| --- | --- |
+| `plugins.configure.dns`, `plugins.configure.dhcp` | Configured core providers, DNS hosts, DHCP ranges and Kea subnet totals |
+| `interface.ppp.configure ID`, `interface.legacy.apply` | WAN, LAN or OPT assignment in lowercase. Check PPP parents and whether CARP needs review. The legacy preview reads marker size only and flags a pending PF reload and GUI restart. |
+| `auth.ldap.cleanup` | Configured sync sources and automation account count. Deletion eligibility is unknown without external provider verification. |
+| `system.remote.backup [DELAY]` | Maximum random delay in seconds up to 86,400, XML size and candidate provider files. No provider code or uploads. |
+| `system.event.config_changed`, `system.dismiss.status firewall` | Backup candidates, event marker presence and available hooks, or the presence and size of the PF error marker |
+| `system.ha.exec ACTION` | For `exec_sync` or `reload_templates` check the configured peer and selected section count. No XML-RPC. |
+| `openvpn.kill SERVER` | Active client count for one local server name |
+| `ipsec.saddelete CHILD`, `ipsec.spddelete DIRECTION` | Matching strongSwan child ID and installed counts, or policy counts for `in`, `out` or `fwd`. No raw key material. |
+| `captiveportal.allow`, `captiveportal.disconnect`, `captiveportal.set.session_restrictions` | Pass `ZONE,IP` as one argument. Count active sessions in the zone and matching rows, and flag duplicate or missing sessions. |
+
 Twenty [change previews](lib/gao_sense/configd/change_impact.ex) are
 included. Give one kernel device for link events or an address refresh,
 or one job UUID for diagnostic start/stop. DNS reload, blocklists, pending
 interfaces, GeoIP, alias refresh, traffic shaping, flow repair, trust stores
 and CRL maintenance take no argument. These calls only summarize local
-state. They never trigger upstream scripts or downloads.
+state. They never trigger upstream scripts or downloads. The watchdog independently
+checks `filter.refresh_aliases` before a managed alias trial and
+`interface.newipv6` for WAN prefix changes.
 
-The following entries are included in the 82 previews. Account and service
+The following entries also support previews. Account and service
 plans can flag conflicts. No hook, signal or service operation follows
 a preview. File totals cover regular files directly in the selected
 directory and exclude symlinks. They report logical bytes. Actual disk space reclaimed may differ.
@@ -309,12 +342,13 @@ do not publish configuration, remove unlisted devices, generate shell
 commands, start services or reserve a ticket. They count as local CLI
 handlers with preview scope. The separate watchdog owns live changes.
 
-Three of these same definitions also authorize bounded operations through
+Four of these same definitions also authorize bounded operations through
 [coordinated trials](../opnsense/sysutils/gaosense#gateway-bundles). Each
 name counts once, even when both paths are available.
 
 | Required definition | Watchdog bundle operations |
 | --- | --- |
+| `radvd.configure` | Deploy the reviewed private RA profile in a coordinated trial |
 | `interface.bridge.configure` | `bridge-add` and `bridge-delete` for a pair of eligible ports with existing logical assignments |
 | `interface.lagg.configure` | `lagg-add` and `lagg-delete` for two unused physical ports in failover mode, primary first |
 | `interface.vip.configure` | `vip-add` and `vip-delete` for a single on-link IPv4 /32 alias on a static interface |

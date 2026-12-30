@@ -1,6 +1,6 @@
 # os-gaosense
 
-Version 0.17.0 ships two independently supervised Elixir releases for an
+Version 0.18.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. All services are disabled on first install.
 
 | rc.d service | Runs as | Role |
@@ -117,7 +117,7 @@ persistent on your appliance before relying on them across reboots.
 
 ### Native import
 
-After upgrading to 0.17.0, refresh the snapshot. Twenty existing actions
+After upgrading to 0.18.0, refresh the snapshot. Twenty existing actions
 now have native read handlers. Fifteen more definitions have local previews. A catalog saved with their old classifications
 will fail validation until refreshed.
 
@@ -147,9 +147,9 @@ package removal along with the monitor settings.
 #### Operator-published reports
 
 After import, root can run `gaosense-filter publish GROUP` to collect
-one of the [17 supported groups](../../../docs/action-migration.md).
+one of the [24 supported groups](../../../docs/action-migration.md).
 Each needs matching action definitions and local data sources. The
-ordinary socket cannot initiate collection. The 36 report actions accept
+ordinary socket cannot initiate collection. The 51 report actions accept
 samples up to 30 seconds old, or 300 seconds for the XML policy group.
 Use local read commands for a fresh query. Check the sample time and
 reimport and republish after configuration changes.
@@ -162,9 +162,12 @@ cycle every ten seconds and allows two concurrent jobs with a four-second
 timeout per job. Remove the group to stop sampling it, then remove its
 `/var/run/gaosense-reports-GROUP.json` to withdraw the last sample.
 The service group can read these files (0640). Package removal clears them.
+Before enabling any group, check the [projected fields](../../../configd#report-sampler).
+The optional `tables` group publishes all names and addresses in the sampled PF tables.
+The `activity`, `events` and `queries` groups publish de-identified measurements only.
 
 With [Web approvals](#web-approvals) enabled, the **Live** button can also
-query 17 actions from the `pf`, `policy` and `unbound` groups on demand.
+query 21 actions from the `pf`, `policy`, `unbound`, `states`, `internal` and `fingerprints` groups on demand.
 Provide the operator password per read and enable the selected group in the
 same root-owned marker. A failed [live read](../../../configd#live-report-reads)
 reports an error and leaves the shared report untouched.
@@ -440,8 +443,10 @@ In **Changes → Network**, add one to eight operations in execution order.
 **Deployment** shows the interface topology and ordered operations. Optionally
 include the current **Firewall** draft and saved service profiles. A PF change
 requires [persistent managed policy](#persistent-managed-policy). Each service
-needs its own [live marker](#coordinated-deployment). The supported combinations
-are Unbound, Dnsmasq, Kea or Unbound followed by either DHCPv4 provider.
+needs its own [live marker](#coordinated-deployment). Use Unbound, Dnsmasq,
+Kea DHCPv4 or Unbound followed by either DHCPv4 provider. [IPv6 trials](../../../docs/service-ipv6.md#joint-deployment)
+accept Kea6 alone, SLAAC advertisements alone, or Kea6 followed by managed
+or assisted advertisements, optionally preceded by Unbound.
 
 The same request can be prepared as a local JSON file. Replace the example
 values with a verified LAN, unused VLAN ID and reachable router. Use a
@@ -563,7 +568,7 @@ replaces the entire selected private profile.
 
 For `kea6` and `radvd`, publish private files first. Enable each
 [deployment](../../../docs/service-ipv6.md#deploying-independent-ipv6-services)
-separately and check the live service before proceeding. To install routes
+separately and check the live services after activation. To install routes
 for downstream delegations, [bind the downstream routers](../../../docs/delegated-prefixes.md)
 and verify `gaosense-gateway pd_status`. ISP prefix acquisition stays outside
 the gateway.
@@ -634,14 +639,15 @@ gaosense-gateway batch_deploy unbound dnsmasq "$reviewed_sha256"
 rm unbound/enable-live dnsmasq/enable-live
 ```
 
-The other valid pair is `unbound kea`, with `kea-v1` in `kea/enable-live`
-and the exclusive setup below. Both drafts must differ from the live
-versions. For a single change use `profile_preview NAME` followed by
+For standalone DHCPv4 use `unbound kea`, with `kea-v1` in `kea/enable-live`
+and the exclusive setup below. The IPv6 groups are `kea6 radvd` and
+`unbound kea6 radvd`. Follow the [IPv6 prerequisites](../../../docs/service-ipv6.md#joint-deployment).
+Each draft must differ from its live version. For a single change use `profile_preview NAME` followed by
 `profile_deploy NAME SHA256`. Web operators can use **Manage → Versions**.
 Check the previous and proposed versions before approving either flow.
 
-The watchdog checks both services before it changes either. DNS goes
-first and is checked again after DHCP. A client can briefly see a mixed
+The watchdog checks the entire group before changing any service. DNS goes
+first and is checked again after DHCP. RA starts last. A client can briefly see a mixed
 configuration. The shared `transaction.json` records the undo order before
 each change. Failure or a watchdog restart with an open transaction triggers
 restoration in reverse order. `rolled_back` leaves the private drafts
@@ -778,6 +784,8 @@ the lab. The ordinary Configd listener cannot issue edits.
 | `persist REV vlan-add PARENT TAG` or `persist REV vlan-delete PARENT TAG` | Create or remove one managed, down, unassigned `vlan0.TAG` device |
 | `persist REV route-add PREFIX IP` or `persist REV route-delete PREFIX IP` | Add or remove a managed IPv4 network route via an existing enabled on-link gateway |
 | `bundle_plan REV` and `bundle_trial REV SHA256` | Review and stage a [gateway bundle](#gateway-bundles) from standard input |
+| `alias_read` or `alias_save SHA256` | Inspect the [private alias library](../../../docs/policy-history.md#independent-alias-library) or replace it from a JSON array on stdin |
+| `alias_plan` or `alias_trial REV SHA256` | Review or trial the complete saved alias set against the current portable policy |
 | `policy_current` | Reopen a confirmed portable policy after checking the current XML |
 | `policy_history` or `policy_version SHA256` | List up to eight confirmed versions or reopen one [portable plan](../../../docs/policy-history.md) |
 | `policy_trial REV SHA256` | Recompile and trial a retained plan with the current gateway revision |

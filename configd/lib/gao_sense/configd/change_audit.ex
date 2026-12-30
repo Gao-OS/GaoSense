@@ -43,7 +43,7 @@ defmodule GaoSense.Configd.ChangeAudit do
       events =
         for %{"action" => action, "target" => target} = row <- rows,
             action in ~w(profile.publish profile.restore profile.deploy profile.rollback profile.batch),
-            target in ~w(unbound dnsmasq kea kea6 radvd unbound.dnsmasq unbound.kea),
+            target in ~w(unbound dnsmasq kea kea6 radvd unbound.dnsmasq unbound.kea kea6.radvd unbound.kea6.radvd),
             do: Map.take(row, ~w(seq time action target outcome))
 
       {:ok, Enum.take(events, 16)}

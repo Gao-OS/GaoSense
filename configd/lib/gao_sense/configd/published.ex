@@ -6,7 +6,7 @@ defmodule GaoSense.Configd.Published do
   """
   alias GaoSense.Configd.{Actions, Filter, Import, Inspection}
 
-  alias GaoSense.Configd.ReportGroups
+  alias GaoSense.Configd.{ReportGroups, ReportProjection}
   @groups ReportGroups.groups()
   @bytes 2_097_152
   @report_bytes 524_288
@@ -82,17 +82,26 @@ defmodule GaoSense.Configd.Published do
     source = source(group, probe, xml)
 
     reports =
-      Map.new(names, fn name ->
-        case Filter.invoke(name, [], definitions, source) do
-          {:ok, value} ->
-            report = project(name, value)
-            if byte_size(JSON.encode!(report)) > @report_bytes, do: throw(:too_large)
-            {name, report}
+      if group in ~w(queries tables) do
+        ReportProjection.collect(group, source)
+      else
+        Map.new(names, fn name ->
+          # Derive the text report from typed events. Do not parse or
+          # include a formatted log line in the shared file.
+          lookup = if name == "system.diag.log_stream", do: "system.diag.log", else: name
 
-          {:error, code} ->
-            throw(code)
-        end
-      end)
+          case Filter.invoke(lookup, [], definitions, source) do
+            {:ok, value} -> {name, project(name, value)}
+            {:error, code} -> throw(code)
+          end
+        end)
+      end
+
+    true = Enum.sort(Map.keys(reports)) == Enum.sort(names)
+
+    for {_, report} <- reports do
+      if byte_size(JSON.encode!(report)) > @report_bytes, do: throw(:too_large)
+    end
 
     unless probe.(:xml) == xml and generation.() == before, do: throw(:unavailable)
     bytes = JSON.encode!([2, origin, group, sampled_at, before, Import.xml_id(xml), reports])
@@ -122,6 +131,20 @@ defmodule GaoSense.Configd.Published do
       )
 
     &Map.fetch!(answers, &1)
+  end
+
+  defp source("states", probe, _) do
+    data = probe.(~w(-v -s states))
+    fn ~w(-v -s states) -> data end
+  end
+
+  defp source("events", probe, _) do
+    tail = probe.({:log, :system, :last})
+
+    fn
+      {:log, :system, :last} -> tail
+      {:log, :system, :live} -> probe.({:log, :system, :live})
+    end
   end
 
   defp source("policy", _, xml), do: fn :xml -> xml end
@@ -192,23 +215,50 @@ defmodule GaoSense.Configd.Published do
   defp project("ipsec.list.legacy_vti", rows),
     do: Enum.map(rows, &Map.take(&1, [:ikeid, :reqid, :interface]))
 
+  defp project("system.diag.activity", rows), do: ReportProjection.activity(rows)
+  defp project("system.diag.log", data), do: %{counts: ReportProjection.events(data.rows)}
+
+  defp project("system.diag.log_live", data),
+    do: %{interval_ms: data.interval_ms, counts: ReportProjection.events(data.rows)}
+
+  defp project("system.diag.log_stream", data) do
+    entries = ReportProjection.events(data.rows)
+    %{text: Enum.map_join(entries, "\n", &"#{&1.facility}\t#{&1.severity}\t#{&1.count}")}
+  end
+
   defp project(_, value), do: value
 
-  def invoke(name, [], imported_at, identity) do
+  def invoke(name, args, imported_at, identity) do
+    if ReportProjection.valid?(name, args) do
+      fetch(name, args, imported_at, identity)
+    else
+      {:error, :invalid_parameters}
+    end
+  end
+
+  defp fetch(name, args, imported_at, identity) do
     group = ReportGroups.group(name)
     file = path(group)
     {:ok, %{type: :regular, uid: 0, mode: mode}} = File.lstat(file)
     true = Bitwise.band(mode, 0o7777) == 0o640
     bytes = Inspection.regular(file, true)
 
-    decode(bytes, name, imported_at, identity, generation(), System.system_time(:millisecond))
+    with {:ok, sample} <-
+           decode(
+             bytes,
+             name,
+             imported_at,
+             identity,
+             generation(),
+             System.system_time(:millisecond)
+           ) do
+      ReportProjection.select(name, args, sample)
+    end
   rescue
     _ -> {:error, :unavailable}
   catch
     _ -> {:error, :unavailable}
   end
-
-  def invoke(_, _, _, _), do: {:error, :invalid_parameters}
 
   @doc false
   def decode(bytes, name, imported_at, identity, current, now) do

@@ -56,10 +56,54 @@ defmodule GaoSense.Configd.QueryArchive do
 
   def report(_, _, _), do: throw(:invalid_parameters)
 
-  defp project(read, handler) do
+  # Parse the export once for all five projections. Ranks restart on every
+  # sample. No stable client identifier or arbitrary DNS type enters the file.
+  def summaries(read) do
+    rows = events(read)
+    newest = if rows != [], do: hd(rows).time
+    recent = Enum.filter(rows, &(&1.time > newest - 3600))
+    buckets = recent |> Enum.group_by(&(div(&1.time, 300) * 300)) |> Enum.sort()
+    report = fn data -> %{data: data, newest: newest, source: "duckdb-export"} end
+
+    clients =
+      for {time, entries} <- buckets do
+        sizes = entries |> Enum.frequencies_by(& &1.client) |> Map.values() |> Enum.sort(:desc)
+        %{start: time, distinct: length(sizes), busiest: Enum.take(sizes, 10)}
+      end
+
+    by_client =
+      recent
+      |> Enum.group_by(& &1.client)
+      |> Map.values()
+      |> Enum.map(&counts/1)
+      |> Enum.sort_by(&{&1.total, &1}, :desc)
+      |> Enum.take(100)
+      |> Enum.with_index(1)
+      |> Enum.map(fn {stats, rank} -> Map.put(stats, :rank, rank) end)
+
+    details =
+      for row <- Enum.take(rows, 100),
+          do: Map.take(row, [:time, :rcode, :source, :action])
+
+    rolling = for {time, entries} <- buckets, do: Map.put(counts(entries), :start, time)
+
+    %{
+      "unbound.qstats.details" => report.(details),
+      "unbound.qstats.totals" => report.(counts(rows)),
+      "unbound.qstats.rolling" => report.(rolling),
+      "unbound.qstats.query" => report.(by_client),
+      "unbound.qstats.clients" => report.(clients)
+    }
+  end
+
+  defp events(read) do
     [@header | lines] = read.({:reporting, :queries}) |> String.split("\n", trim: true)
     if length(lines) > 25_000, do: throw(:too_large)
-    rows = lines |> Enum.map(&event/1) |> Enum.sort_by(& &1.time, :desc)
+    lines |> Enum.map(&event/1) |> Enum.sort_by(& &1.time, :desc)
+  end
+
+  defp project(read, handler) do
+    rows = events(read)
 
     %{
       source: "duckdb-export",

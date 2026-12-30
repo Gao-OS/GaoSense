@@ -176,9 +176,12 @@ defmodule GaoSenseWeb.ServicePanel do
         %{"dhcp" => dhcp},
         %{assigns: %{section: "versions", profile: profile, history: %{deployable: true}}} =
           socket
-      )
-      when dhcp in ~w(kea dnsmasq) and profile in ["unbound", dhcp] do
-    {:noreply, socket |> invalidate() |> assign(review: {:batch, dhcp})}
+      ) do
+    if profile in ServicePlan.group(dhcp) do
+      {:noreply, socket |> invalidate() |> assign(review: {:batch, dhcp})}
+    else
+      {:noreply, invalidate(socket)}
+    end
   end
 
   def handle_event(
@@ -276,14 +279,14 @@ defmodule GaoSenseWeb.ServicePanel do
        do: {:ok, ["profile_deploy", service, sha]}
 
   defp request("batch_preview", %{section: "versions", review: {:batch, dhcp}, checked: nil}),
-    do: {:ok, ["batch_preview", "unbound", dhcp]}
+    do: {:ok, ["batch_preview" | ServicePlan.group(dhcp)]}
 
   defp request("batch_deploy", %{
          section: "versions",
          review: {:batch, dhcp},
          checked: %{allowed: true, digest: sha}
        }),
-       do: {:ok, ["batch_deploy", "unbound", dhcp, sha]}
+       do: {:ok, ["batch_deploy" | ServicePlan.group(dhcp)] ++ [sha]}
 
   defp request("audit", %{section: "audit"}), do: {:ok, ["audit"]}
   defp request(_, _), do: :error
@@ -369,8 +372,12 @@ defmodule GaoSenseWeb.ServicePanel do
     Poller.refresh()
     {:batch, dhcp} = socket.assigns.review
 
+    names = ServicePlan.group(dhcp)
+    label = Enum.map_join(names, " + ", &profile_label/1)
+    checks = if length(names) == 2, do: "Both", else: "All three"
+
     socket
-    |> invalidate("Deployed Unbound and #{profile_label(dhcp)}. Both health checks passed.")
+    |> invalidate("Deployed #{label}. #{checks} health checks passed.")
     |> assign(history: nil)
   end
 

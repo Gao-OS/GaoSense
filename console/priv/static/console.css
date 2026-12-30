@@ -520,6 +520,8 @@ body {
 .gs .planner .pf-usages button:not(.btn) {display:block;font-size:13px;text-align:left;overflow-wrap:anywhere}
 .gs .pf-impact {max-height:200px;overflow:auto}
 .gs .pf-impact strong {display:block;margin-bottom:4px}
+.gs #alias-library .pf-impact {overflow-wrap:anywhere}
+.gs #alias-library .pf-impact > div + div {border-top:1px solid var(--line);margin-top:8px;padding-top:8px}
 .gs .pf-resolved {display:block;padding:3px 0;font-size:13px;color:#594087}
 .gs .pf-resolved code {font-size:13px}
 .gs .planner .pf-step.nat:not(.btn) {color:#2d5380;background:#e1eaf7}

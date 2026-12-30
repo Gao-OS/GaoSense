@@ -4,9 +4,10 @@ defmodule GaoSenseWeb.EditTrial do
   one-use form nonce. Bind each request to the last server-side review.
   """
 
+  alias GaoSense.AliasCatalog
   alias GaoSenseWeb.{DriftReport, EditClient, NetworkBundle, NetworkPlan, Source}
 
-  @derive {Inspect, except: [:ticket, :bundle, :drift, :repair, :versions]}
+  @derive {Inspect, except: [:ticket, :bundle, :drift, :repair, :versions, :library]}
   defstruct [
     :nonce,
     :revision,
@@ -16,6 +17,7 @@ defmodule GaoSenseWeb.EditTrial do
     :bundle,
     :drift,
     :versions,
+    :library,
     :repair,
     :deadline,
     :working,
@@ -33,6 +35,7 @@ defmodule GaoSenseWeb.EditTrial do
         bundle: nil,
         drift: nil,
         versions: nil,
+        library: nil,
         repair: nil
     }
   end
@@ -48,7 +51,11 @@ defmodule GaoSenseWeb.EditTrial do
     with true <- a.live and a.active and a.mode == :local and Source.edits?(),
          true <- is_nil(s.working) and s.nonce == nonce,
          true <- EditClient.valid_password?(password),
-         {:ok, args, summary} <- request(decision, Map.put(a, :selected, form["version"])) do
+         {:ok, args, summary} <-
+           request(
+             decision,
+             Map.merge(a, %{selected: form["version"], replace_saved: form["replace_saved"]})
+           ) do
       next = %{s | working: decision, feedback: nil, summary: summary}
       {:ok, next, fn -> EditClient.request(password, args) end}
     else
@@ -122,6 +129,38 @@ defmodule GaoSenseWeb.EditTrial do
         _ ->
           :ignore
       end
+    end
+  end
+
+  defp request("alias_read", %{
+         section: "policy",
+         kind: "aliases",
+         candidate: nil,
+         review: nil,
+         editing: nil,
+         gate: %{durable: true}
+       }),
+       do: {:ok, ["alias_read"], nil}
+
+  defp request("alias_save", %{
+         section: "policy",
+         kind: "aliases",
+         candidate: nil,
+         review: nil,
+         editing: nil,
+         replace_saved: "yes",
+         plan: plan,
+         gate: %{
+           durable: true,
+           library: %{"sha256" => key, "revision" => revision, "aliases" => saved}
+         }
+       }) do
+    # The browser can approve only the server's current, compared draft.
+    with true <- AliasCatalog.changes(plan, saved) != [],
+         {:ok, %{"sha256" => expected}} <- AliasCatalog.snapshot(revision + 1, plan["aliases"]) do
+      {:ok, ["alias_save", key, JSON.encode!(plan["aliases"])], expected}
+    else
+      _ -> :ignore
     end
   end
 
@@ -203,6 +242,32 @@ defmodule GaoSenseWeb.EditTrial do
 
   def finish(%{working: "status"}, {:ok, %{revision: rev, durable: durable}}),
     do: %{new() | revision: rev, durable: durable}
+
+  def finish(%{working: "alias_read"} = s, {:ok, data}) do
+    if AliasCatalog.valid?(data),
+      do: %{invalidate(s) | working: nil, library: data},
+      else: new("Cannot validate the alias library. Read it again.")
+  end
+
+  def finish(%{working: "alias_save", summary: sha} = s, {:ok, %{"sha256" => sha} = data}) do
+    if AliasCatalog.valid?(data) do
+      %{
+        invalidate(s)
+        | working: nil,
+          summary: nil,
+          library: data,
+          feedback: "Alias library saved. Running policy unchanged."
+      }
+    else
+      new("Save unconfirmed. Read the alias library before retrying.")
+    end
+  end
+
+  def finish(%{working: verb}, {:error, :storage}) when verb in ~w(alias_read alias_save),
+    do: new("Alias library unavailable. Check its integrity and permissions on the gateway.")
+
+  def finish(%{working: "alias_save"}, {:error, :stale}),
+    do: new("The alias library changed. Compare it with the draft again.")
 
   def finish(%{working: "policy_history"} = s, {:ok, entries}) when is_list(entries),
     do: %{invalidate(s) | working: nil, versions: entries}

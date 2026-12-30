@@ -35,36 +35,9 @@ table = Enum.map_join(topics, "\n", fn {name, list} -> table_row.(name, list) en
 
 local = for row <- rows, ActionRegistry.support(row) == :local, do: row.name
 
-counts =
-  Enum.frequencies_by(local, fn name ->
-    case ActionRegistry.lookup(name).handler do
-      h when h in [:service, :operator_service] ->
-        :services
-
-      :gateway ->
-        :gateway
-
-      :network_preview ->
-        :network
-
-      h
-      when h in [
-             :review,
-             :transition,
-             :change_impact,
-             :package_plan,
-             :impact,
-             :vpn_plan,
-             :storage_plan,
-             :access_plan,
-             :retention_plan
-           ] ->
-        :maintenance
-
-      h when h in [:report, :filter, :interface_extra, :dnsbl] ->
-        :reads
-    end
-  end)
+counts = Enum.frequencies_by(local, &ActionRegistry.local_scope/1)
+trial_gates = Enum.filter(local, &ActionRegistry.trial_gate?/1)
+true = Enum.all?(trial_gates, &(ActionRegistry.local_scope(&1) in [:network, :maintenance]))
 
 published = for name <- matched, ActionRegistry.lookup(name).handler == :published, do: name
 ^published = ReportGroups.groups() |> Map.values() |> List.flatten() |> Enum.sort()
@@ -97,9 +70,11 @@ summary = """
   offline read. Leave its permissions unchanged. Use the operator command for a live query.
   Of the #{native} native handlers, #{native - length(published)} use ordinary local sources, including three offline firmware
   checks against the last package plan and a local license lookup. The other #{length(published)} require a recent report.
-  Their original CLI reads still work independently.
+  Their original CLI reads still work independently. The complete MAC vendor index uses
+  deterministic pages with a file digest. TLS catalogs include cipher properties, installed
+  RFC labels and the stock group list. GeoIP reports include source filenames and a timestamp when present.
 - **Partial** supports a subset of the arguments, output or effects. Template reload and cleanup affect private previews.
-  Hostwatch uses current ARP and NDP entries. TLS inventory lists the local library's reported choices.
+  Hostwatch uses current ARP and NDP entries.
   System alerts cover root disk space. Sysctl defaults exclude values derived from configuration.
   Traffic ranks interfaces over one interval. Environment reads expose locale settings only.
   HA, trust and Syslog catalogs use core options, source IDs and literal program names.
@@ -112,7 +87,10 @@ summary = """
   Bridge, LAGG and VIP also gate selected live operations through the watchdog.
   The [maintenance tools](../configd#maintenance-previews) add #{counts.maintenance} previews covering packages, storage, PF, ARP, VPN, SSH, accounts, data retention and DHCP.
   Local change previews also cover DNS, link events, pending assignments, diagnostic jobs, NetFlow,
-  alias refreshes, shaping, CARP, HA synchronization, Unbound, Web GUI restart and trust stores. They do not run hooks, fetch updates or modify the host.
+  alias refreshes, shaping, CARP, HA synchronization, Unbound, Web GUI restart and trust stores.
+  The 15 additional change reviews cover legacy interface changes, DNS and DHCP plugin impact,
+  LDAP cleanup, config hooks, backup, HA, alerts and VPN or captive portal session impact.
+  These previews do not run hooks, fetch updates or modify the host.
   Reconciliation reports cover installed and configured plugins, repository cache alignment,
   update blockers, changelog files, effective Suricata rule counts, IPFW counters and CRL references.
   Core log retention covers system, filter, dhcpd, resolver, routing and vpn. NetFlow removal
@@ -145,6 +123,14 @@ counts per pool. IPsec VTI and SPD rows omit tunnel and selector addresses.
 The resolver cache and upstream reports omit individual records and
 server addresses. For full local output, run the individual CLI action as root.
 
+The `queries`, `events` and `activity` groups are nine restricted upstream reads.
+Only root collects them. Their socket projections omit process names, PIDs, log text,
+DNS names, client addresses and stable client identifiers. They have no Live button.
+The `tables` group publishes complete PF table names and entries, including negated networks,
+for at most 16 tables and 4,096 total entries. Validate this disclosure before enabling.
+The `states` group omits endpoints. The `internal` group shows filter fields from
+generated rules or legacy XML on 26.7. No runtime plugin code runs during a read.
+
 Only opt in if the console account may see those fields, including configured names and addresses.
 Files under `/var/run/gaosense-reports-*.json` are root-owned, mode 0640, group `_gaosense`.
 A complete group replaces the previous file atomically. A failed refresh leaves the preceding
@@ -157,13 +143,14 @@ socket reads. It does not erase the files.
 ## Coverage
 
 The [26.7 compatibility test](../test/release_actions.exs) checks the release inventory independently.
-Stock 26.7 includes 327 of these handlers across 359 definitions. Eight registered names are absent.
-For 49 older signatures that omit access groups, matching requires a byte-identical upstream file.
-WireGuard restart, IDS update and IDS reload also require the stock file for their older signatures.
+Stock 26.7 includes 337 of these handlers across 359 definitions. Thirteen registered names are absent.
+For 54 older signatures that omit access groups, matching requires a byte-identical upstream file.
+WireGuard restart, IDS update, IDS reload and portal session restriction changes also require the stock file for their older signatures.
 The two-argument route deletion definition has its own strict match and the same watchdog constraints.
 
 Of #{length(rows)} baseline definitions, #{length(matched)} have a handler. The #{length(local)} local entries include #{counts.services} service operations,
-#{counts.reads} reads, #{counts.network + counts.maintenance} CLI previews and #{counts.gateway} gateway operations. Three previews also gate live bundle changes.
+#{counts.reads} reads, #{counts.network + counts.maintenance} CLI previews and #{counts.gateway} gateway operations. #{length(trial_gates)} preview definitions also check live operations.
+These cover bridge, LAGG, VIP, router advertisements, WAN prefix changes and managed alias updates.
 Each name appears once. Separate GaoSense operations such as system overview, service discovery,
 configuration trials and offline XML edits contribute zero to these totals.
 """

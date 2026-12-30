@@ -11,7 +11,11 @@ defmodule GaoSenseWeb.NetworkBundle do
     {"dnsmasq", "Dnsmasq"},
     {"kea", "Kea DHCPv4"},
     {"unbound.dnsmasq", "Unbound + Dnsmasq"},
-    {"unbound.kea", "Unbound + Kea DHCPv4"}
+    {"unbound.kea", "Unbound + Kea DHCPv4"},
+    {"kea6", "Kea DHCPv6"},
+    {"radvd", "Router advertisements · SLAAC"},
+    {"kea6.radvd", "Kea DHCPv6 + RA"},
+    {"unbound.kea6.radvd", "Unbound + Kea DHCPv6 + RA"}
   ]
 
   defstruct queue: [], include_policy: false, services: ""
@@ -270,6 +274,7 @@ defmodule GaoSenseWeb.NetworkBundle do
       })
       when is_integer(revision) and is_list(profiles) do
     %{"network" => ^rows, "policy" => source, "services" => names} = JSON.decode!(bytes)
+    true = GaoSense.Configd.ProfileGroups.bundle?(names)
     true = rev == Integer.to_string(revision) and digest?(digest)
     true = if is_nil(source), do: is_nil(policy), else: digest?(policy)
 

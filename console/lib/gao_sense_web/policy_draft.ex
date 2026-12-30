@@ -5,12 +5,6 @@ defmodule GaoSenseWeb.PolicyDraft do
   """
   alias GaoSenseWeb.NetworkPlan
 
-  @references %{
-    "rules" => ~w(source destination port),
-    "nat" => ~w(source destination target),
-    "forwards" => ~w(source port target target_port)
-  }
-
   def parse(data, interfaces) when is_binary(data) and byte_size(data) <= 65_536 do
     with {plan, nil, ""} <- JSON.decode(data, nil, object_finish: &unique_keys/2),
          {:ok, normalized} <- NetworkPlan.export(plan, interfaces) do
@@ -31,34 +25,11 @@ defmodule GaoSenseWeb.PolicyDraft do
     {object, previous}
   end
 
-  def usages(plan, name) do
-    for kind <- ~w(rules nat forwards),
-        {row, index} <- Enum.with_index(plan[kind]),
-        fields = Enum.filter(@references[kind], &(row[&1] == name)),
-        fields != [] do
-      %{kind: kind, index: index, interface: row["interface"], fields: fields}
-    end
-  end
+  defdelegate usages(plan, name), to: GaoSense.AliasCatalog
 
   def references(plan, name), do: Enum.sum(for u <- usages(plan, name), do: length(u.fields))
 
-  # Rewrite only fields that accept aliases. Other fields, e.g. protocol
-  # and action, may contain a string that is also a legal alias name.
-  def rename(plan, "aliases", index, %{"name" => name}) when is_integer(index) do
-    old = Enum.fetch!(plan["aliases"], index)["name"]
-
-    Enum.reduce(@references, plan, fn {kind, keys}, acc ->
-      Map.update!(acc, kind, fn rows ->
-        for row <- rows do
-          Enum.reduce(keys, row, fn key, r ->
-            if r[key] == old, do: Map.put(r, key, name), else: r
-          end)
-        end
-      end)
-    end)
-  end
-
-  def rename(plan, _, _, _), do: plan
+  defdelegate rename(plan, kind, index, item), to: GaoSense.AliasCatalog
 
   def suggestions(plan, interfaces, fields) do
     ipv6 = fields["family"] == "inet6"

@@ -214,7 +214,7 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "parameters" => "",
          "type" => "script_output"
        }},
-      {"system.diag.log", :local, :filter,
+      {"system.diag.log", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/syslog/queryLog.py",
          "parameters" =>
@@ -222,14 +222,14 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "type" => "script_output",
          "allowed_groups" => "wheel,wwwonly"
        }},
-      {"system.diag.log_live", :local, :filter,
+      {"system.diag.log_live", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/syslog/streamLog.py",
          "parameters" => "--offset %s --filter %s  --module %s --filename %s --severity %s",
          "type" => "stream_output",
          "allowed_groups" => "wheel,wwwonly"
        }},
-      {"system.diag.log_stream", :local, :filter,
+      {"system.diag.log_stream", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/syslog/queryLog.py",
          "parameters" =>

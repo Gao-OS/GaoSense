@@ -34,7 +34,8 @@ defmodule GaoSense.Configd.PFCheckpoint do
 
   defp check_marker(_), do: :ok
 
-  defp directory(%{dir: dir, uid: owner} = store) do
+  @doc false
+  def directory(%{dir: dir, uid: owner} = store) do
     with :ok <- check_marker(store),
          :ok <- mkdir(dir),
          {:ok, %{type: :directory, uid: ^owner, mode: mode}} <- File.lstat(dir),

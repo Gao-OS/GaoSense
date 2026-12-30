@@ -128,9 +128,12 @@ Dnsmasq profile.
 Choose **Kea DHCPv6** or **Router advertisements** to prepare and save
 separate IPv6 profiles. Use **Versions** to review and restore their private
 revisions. After a local operator [enables live deployment](service-ipv6.md#deploying-independent-ipv6-services),
-review and approve each service separately. Start DHCPv6 before advertising
-managed or assisted mode. Saving a draft leaves the running services
-unchanged. IPv6 profiles cannot be included in a network deployment.
+review either service individually or choose **Joint deployment**.
+[Deploy together](service-ipv6.md#joint-deployment) to start DHCPv6
+before advertising managed or assisted mode, optionally including Unbound.
+Service-only approval deploys immediately. To include an IPv6 gateway,
+routes or a managed PF change, review the group in **Changes → Deployment**
+for a timed network trial. Saving a draft leaves running services unchanged.
 
 For Dnsmasq or Kea DHCPv4, set **DHCP domain name** to advertise a domain such as
 `lan.example.test` to clients. Leave it empty to omit the option. Review
@@ -227,6 +230,11 @@ actual traffic.
 [Mobile filter order](images/policy-order-mobile.png) · [Firewall draft](images/policy.png) · [Mobile deployment](images/deployment-mobile.png)
 
 ### Inspecting aliases and translations
+
+With persistent policy enabled, **Aliases → Compare saved aliases** opens
+the [independent library](policy-history.md#independent-alias-library).
+Review its differences before replacing the draft aliases or saving the
+complete draft set. Only the separate PF trial changes live traffic.
 
 Choose **ICMP** for IPv4 or **ICMPv6** for IPv6. The editor keeps the port
 at `any` for those protocols. Specific ports require TCP or UDP.

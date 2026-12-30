@@ -4,6 +4,8 @@ defmodule GaoSenseWeb.PolicyFlow do
   draft entries, never packet counts or predictions about the stock ruleset.
   """
   use Phoenix.Component
+  import GaoSenseWeb.OperatorApproval, only: [approval: 1]
+  alias GaoSense.AliasCatalog
   alias GaoSenseWeb.PolicyDraft
   alias Phoenix.LiveView.JS
 
@@ -150,6 +152,69 @@ defmodule GaoSenseWeb.PolicyFlow do
       _ -> value
     end
   end
+
+  def library(assigns) do
+    data = assigns.gate.library
+    rows = if data, do: data["aliases"], else: []
+
+    assigns =
+      assign(assigns,
+        rows: rows,
+        changes: if(data, do: AliasCatalog.changes(assigns.plan, rows), else: []),
+        compatible: data && match?({:ok, _}, AliasCatalog.replace(assigns.plan, rows))
+      )
+
+    ~H"""
+    <section class="plan-import" id="alias-library">
+      <strong>Alias library</strong>
+      <p>
+        Keep aliases across sessions, even before adding a rule. Saving leaves the running firewall unchanged.
+      </p>
+      <%= if @gate.library do %>
+        <p>{length(@rows)} saved · Revision {@gate.library["revision"]}</p>
+        <p :if={@changes == []}>This draft matches the library.</p>
+        <div :if={@changes != []} class="pf-impact" aria-label="Alias differences">
+          <div :for={change <- @changes}>
+            <strong>{change.name}</strong>
+            <div>Saved · <code>{describe(change.saved)}</code></div>
+            <div>Draft · <code>{describe(change.draft)}</code></div>
+            <div :for={u <- change.usages}>{usage(u)}</div>
+          </div>
+        </div>
+        <div :if={@changes != []}>
+          <div class="plan-buttons">
+            <button
+              :if={@compatible}
+              type="button"
+              phx-click="replace-aliases"
+              phx-target={@target}
+              phx-value-nonce={@gate.nonce}
+            >Replace draft aliases with saved set</button>
+          </div>
+          <p :if={!@compatible}>
+            Resolve missing or incompatible draft references before importing the saved set.
+          </p>
+          <.approval gate={@gate} target={@target} actions={[{"alias_save", "Save draft aliases"}]}>
+            <fieldset class="policy-history">
+              <label>
+                <input type="checkbox" name="replace_saved" value="yes" required />
+                Replace all saved aliases, removing any absent from this draft.
+              </label>
+            </fieldset>
+          </.approval>
+        </div>
+        <div class="plan-buttons">
+          <button type="button" phx-click="reset" phx-target={@target}>Close comparison</button>
+        </div>
+      <% else %>
+        <.approval gate={@gate} target={@target} actions={[{"alias_read", "Compare saved aliases"}]} />
+      <% end %>
+    </section>
+    """
+  end
+
+  defp describe(nil), do: "Absent"
+  defp describe(row), do: row["type"] <> " · " <> Enum.join(row["values"], ", ")
 
   def alias_row(assigns) do
     name = assigns.row["name"]

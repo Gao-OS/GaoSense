@@ -79,7 +79,11 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    file ownership and journal cleanup. Trial and confirm a static IPv6 /64 on OPT3 while retaining its IPv4 primary and host alias.
 10. Save [Kea DHCPv6 and managed RA](service-ipv6.md) on OPT3. Check
     validation and private publication before adding each deployment
-    marker. Start each daemon through its own approval and verify PID
+    marker. Trial a gateway and IPv6 route with Unbound, Kea6 and radvd.
+    Require the new DNS answer, both running daemons and the route before
+    cancelling. Check the previous answer, withdrawal of the new route,
+    absence of first-install service files and an unchanged XML digest.
+    Start each daemon through its own approval and verify PID
     ownership, UDP/547 and the Unix control socket. Inject a failed Radvd
     start during an assisted-mode update. Verify the recovered managed
     configuration by receiving a periodic advertisement on a passive

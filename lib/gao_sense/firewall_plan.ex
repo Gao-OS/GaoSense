@@ -9,15 +9,22 @@ defmodule GaoSense.FirewallPlan do
   @reference ~r/\A(?:lan|wan|opt[1-9][0-9]*)(?:ip)?\z/
   @name ~r/\A(?:[A-Za-z][A-Za-z0-9_]{0,30}|_[A-Za-z0-9][A-Za-z0-9_]{0,29})\z/
 
-  def validate(%{"version" => 1} = plan) when map_size(plan) == 5 do
+  def validate(plan), do: validate(plan, :complete)
+
+  # Allow an alias library or an in-progress draft before the first filter.
+  # All existing references are still validated, including NAT destinations.
+  def validate_draft(plan), do: validate(plan, :draft)
+
+  defp validate(%{"version" => 1} = plan, mode) when map_size(plan) == 5 do
     with true <- Enum.all?(@collections, &is_list(plan[&1])),
          true <- Enum.all?(@collections, &(length(plan[&1]) <= 64)) or throw(:too_large),
          true <- byte_size(JSON.encode!(plan)) <= 65_536 or throw(:too_large) do
       aliases = Map.new(plan["aliases"], &parse_alias/1)
       if map_size(aliases) != length(plan["aliases"]), do: throw(:invalid_alias)
 
-      unless plan["rules"] != [] and Enum.all?(plan["rules"], &rule?(&1, aliases)),
-        do: throw(:invalid_rule)
+      unless (mode == :draft or plan["rules"] != []) and
+               Enum.all?(plan["rules"], &rule?(&1, aliases)),
+             do: throw(:invalid_rule)
 
       unless Enum.all?(plan["nat"], &nat?(&1, aliases)), do: throw(:invalid_nat)
       unless Enum.all?(plan["forwards"], &forward?(&1, aliases)), do: throw(:invalid_forward)
@@ -31,7 +38,7 @@ defmodule GaoSense.FirewallPlan do
     :throw, reason -> {:error, reason}
   end
 
-  def validate(_), do: {:error, :invalid_plan}
+  defp validate(_, _), do: {:error, :invalid_plan}
 
   defp parse_alias(%{"name" => name, "type" => type, "values" => values} = entry)
        when map_size(entry) == 3 and is_binary(name) and is_list(values) and

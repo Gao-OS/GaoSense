@@ -49,7 +49,7 @@ defmodule GaoSense.Configd.PublishedTest do
 
   test "all cache and report actions need exact signatures and never authorize publication or service operations",
        ctx do
-    assert map_size(ctx.defs) == 39
+    assert map_size(ctx.defs) == 54
     assert {:ok, projection} = Import.publish(@xml, ctx.tmp_dir, ctx.path)
     assert {:ok, ^projection} = Import.load(ctx.path)
     assert {:ok, ^projection, identity} = Import.load_for_dispatch(ctx.path)
@@ -59,7 +59,23 @@ defmodule GaoSense.Configd.PublishedTest do
 
     for {name, definition} <- ctx.defs do
       assert :native == Actions.mode(name, definition)
-      refute Map.has_key?(definition.options, "allowed_groups")
+
+      if Map.has_key?(definition.options, "allowed_groups") do
+        assert definition.options["allowed_groups"] == "wheel,wwwonly"
+        assert GaoSense.Configd.ReportGroups.group(name) in ~w(queries activity events)
+        refute GaoSense.Configd.ReportGroups.live?(name)
+
+        assert :catalog =
+                 Actions.mode(name, %{
+                   definition
+                   | options: Map.delete(definition.options, "allowed_groups")
+                 })
+
+        assert [1, "error", "unavailable"] =
+                 Protocol.handle(JSON.encode!([1, "compat.invoke", name, []]), ctx.path)
+                 |> JSON.decode!()
+      end
+
       refute Services.authorized?(name, definition)
 
       for key <- ~w(type command parameters allowed_groups errors environment cache_ttl) do
@@ -67,7 +83,7 @@ defmodule GaoSense.Configd.PublishedTest do
         assert Actions.mode(name, changed) == :catalog
       end
 
-      payload = JSON.encode!([1, "compat.invoke", name, ["apply"]])
+      payload = JSON.encode!([1, "compat.invoke", name, ["--apply"]])
 
       assert [1, "error", "invalid_parameters"] =
                Protocol.handle(payload, ctx.path) |> JSON.decode!()
@@ -263,7 +279,11 @@ defmodule GaoSense.Configd.PublishedTest do
         "default\tNR\t/\t3G\t2026-01-01 00:00\n"
     end
 
-    groups = Map.drop(Published.groups(), ~w(pf policy unbound))
+    groups =
+      Map.drop(
+        Published.groups(),
+        ~w(pf policy unbound states fingerprints internal tables activity events queries)
+      )
 
     results =
       for {group, names} <- groups, reduce: %{} do
@@ -303,6 +323,99 @@ defmodule GaoSense.Configd.PublishedTest do
     assert results["openvpn.connections"] == [
              %{"clients" => 1, "name" => "server1", "role" => "server"}
            ]
+  end
+
+  test "the new PF reports read a single state table and live queries use the same projections",
+       ctx do
+    assert %{
+             "filter.list.states" => %{"total" => 1},
+             "filter.diag.top" => %{"details" => [%{"bytes" => 100}]}
+           } = report("states", ctx)
+
+    assert_received :states
+    refute_received :states
+
+    for group <- ~w(states fingerprints internal), {name, expected} <- report(group, ctx) do
+      assert {:ok, %{origin: "live", value: value}} =
+               Published.live(name, fn -> [group] end, fn -> {:ok, ctx.defs} end, &probe/1)
+
+      assert value |> JSON.encode!() |> JSON.decode!() == expected
+    end
+  end
+
+  test "published table references apply longest-prefix exclusions separately for IPv4 and IPv6",
+       ctx do
+    alias GaoSense.Configd.ReportProjection
+    reports = report("tables", ctx)
+    action = "filter.find_table_references"
+
+    assert {:ok, %{value: %{"items" => [_, _, _, _]}}} =
+             ReportProjection.select("filter.list.table", ["lan"], %{
+               value: reports["filter.list.table"]
+             })
+
+    for {ip, names} <- [
+          {"192.0.2.4", ["lan"]},
+          {"192.0.2.140", []},
+          {"192.0.2.201", ["lan"]},
+          {"2001:0db8::1", ["lan"]},
+          {"2001:db9::1", []}
+        ] do
+      assert {:ok, %{value: %{"matches" => ^names}}} =
+               ReportProjection.select(action, [ip], %{value: reports[action]})
+    end
+
+    refute ReportProjection.valid?(action, ["127.1"])
+    refute ReportProjection.valid?("filter.list.table", ["-t"])
+
+    for reply <- [Enum.join(1..17, "\n"), "foo\nfoo\n", "/tmp/inject\n"] do
+      assert {:error, code} =
+               Published.collect(
+                 "tables",
+                 ctx.defs,
+                 fn
+                   :xml -> @xml
+                   ~w(-s Tables) -> reply
+                 end,
+                 fn -> @generation end
+               )
+
+      assert code in [:too_large, :unavailable]
+    end
+  end
+
+  test "all nine restricted projections are identifier-free and never live", ctx do
+    for group <- ~w(queries events activity) do
+      for name <- Published.groups()[group] do
+        assert {:error, :denied} =
+                 Published.live(name, fn -> [group] end, fn -> {:ok, ctx.defs} end, fn _ ->
+                   flunk()
+                 end)
+      end
+    end
+
+    assert %{"system.diag.activity" => [%{"rank" => 1, "rss_kib" => 988}] = rows} =
+             report("activity", ctx)
+
+    refute Map.has_key?(hd(rows), "pid")
+
+    assert %{
+             "system.diag.log" => %{
+               "counts" => [%{"facility" => 4, "severity" => 2, "count" => 1}]
+             },
+             "system.diag.log_live" => %{"interval_ms" => 1000},
+             "system.diag.log_stream" => %{"text" => "4\t2\t1"}
+           } = report("events", ctx)
+
+    queries = report("queries", ctx)
+    assert_received :queries
+    refute_received :queries
+    refute JSON.encode!(queries) =~ "192.0.2"
+    assert queries["unbound.qstats.totals"]["data"]["total"] == 2
+    assert [%{"busiest" => [2], "distinct" => 1}] = queries["unbound.qstats.clients"]["data"]
+    assert [%{"rank" => 1, "blocked" => 1}] = queries["unbound.qstats.query"]["data"]
+    assert [%{"total" => 2}] = queries["unbound.qstats.rolling"]["data"]
+    assert length(queries["unbound.qstats.details"]["data"]) == 2
   end
 
   test "stale and partial reports, changed XML and generation races fail closed", ctx do
@@ -389,6 +502,29 @@ defmodule GaoSense.Configd.PublishedTest do
     end
   end
 
+  defp probe({:reporting, :queries}) do
+    send(self(), :queries)
+
+    """
+    uuid,time,client,family,type,domain,action,source,blocklist,rcode,resolve_time_ms,dnssec_status,ttl
+    a,1,192.0.2.1,4,A,private.example,1,0,private,3,5,1,0
+    b,10,192.0.2.1,4,A,"private,example",0,1,,0,11,0,10
+    """
+  end
+
+  defp probe({:log, :system, _}), do: "<34>1 2026-12-29T23:52:13Z gw private - private\n"
+  defp probe(:activity), do: "7 2.0  988 private\n"
+
+  defp probe(~w(-t lan -T show)),
+    do: "192.0.2.0/24\n!192.0.2.128/25\n192.0.2.201\n2001:db8::/64\n"
+
+  defp probe(~w(-v -s states)) do
+    send(self(), :states)
+    "all tcp private -> private\n   age 00:01:10, expires in 00:00:10, 3:2 pkts, 60:40 bytes\n"
+  end
+
+  defp probe(~w(-s osfp)), do: "Class\nVersion\nFreeBSD\t15\n"
+  defp probe(:internal), do: ~s({"filter":[{"type":"pass","token":"private"}]})
   defp probe(:xml), do: @xml
   defp probe(:checkconf), do: :ok
   defp probe({:unbound, "stats_noreset"}), do: "total.num.queries=73\n"

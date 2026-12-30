@@ -130,8 +130,13 @@ defmodule GaoSense.Configd.EditControl do
       else: {:error, :invalid_request}
   end
 
-  defp dispatch([verb] = args, request, _) when verb in ~w(policy_current policy_history),
-    do: request.(args)
+  defp dispatch(["alias_save", key, json] = args, request, _)
+       when byte_size(key) == 64 and byte_size(json) in 1..65_536,
+       do: request.(args)
+
+  defp dispatch([verb] = args, request, _)
+       when verb in ~w(alias_read policy_current policy_history),
+       do: request.(args)
 
   defp dispatch(["policy_version", sha] = args, request, _) when byte_size(sha) == 64,
     do: request.(args)
@@ -177,13 +182,12 @@ defmodule GaoSense.Configd.EditControl do
        when name in ~w(unbound dnsmasq kea kea6 radvd) and byte_size(sha) == 64,
        do: request.(args)
 
-  defp dispatch(["batch_preview", "unbound", dhcp] = args, request, _)
-       when dhcp in ~w(dnsmasq kea),
-       do: request.(args)
-
-  defp dispatch(["batch_deploy", "unbound", dhcp, sha] = args, request, _)
-       when dhcp in ~w(dnsmasq kea) and byte_size(sha) == 64,
-       do: request.(args)
+  defp dispatch([verb | _] = args, request, _) when verb in ~w(batch_preview batch_deploy) do
+    case GaoSense.Configd.ProfileGroups.parse(args) do
+      {:ok, _, _} -> request.(args)
+      :error -> {:error, :invalid_request}
+    end
+  end
 
   defp dispatch([op, service, id | rest] = args, request, _)
        when service in ~w(unbound dnsmasq kea kea6 radvd) and

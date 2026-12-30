@@ -7,6 +7,14 @@ defmodule GaoSense.Configd.ReportGroups do
       ~w(filter.list.legacy_rules filter.list.legacy_outbound_nat interface.gateways.list),
     "unbound" =>
       ~w(unbound.stats unbound.check unbound.dumpinfra unbound.dumpcache unbound.listinsecure unbound.listlocaldata unbound.listlocalzones),
+    "states" => ~w(filter.list.states filter.diag.top),
+    "fingerprints" => ~w(filter.list.osfp),
+    "internal" => ~w(filter.list.non_mvc_rules),
+    "tables" => ~w(filter.list.table filter.find_table_references),
+    "activity" => ~w(system.diag.activity),
+    "events" => ~w(system.diag.log system.diag.log_stream system.diag.log_live),
+    "queries" =>
+      ~w(unbound.qstats.clients unbound.qstats.details unbound.qstats.query unbound.qstats.rolling unbound.qstats.totals),
     "gateways" => ~w(interface.gateways.status),
     "bpf" => ~w(interface.show.bpf),
     "ipsec" => ~w(ipsec.list.status ipsec.list.sad),
@@ -26,7 +34,9 @@ defmodule GaoSense.Configd.ReportGroups do
   @by_action for {group, names} <- @groups, name <- names, into: %{}, do: {name, group}
   # Only a single named projection may be requested on the authenticated
   # edit socket. Extending the publication catalogue does not opt groups in.
-  def live?(name), do: Map.get(@by_action, name) in ~w(pf policy unbound)
+  def live?(name),
+    do: Map.get(@by_action, name) in ~w(pf policy unbound states fingerprints internal)
+
   def groups, do: @groups
   def group(name), do: Map.fetch!(@by_action, name)
   def age_limit("policy"), do: 300

@@ -143,6 +143,19 @@ defmodule GaoSenseWeb.NetworkPanelTest do
     assert length(mixed.assigns.bundle.queue) == 4
   end
 
+  test "deployment exports only supported IPv6 service groups", %{panel: p} do
+    deploy = p |> queue("gateway6-add") |> queue("route6-add") |> section("deployment")
+
+    for services <- ~w(kea6 radvd kea6.radvd unbound.kea6.radvd) do
+      reviewed = submit(deploy, %{"services" => services})
+      assert JSON.decode!(reviewed.assigns.review)["services"] == String.split(services, ".")
+    end
+
+    for bad <- ~w(radvd.kea6 kea6.kea6 unbound.radvd.kea6 unbound.kea6 dnsmasq.radvd) do
+      refute submit(deploy, %{"services" => bad}).assigns.review
+    end
+  end
+
   test "all five operations prepare scoped commands and never request a ticket", %{panel: p} do
     for {op, args} <- [
           {"address-set", "igb0 192.0.2.9/24"},

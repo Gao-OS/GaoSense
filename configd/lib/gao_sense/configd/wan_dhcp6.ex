@@ -1,0 +1,187 @@
+defmodule GaoSense.Configd.WanDHCP6 do
+  @moduledoc """
+  Directly connected DHCPv6 requesting router. One IA_PD, one configured
+  server DUID and a fixed prefix length. No executable hooks, relays,
+  address requests, DNS changes or server-selected interfaces.
+  """
+  import Bitwise
+  alias GaoSense.Configd.{PFPlan, NetworkAdapter.IPv6}
+
+  def config(bytes) do
+    {:ok,
+     %{
+       "version" => 1,
+       "wan" => wan,
+       "lan" => lan,
+       "client" => client,
+       "server" => server,
+       "iaid" => id,
+       "aggregate" => pool,
+       "length" => width,
+       "subnet" => subnet
+     } = m} = PFPlan.decode(bytes)
+
+    true = map_size(m) == 9 and wan != lan and id in 0..0xFFFFFFFF
+    true = Enum.all?([wan, lan], &Regex.match?(~r/\A[a-z][a-z0-9]{0,14}\z/, &1))
+    {lo, hi, lo, bits} = IPv6.network(pool)
+    true = bits in 32..64 and width in 48..64 and width >= bits
+    true = is_integer(subnet) and subnet >= 0 and subnet < 1 <<< (64 - width)
+    true = lo >>> 125 == 1 or lo >>> 121 == 126
+    true = client != server
+
+    {:ok,
+     %{
+       wan: wan,
+       lan: lan,
+       iaid: id,
+       client: duid(client),
+       server: duid(server),
+       range: lo..hi,
+       width: width,
+       subnet: subnet
+     }}
+  rescue
+    _ -> {:error, :invalid_parameters}
+  end
+
+  defp duid(text) do
+    true = is_binary(text) and byte_size(text) <= 389
+    true = Regex.match?(~r/\A(?:[a-f0-9]{2}:){3,129}[a-f0-9]{2}\z/, text)
+    Base.decode16!(String.replace(text, ":", ""), case: :lower)
+  end
+
+  defp option(key, data), do: <<key::16, byte_size(data)::16, data::binary>>
+
+  # The scheduler retries failed exchanges. Never reuse an ID for a
+  # different request or hold the serialized writer through a long retry.
+  def exchange(cfg, previous, now, send_receive) do
+    cond do
+      previous == nil or now >= previous.expires ->
+        with {:ok, offer} <- query(1, cfg, 0, send_receive),
+             {:ok, reply} <- query(3, cfg, offer.prefix, send_receive),
+             true <- offer.prefix == reply.prefix do
+          {:ok, reply}
+        else
+          _ -> {:error, :no_binding}
+        end
+
+      now >= previous.rebind ->
+        query(6, cfg, previous.prefix, send_receive)
+
+      now >= previous.renew ->
+        query(5, cfg, previous.prefix, send_receive)
+
+      true ->
+        {:ok, :unchanged}
+    end
+  end
+
+  defp query(kind, cfg, hint, send_receive) do
+    xid = :crypto.strong_rand_bytes(3)
+    server = if kind in [3, 5], do: option(2, cfg.server), else: ""
+    prefix = option(26, <<0::64, cfg.width, hint::128>>)
+    ia = option(25, <<cfg.iaid::32, 0::64, prefix::binary>>)
+
+    packet =
+      IO.iodata_to_binary([
+        kind,
+        xid,
+        option(1, cfg.client),
+        server,
+        option(8, <<0, 0>>),
+        option(6, <<0, 82>>),
+        ia
+      ])
+
+    type = if kind == 1, do: 2, else: 7
+
+    with {:ok, <<^type, ^xid::binary-size(3), body::binary>>} when byte_size(body) <= 4092 <-
+           send_receive.(packet) do
+      decode(body, cfg, hint)
+    else
+      _ -> {:error, :no_binding}
+    end
+  rescue
+    _ -> {:error, :no_binding}
+  end
+
+  # Require singleton identity, status and IA options at their own level.
+  # A zero lifetime can release only the binding that was actually sent.
+  defp decode(body, cfg, hint) do
+    opts = options(body)
+    true = opts[1] == [cfg.client] and opts[2] == [cfg.server]
+    [<<id::32, t1::32, t2::32, tail::binary>>] = opts[25]
+    true = cfg.iaid == id and (t2 == 0 or t1 <= t2)
+    nested = options(tail)
+    values = nested[26]
+    true = length(values) in 1..2
+
+    results =
+      Enum.map(values, fn <<p::32, v::32, bits, n::128, more::binary>> ->
+        extra = options(more)
+        false = Map.has_key?(extra, 67)
+        true = bits == cfg.width and n in cfg.range and (n >>> (128 - bits)) <<< (128 - bits) == n
+        true = p <= v
+        {n, p, v}
+      end)
+
+    {retired, active} = Enum.split_with(results, fn {_, _, v} -> v == 0 end)
+    true = retired == [] or (hint != 0 and retired == [{hint, 0, 0}])
+
+    case active do
+      [] ->
+        {:ok, :withdraw}
+
+      [{n, p, v}] ->
+        true = retired == [] or n != hint
+        true = p >= 30 and v >= 60
+        renew = if t1 == 0, do: div(p, 2), else: t1
+        rebind = if t2 == 0, do: div(4 * p, 5), else: t2
+        true = renew > 0 and renew <= rebind and rebind < v
+        ip = n + (cfg.subnet <<< 64) + 1
+        words = for <<(word::16 <- <<ip::128>>)>>, do: word
+        address = words |> List.to_tuple() |> :inet.ntoa() |> to_string()
+        {:ok, %{prefix: n, address: address, preferred: p, valid: v, t1: renew, t2: rebind}}
+    end
+  end
+
+  defp options(data) do
+    opts = parse(data, %{}, 64)
+
+    case opts[13] do
+      nil -> opts
+      [<<0::16, _::binary>>] -> opts
+    end
+  end
+
+  defp parse("", acc, _), do: acc
+
+  defp parse(<<k::16, len::16, v::binary-size(len), rest::binary>>, acc, count) when count > 0,
+    do: parse(rest, Map.update(acc, k, [v], &[v | &1]), count - 1)
+
+  def request(dev, local, cfg, lease, now) do
+    with {:ok, index} <- :net.if_name2index(String.to_charlist(dev)),
+         {:ok, sock} <- :socket.open(:inet6, :dgram, :udp) do
+      try do
+        source = %{family: :inet6, addr: local, port: 546, scope_id: index}
+        dest = %{source | addr: {0xFF02, 0, 0, 0, 0, 0, 1, 2}, port: 547}
+
+        with :ok <- :socket.bind(sock, source) do
+          exchange(cfg, lease, now, fn packet ->
+            with :ok <- :socket.sendto(sock, packet, dest, [], 500),
+                 {:ok,
+                  {%{port: 547, scope_id: ^index, addr: {first, _, _, _, _, _, _, _}}, bytes}}
+                 when first in 0xFE80..0xFEBF <-
+                   :socket.recvfrom(sock, 4097, [], 1800) do
+              {:ok, bytes}
+            else
+              _ -> {:error, :no_binding}
+            end
+          end)
+        end
+      after
+        :socket.close(sock)
+      end
+    end
+  end
+end

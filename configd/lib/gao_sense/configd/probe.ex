@@ -46,6 +46,20 @@ defmodule GaoSense.Configd.Probe do
   defp command(argv) do
     if :os.type() == {:unix, :freebsd} do
       env = for {key, _} <- System.get_env(), do: {key, nil}
+
+      env =
+        if hd(argv) == "/usr/local/bin/openssl" and
+             File.regular?("/usr/local/etc/ssl/opnsense.cnf") do
+          List.keystore(
+            env,
+            "OPENSSL_CONF",
+            0,
+            {"OPENSSL_CONF", "/usr/local/etc/ssl/opnsense.cnf"}
+          )
+        else
+          env
+        end
+
       args = ["-k", "1", "2" | argv]
 
       case System.cmd("/bin/timeout", args,

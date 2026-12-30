@@ -164,7 +164,8 @@ defmodule GaoSense.Configd.ActionRegistry do
                }}
             end)
 
-  @additional GaoSense.Configd.TransitionRegistry.definitions() ++
+  @additional GaoSense.Configd.ImpactReviewRegistry.definitions() ++
+                GaoSense.Configd.TransitionRegistry.definitions() ++
                 GaoSense.Configd.InterfaceRegistry.definitions() ++
                 GaoSense.Configd.FilterRegistry.definitions() ++
                 GaoSense.Configd.InspectionRegistry.definitions() ++
@@ -191,6 +192,39 @@ defmodule GaoSense.Configd.ActionRegistry do
   def services, do: @services
   def names, do: Map.keys(@definitions) |> Enum.sort()
   def lookup(name), do: Map.get(@definitions, name)
+
+  # Keep the same distinctions in the coverage report and console.
+  # A separate trial can depend on a preview definition. It never executes
+  # the preview itself, and matching the definition alone grants no access.
+  def local_scope(name) do
+    case lookup(name) do
+      %{mode: :local, handler: handler} -> local_handler(handler)
+      _ -> nil
+    end
+  end
+
+  defp local_handler(h) when h in [:service, :operator_service], do: :services
+  defp local_handler(:gateway), do: :gateway
+  defp local_handler(:network_preview), do: :network
+  defp local_handler(h) when h in [:report, :filter, :interface_extra, :dnsbl], do: :reads
+
+  defp local_handler(h)
+       when h in [
+              :impact_review,
+              :review,
+              :transition,
+              :change_impact,
+              :package_plan,
+              :impact,
+              :vpn_plan,
+              :storage_plan,
+              :access_plan,
+              :retention_plan
+            ],
+       do: :maintenance
+
+  def trial_gate?(name), do: name in ~w(interface.bridge.configure interface.lagg.configure
+    interface.vip.configure radvd.configure interface.newipv6 filter.refresh_aliases)
 
   # Only these read handlers have a second reviewed definition in
   # stock 26.7. Compare all other fields exactly, including allowed_groups.
@@ -223,9 +257,10 @@ defmodule GaoSense.Configd.ActionRegistry do
 
   # A missing group alone never grants permission. These older definitions
   # additionally require a byte-identical stock source file and the existing
-  # root CLI or separately authenticated, allowlisted watchdog operation.
+  # root CLI, root-published summary or authenticated watchdog operation.
   @legacy_group ~w(
-    ipsec.disconnect unbound.dnsblquick
+    ipsec.disconnect unbound.dnsblquick ipsec.saddelete ipsec.spddelete
+    system.ha.exec openvpn.kill captiveportal.disconnect
     ipfw.flush netflow.flush syslog.reset system.clear.log
     openssh.stop openvpn.stop wireguard.stop ids.drop.alertlog system.flush.config_history unbound.qstats.reset kea.delete.lease
     captiveportal.stop dnsmasq.stop filter.add.table filter.delete.table
@@ -247,9 +282,23 @@ defmodule GaoSense.Configd.ActionRegistry do
         mode
 
       %{source: ^source, mode: :local}
-      when (name == "interface.route.del" and options == @route_267) or
-             (name == "filter.list.non_mvc_rules" and options == @legacy_267) ->
+      when name == "interface.route.del" and options == @route_267 ->
         :local
+
+      %{source: ^source, mode: :native, handler: :published}
+      when name == "filter.list.non_mvc_rules" and options == @legacy_267 ->
+        :native
+
+      %{source: ^source, mode: :local, options: expected}
+      when stock_267 and name == "captiveportal.set.session_restrictions" ->
+        variant =
+          Map.replace!(
+            expected,
+            "parameters",
+            "--zoneid=%s --sessionid=%s --session_timeout=%s --accounting_interval=%s"
+          )
+
+        if options == variant, do: :local, else: :catalog
 
       %{source: ^source, mode: :local, handler: :review}
       when stock_267 and name in ["ids.reload", "ids.update"] ->
@@ -261,9 +310,9 @@ defmodule GaoSense.Configd.ActionRegistry do
           do: :local,
           else: :catalog
 
-      %{source: ^source, mode: :local, options: expected}
-      when stock_267 and name in @legacy_group ->
-        if Map.delete(expected, "allowed_groups") == options, do: :local, else: :catalog
+      %{source: ^source, mode: mode, handler: handler, options: expected}
+      when stock_267 and name in @legacy_group and (mode == :local or handler == :published) ->
+        if Map.delete(expected, "allowed_groups") == options, do: mode, else: :catalog
 
       %{source: ^source, options: expected, mode: mode}
       when is_map_key(@release_reads, name) and

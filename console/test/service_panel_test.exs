@@ -808,6 +808,41 @@ defmodule GaoSenseWeb.ServicePanelTest do
     end
   end
 
+  test "an IPv6 deployment binds the approved list, order and digest to every saved profile", %{
+    panel: p
+  } do
+    ra = %{
+      @saved
+      | "service" => "radvd",
+        "params" => %{"interface" => "lan", "dns6" => "2001:db8:1::53", "mode" => "managed"}
+    }
+
+    for group <- [~w(kea6 radvd), ~w(unbound kea6 radvd)] do
+      start = p |> from_versions(ra) |> event("batch", %{"dhcp" => Enum.join(group, ".")})
+      assert render(start) =~ "managed or assisted"
+      refute approve(start, "batch_deploy").assigns.working
+      rows = for name <- group, do: %{"service" => name, "previous" => "", "content" => @current}
+      args = ["batch_preview" | group]
+      response = %{"sha256" => @digest, "profiles" => rows}
+
+      assert {:error, :unknown} =
+               ServicePlan.decode(args, %{response | "profiles" => Enum.reverse(rows)})
+
+      assert {:error, :unknown} = ServicePlan.decode(args, %{response | "profiles" => tl(rows)})
+      approved = start |> approve("batch_preview") |> reply(ServicePlan.decode(args, response))
+      for name <- group, do: assert(render(approved) =~ "profile-diff-#{name}")
+      deploy = approved |> approve("batch_deploy")
+      output = %{"services" => group, "sha256" => @digest, "status" => "running"}
+      request = ["batch_deploy" | group] ++ [@digest]
+      assert {:error, :unknown} = ServicePlan.decode(request, %{output | "sha256" => @hash})
+
+      assert {:error, :unknown} =
+               ServicePlan.decode(request, %{output | "services" => Enum.reverse(group)})
+
+      assert render(reply(deploy, ServicePlan.decode(request, output))) =~ "health checks passed"
+    end
+  end
+
   test "unknown pairs and unauthorized profiles cannot enter a joint review", %{panel: p} do
     for {data, target} <- [
           {@saved, "kea"},

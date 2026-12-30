@@ -1,9 +1,10 @@
 # IPv6 service profiles
 
-GaoSense 0.17 supports independent, opt-in Kea DHCPv6 and router
-advertisement services on OPNsense. **Saving or restoring a private profile
-leaves the running service unchanged.** Live deployment needs a separate
-review and approval for each service. The [packet trial](../test/profiles)
+GaoSense 0.18 can deploy Kea DHCPv6 and router advertisements individually
+or [together with DNS and IPv6 routes](#joint-deployment). **Saving or
+restoring a private profile leaves the running service unchanged.** Each
+service needs its own root opt-in. An operator can then review all changes
+and approve the ordered group once. The [packet trial](../test/profiles)
 tests address and prefix leases and router advertisements in an isolated
 guest. The [Nano lab](opnsense-lab.md) exercises the FreeBSD deployment path.
 
@@ -43,6 +44,14 @@ pools, gateway addresses, static hosts and the supplied DNS address. A
 disabled stock Dnsmasq can retain its default RA and LAN constructor.
 An enabled DHCPv6 server or conflicting Dnsmasq ranges prevent validation.
 Check the rest of the segment for other servers independently.
+
+The [WAN prefix client](wan-prefix.md) and the private Kea6 service use
+separate links. A committed PD pool reserves its entire aggregate, even
+with no active leases. The WAN client checks the actual LAN /64 against
+that pool before installation or renewal. In the other direction, Kea6
+deployment and boot check the private WAN address journal for overlaps,
+including both sides of an interrupted renumbering. An ambiguous journal
+blocks pool activation. Drain the WAN client before reassigning a prefix.
 
 Arrange upstream routing of the aggregate to this gateway first. Downstream
 routes need a separate [gateway configuration](../opnsense/sysutils/gaosense).
@@ -133,8 +142,10 @@ or remove a failed first install. If ownership or the installed bytes are
 ambiguous, recovery retains `transaction.json`. Resolve the conflict
 locally and let the watchdog retry recovery. Never delete a pending undo
 record. A rollback cannot revoke leases or advertisements already
-received by a client. The two IPv6 services have no joint deployment or
-network bundle option.
+received by a client. The watchdog checks the installed `radvd.configure`
+definition as well as the selected start or restart action before loading
+a private RA configuration. Verify these definitions before upgrading a
+gateway with boot activation enabled.
 
 Remove each `enable-live` file to close the deployment window. To start
 a committed service at boot, set `gaosense_kea6_enable="YES"` in
@@ -143,6 +154,52 @@ a committed service at boot, set `gaosense_kea6_enable="YES"` in
 committed typed source against the installed XML and refuses pending
 transactions, runtime drift and conflicting owners. A newer saved draft
 remains inactive until separately approved.
+
+### Joint deployment
+
+Prepare the private Kea6 and radvd profiles on the same assigned static
+/64. Choose **managed** or **assisted** and supply the same IPv6 resolver
+for DHCP option 23 and RDNSS. When including Unbound, verify that clients
+can reach that address on port 53. The resolver health check runs locally.
+Every selected profile must differ from its active version. Enable its
+live marker as described above, including [Unbound's marker](../opnsense/sysutils/gaosense#coordinated-deployment)
+if needed. Keep an independent recovery console available.
+
+Choose **one** deployment method.
+
+- **Services only.** Use **Manage → Versions → Joint deployment** to compare
+  the saved profiles with the running versions. Approval activates them
+  immediately. The root CLI accepts the same names in the same order.
+  Omit `unbound` from both commands to deploy DHCPv6 and RA alone.
+
+  ```sh
+  gaosense-gateway batch_preview unbound kea6 radvd
+  gaosense-gateway batch_deploy unbound kea6 radvd "$reviewed_sha256"
+  ```
+
+- **Timed network trial.** In **Changes → Network**, queue one to eight
+  changes, such as an IPv6 gateway followed by a route. In **Deployment**
+  select **Unbound + Kea DHCPv6 + RA** or **Kea DHCPv6 + RA**. Optionally
+  include the managed firewall draft. The [local bundle](../opnsense/sysutils/gaosense#gateway-bundles)
+  uses `"services": ["unbound","kea6","radvd"]` or
+  `"services": ["kea6","radvd"]`. The bundle also accepts `["kea6"]`
+  or `["radvd"]` alone, with SLAAC required for RA alone. Keep the
+  next hop outside address pools and route destinations outside the
+  delegated aggregate. Each saved file must still compile identically
+  against the projected XML. Address assignment itself requires a
+  separate trial.
+
+The watchdog stages the network and firewall first when present. It
+activates Unbound, Kea6 and radvd in that order, skipping unselected
+services. It rechecks earlier providers before and after enabling RA.
+The service journal records each attempted activation before it starts.
+An activation failure triggers recovery in reverse order. Check the
+actual client lease, route, DNS and advertisements. The network trial
+requires confirmation within 60 seconds, including activation time.
+Cancellation or expiry restores the previous state. After the XML rename,
+recovery finishes committing the group. A service-only batch commits when
+the watchdog removes the undo journal after all checks pass. Close the
+deployment window by removing the live markers after either operation.
 
 ### One-shot recovery after process exit
 
