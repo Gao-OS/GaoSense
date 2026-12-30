@@ -132,6 +132,34 @@ same_policy() {
     rules=$(policy) || return 1
     test -n "$rules" && test "$rules" = "$(cat "$expected")"
 }
+boot_policy() {
+    # Probe passively before the first operator request. A running daemon
+    # supervisor alone does not prove that its BEAM child finished startup.
+    runtime=/var/run/gaosense-gateway
+    step "Checking persisted PF checkpoint and expected rule"
+    test -s "$checkpoint" && test -s "$expected" || return 1
+    test "$(stat -f '%u/%g/%Lp/%l' "$checkpoint")" = 0/0/600/1 || return 1
+    step "Checking parent hooks and gateway supervisor"
+    "$watchdog" onestatus || return 1
+    check_hooks 1 || return 1
+    step "Waiting for a fresh watchdog journal and local socket"
+    wait_for test -s "$runtime/journal" || return 1
+    wait_for test -S "$runtime/guard.sock" || return 1
+    step "Checking the kernel anchor against the previous boot"
+    if ! wait_for same_policy; then
+        if empty_anchor; then step "Managed anchor empty"; else step "Managed anchor differs"; fi
+        if [ -S "$runtime/guard.sock" ]; then step "Guard socket present"; fi
+        if [ -s "$runtime/journal" ]; then step "Guard journal present"; fi
+        for file in "$runtime"/policy-*; do
+            if [ -s "$file" ]; then step "Policy snapshot present"; break; fi
+        done
+        # Diagnostic only, after the passive check already failed.
+        status=$(gaosense-gateway status) || return 1
+        case "$status" in *'"policy_ready":true'*) step "Watchdog reports ready" ;; esac
+        case "$status" in *'"recovery_required":true'*) step "Watchdog requires recovery" ;; esac
+        return 1
+    fi
+}
 trial() {
     result=$(gaosense-gateway "$@")
     ticket=$(printf '%s\n' "$result" | sed -n 's/.*"id":"\([a-f0-9]*\)".*/\1/p')
@@ -868,9 +896,7 @@ second)
     if printf '%s\n' "$listing" | grep -qF 'inet 192.168.1.19/'; then exit 1; fi
     step "Verified confirmed LAN and absence of the pending alias after power loss"
     step "Checking automatic PF recovery before any operator request"
-    "$watchdog" onestatus
-    check_hooks 1
-    wait_for same_policy
+    boot_policy
     step "Verified identical managed rule after reboot"
     gaosense-gateway status | grep -qF '"pending":null'
     test ! -e /var/run/gaosense-gateway/enable-wan-web

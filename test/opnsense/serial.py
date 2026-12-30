@@ -6,6 +6,7 @@ import signal
 import socket
 import stat
 import struct
+import subprocess
 import sys
 import time
 from contextlib import contextmanager
@@ -197,12 +198,30 @@ def power_cut(vm, directory):
             os.unlink(path)
 
 
+def refresh_hosted_kvm():
+    # Repeat the hosted job's per-user ACL if device permissions reverted
+    # after the first process exited. QEMU itself always runs unprivileged.
+    if (os.environ.get("GAOSENSE_HOSTED_KVM") != "github-hosted"
+            or os.environ.get("GITHUB_ACTIONS") != "true"
+            or os.environ.get("GITHUB_JOB") != "opnsense"
+            or os.getuid() == 0 or os.access("/dev/kvm", os.R_OK | os.W_OK)):
+        return
+    try:
+        if stat.S_ISCHR(os.lstat("/dev/kvm").st_mode):
+            subprocess.run(["/usr/bin/sudo", "-n", "/usr/bin/setfacl", "-m",
+                            f"u:{os.getuid()}:rw", "/dev/kvm"], check=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        print("Hosted KVM unavailable. Rechecking acceleration.", flush=True)
+
+
 def main(directory):
     try:
         with boot(directory) as (vm, kvm):
             guest(vm, "first", directory, kvm)
             print("Cutting guest power during the unconfirmed LAN trial", flush=True)
             power_cut(vm, directory)
+        if kvm:
+            refresh_hosted_kvm()
         with boot(directory) as (vm, kvm):
             guest(vm, "second", directory, kvm)
             print("Rebooting with independent Kea enabled", flush=True)

@@ -237,6 +237,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends qemu-system-x86 genisoimage python3-pexpect acl
           if test -e /dev/kvm; then sudo setfacl -m u:$(id -un):rw /dev/kvm; fi
       - name: Check native package and configuration across reboot
+        env:
+          GAOSENSE_HOSTED_KVM: ${{ runner.environment }}
         run: bash test/opnsense/run.sh --ephemeral-ci
 
   firewall:
