@@ -76,6 +76,13 @@ defmodule GaoSense.Configd.Filter do
   defp operation(name, args, definitions), do: invoke(name, args, definitions, &run/1)
 
   @doc false
+  def invoke("interface.show.top" = name, [csv], definitions, probe) do
+    case Actions.mode(name, definitions[name]) do
+      :partial -> GaoSense.Configd.TrafficTop.collect(csv, probe)
+      _ -> {:error, :denied}
+    end
+  end
+
   def invoke("interface.show.bpf" = name, [], definitions, probe) do
     case Actions.mode(name, definitions[name]) do
       :native -> GaoSense.Configd.InterfaceExtra.bpf(probe)
@@ -258,6 +265,26 @@ defmodule GaoSense.Configd.Filter do
   defp tables(probe), do: FilterData.tables(probe.(~w(-s Tables)))
   defp states(probe), do: FilterData.states(probe.(~w(-v -s states)))
   defp rules(probe), do: FilterData.rules(probe.(~w(-v -s rules)))
+
+  # Only the root CLI can request this bounded diagnostic. The selector
+  # has been mapped to an exact kernel device, independently of action text.
+  defp run({:iftop, device}) do
+    {:unix, :freebsd} = :os.type()
+    true = Regex.match?(~r/\A[A-Za-z][A-Za-z0-9_.-]{0,14}\z/, device)
+    env = for {key, _} <- System.get_env(), key != "HOME", do: {key, nil}
+    args = ~w(-k 1 4 /usr/local/sbin/iftop -nNb -i) ++ [device, "-s", "2", "-t"]
+
+    case System.cmd("/bin/timeout", args,
+           cd: "/",
+           env: [{"HOME", "/nonexistent"} | env],
+           stderr_to_stdout: true,
+           into: %Limited{limit: 131_072}
+         ) do
+      {data, 0} -> {:ok, data}
+      {_, 124} -> :timeout
+      _ -> :unavailable
+    end
+  end
 
   defp run(:bpf), do: GaoSense.Configd.Probe.run(:bpf)
   defp run(source) when not is_list(source), do: GaoSense.Configd.Inspection.read(source)

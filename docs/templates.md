@@ -1,8 +1,57 @@
-# EEx template inventory and private generations
+# EEx templates and service trials
 
-The Configd socket and the local operator command have separate storage and
-authority. Neither executes installed Jinja templates, interpolates XML text
-into shell code, edits live rc files, reloads services or changes boot policy.
+Only the local gateway watchdog can start a timed trial of the five compiled
+service templates. The Configd template actions and `gaosense-template`
+operate on private rc files. All three paths leave installed Jinja templates
+and boot policy alone.
+
+## Timed service deployment
+
+Use a disposable gateway with an independent console. A trial **changes
+running services immediately**. The gateway can activate one saved EEx
+profile or an ordered group without editing XML, routes or firewall rules.
+
+| Service | Managed files |
+| --- | --- |
+| `unbound` | `/usr/local/etc/unbound.opnsense.d/gaosense.conf` and `/var/unbound/etc/gaosense.conf` |
+| `dnsmasq` | `/usr/local/etc/dnsmasq.conf.d/gaosense.conf` |
+| `kea`, `kea6`, `radvd` | `/usr/local/etc/gaosense-services/<service>/active.conf` |
+
+1. Follow the [service prerequisites](../opnsense/sysutils/gaosense#coordinated-deployment)
+   and [IPv6 restrictions](service-ipv6.md#joint-deployment). Save each draft
+   using **Manage → DNS & DHCP** or `gaosense-gateway profile_plan NAME` and
+   `gaosense-gateway profile_publish NAME SHA256` with the same JSON on stdin.
+   Each draft must differ from its deployed predecessor. Each service needs
+   its own root-owned mode 0600 `enable-live` file.
+2. As root, run `gaosense-gateway status` and take the current `revision`.
+   Use `gaosense-gateway template_plan REV GROUP`. For `GROUP` use one name
+   from the table or exactly `unbound,dnsmasq`, `unbound,kea`, `kea6,radvd`
+   or `unbound,kea6,radvd`. Managed and assisted RA require a matching Kea6
+   profile. Check each `previous` and `content` value. Kea adapters add
+   fixed runtime settings when installing the validated profile.
+3. Run `gaosense-gateway template_trial REV SHA256 GROUP` with the reviewed
+   digest. The gateway re-renders the saved inputs and verifies the revision,
+   XML, installed action definitions, service context and old and new bytes.
+   The **60-second window includes activation**. Keep the returned `id`
+   private and check `remaining_ms`. Test DNS, leases or advertisements
+   from an independent client as appropriate.
+4. Run `gaosense-gateway confirm ID` while the window is open, or
+   `gaosense-gateway cancel ID` to revert. Confirmation rechecks the
+   drafts, services and permissions and takes the native XML lock.
+   Check `status`, `history` and `audit` before retrying a lost reply.
+   Remove the live markers when finished.
+
+The watchdog records each predecessor in the private `transaction.json`
+before changing that service. Failed activation, failed confirmation checks,
+cancellation, expiry or a writer crash before commit triggers reverse-order
+restoration. Private drafts remain available. A successful confirmation
+persists all `deployment.json` records before removing the undo file.
+After this commit point recovery finishes recording the gateway revision.
+History includes the service group and digest. It omits profile contents.
+If a service has drifted or restoration cannot be verified, `recovery_required`
+blocks additional trials. Preserve the journals and inspect the services
+locally. A rollback cannot recall leases or advertisements already received
+by clients.
 
 ## Installed template inventory
 
@@ -19,7 +68,7 @@ the whole read. Limits are eight directory levels, 8,192 entries, 512 modules,
 in total. The inventory covers installed plugins as well as core modules.
 Listing a module gives it no execution rights.
 
-## Compiled targets
+## Compiled rc targets
 
 The release embeds eight [EEx templates](../configd/priv/templates) for ten
 rc files. Only eight boolean conditions survive XML projection. The Kea
@@ -38,15 +87,21 @@ template selects between two fixed setup values by testing for the installed
 | Shaper | `dnctl` | Any enabled pipe |
 | Syslog | `syslog_ng` | Fixed stock values |
 
-The socket accepts `template.reload` or `template.cleanup` with one exact
-namespace, for example `OPNsense/Kea` or `OPNsense.Kea`. Reload renders the
-primary rc snippet using the **last import** and stages one mode-0600
-`rc.<lowercase namespace>.preview` under `/var/db/gaosense-configd`. Cleanup
-removes only that regular, single-link preview. Both actions remain partial.
-They do not replace the installed module's other outputs or accept wildcards.
-Re-run `gaosense-import` after upgrading to 0.20 before invoking imported actions.
+The socket accepts `template.reload` or `template.cleanup` with one namespace
+such as `OPNsense/Kea` or `OPNsense.Kea`. The literal selector `OPNsense.*`
+selects exactly the ten compiled rc files. No pattern or path lookup is
+performed. Reload uses the **last import** and stages mode-0600 previews in
+`/var/db/gaosense-configd`. Netflow also stages `rc.flowd.preview` and
+`rc.flowd_aggregate.preview` using the independent collection flag. Group
+results include `outputs`. Named requests retain their primary fields.
 
-## Local publication and rollback
+The writer checks the whole set before reload or cleanup, rejecting symlinks,
+hard links and unexpected modes or owners. An I/O failure during a group
+triggers best-effort restoration. Use the local publication command for
+durable revisions. Both socket actions remain partial because they cover only
+these private outputs. Run `gaosense-import` again after upgrading.
+
+## Private rc publication and rollback
 
 The root-only command works in `/var/db/gaosense-templates`. It reads the current
 appliance XML directly. Preview and apply require an accepted owner, a private
@@ -92,3 +147,5 @@ samples and enabled and disabled fixtures. The release has no Python dependency.
 approvals, interruption after staging, restart cleanup, rollback with the
 XML offline and unsafe paths. The [FreeBSD appliance test](../test/freebsd/appliance.sh)
 also exercises the packaged CLI in a disposable guest.
+[Gateway tests](../configd/test/profile_batch_test.exs) cover the timed
+service trial, failed activation and recovery on both sides of commit.

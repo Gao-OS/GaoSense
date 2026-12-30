@@ -135,6 +135,10 @@ defmodule GaoSense.Configd.OperatorActionsTest do
 
       assert {:ok, %{scope: "diskspace", severity: ^result}} =
                SystemInfo.read("system.status", [], probe, nil)
+
+      if reserved > 0 do
+        assert {:ok, %{severity: :warning}} = SystemInfo.read("system.status", [], probe, true)
+      end
     end
 
     config = %{read_options: %{ipv6: true, share_forward: false}}

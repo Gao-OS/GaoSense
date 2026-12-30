@@ -87,7 +87,7 @@ def grant(kind, payload, generation):
     if request.get(25) != ia + option(26, bytes(8) + b"\x38" + hint):
         raise RuntimeError("unexpected requesting router prefix hint")
     prefix = struct.pack("!IIB", 240, 360, 56) + ip(f"2001:db8:{generation}::")
-    timers = struct.pack("!III", 7, 24 if generation == "b" else 180, 210)
+    timers = struct.pack("!III", 7, 16 if generation == "b" else 180, 210)
     return (bytes([2 if kind == 1 else 7]) + payload[1:4] + option(1, CLIENT) +
             option(2, SERVER) + option(25, timers + option(26, prefix)))
 
@@ -133,7 +133,7 @@ class Links(ExitStack):
             self.lans = [(n, self.connect(n)) for n in (5, 6)]
             vm.send("GS-UPSTREAM\r")
         for kind in ((1, 3) if generation == "b" else (5,)):
-            deadline = time.monotonic() + self.limit + (30 if kind == 5 else 0)
+            deadline = time.monotonic() + self.limit + (35 if kind == 5 else 0)
             while True:
                 mac, src, tag, data = receive(self.upstream, deadline, 4)
                 if tag[0] == 17 and data[:4] == struct.pack("!HH", 546, 547):

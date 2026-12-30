@@ -4,10 +4,10 @@
 
 | Topic | Native | Partial | Local CLI | Catalog only | Total |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **Total** | 163 | 6 | 181 | 16 | 366 |
+| **Total** | 165 | 4 | 181 | 16 | 366 |
 | auth | 0 | 0 | 6 | 0 | 6 |
 | captiveportal | 3 | 0 | 6 | 1 | 10 |
-| configd | 2 | 1 | 0 | 0 | 3 |
+| configd | 3 | 0 | 0 | 0 | 3 |
 | cron | 0 | 0 | 1 | 0 | 1 |
 | dhcrelay | 0 | 0 | 1 | 0 | 1 |
 | dns | 0 | 0 | 2 | 0 | 2 |
@@ -30,7 +30,7 @@
 | radvd | 1 | 0 | 4 | 0 | 5 |
 | shaper | 1 | 0 | 1 | 0 | 2 |
 | syslog | 3 | 0 | 6 | 0 | 9 |
-| system | 22 | 2 | 10 | 4 | 38 |
+| system | 23 | 1 | 10 | 4 | 38 |
 | template | 1 | 2 | 0 | 0 | 3 |
 | unbound | 13 | 0 | 8 | 0 | 21 |
 | webgui | 0 | 0 | 1 | 0 | 1 |
@@ -44,19 +44,21 @@
   Missing or private data is unavailable. The ordinary listener never opens Kea control sockets.
   A private Kea data directory, an ongoing lease file cleanup or multiple providers can prevent the
   offline read. Leave its permissions unchanged. Use the operator command for a live query.
-  Of the 163 native handlers, 112 use ordinary local sources, including three offline firmware
+  Of the 165 native handlers, 114 use ordinary local sources, including three offline firmware
   checks against the last package plan and a local license lookup. The other 51 require a recent report.
   Their original CLI reads still work independently. The complete MAC vendor index uses
   deterministic pages with a file digest. TLS catalogs include cipher properties, installed
   RFC labels and the stock group list. GeoIP reports include source filenames and a timestamp when present.
   [Native read contracts](native-reads.md) cover the pinned HA and Syslog catalogs, configuration-derived
   defaults, typed sysctl metadata, passive discovery, interface state and redacted sockets.
+  System status covers 18 stock detectors including URI-scoped checks, with explicit unknowns.
+  Configd environment reads include the fixed base file and overrides with secrets redacted.
   CPU and traffic [streams](native-reads.md#bounded-streams) use a sequence of independent reads.
   [Template inventory](templates.md) counts the installed targets.
 - **Partial** supports a subset of the arguments, output or effects. Template reload and cleanup affect private previews.
-  System alerts cover root disk space and 11 passive checks. Traffic rankings use interface counters
-  or the last closed NetFlow bucket. Environment reads expose recognized locales and proxy presence.
-  Trust discovery returns source IDs and public certificate metadata for the managed-domain example.
+  Traffic rankings use interface counters or a closed NetFlow bucket. Live host rates require a
+  separate local operator command. Trust discovery covers managed domains and two approved local
+  certificate patterns. Other configured paths and arbitrary regular expressions stay restricted.
 - **Local CLI** requires matching definitions and privileged execution. Includes firewall, interface and DNS reads,
   gateway trials and service operations. The dedicated edit socket can also request selected service operations.
   Kea lease reads return address metadata only. DNS queries use the system resolver for A and AAAA records.
@@ -164,10 +166,10 @@ See the [execution contract](../configd#migration-boundary) and [operator guide]
 Regenerate from `configd/` with `mix run --no-start ../test/action_report.exs --write /path/to/core/src/opnsense/service/conf/actions.d`.
 CI verifies this report against the pinned checkout.
 
-## Native (163)
+## Native (165)
 
 - **captiveportal** `captiveportal.fetch_template`, `captiveportal.list_clients`, `captiveportal.status`
-- **configd** `configd.actions`, `configd.lookup`
+- **configd** `configd.actions`, `configd.environment`, `configd.lookup`
 - **dnsmasq** `dnsmasq.list.dhcp_options`, `dnsmasq.list.dhcp_options6`, `dnsmasq.list.leases`, `dnsmasq.status`
 - **filter** `filter.diag.info`, `filter.diag.state_size`, `filter.diag.table_size`, `filter.diag.top`, `filter.find_table_references`, `filter.geoip.stats`, `filter.list.automatic_destination_nat`, `filter.list.automatic_source_nat`, `filter.list.diverts`, `filter.list.legacy_outbound_nat`, `filter.list.legacy_rules`, `filter.list.non_mvc_rules`, `filter.list.osfp`, `filter.list.pfsync`, `filter.list.rule_ids`, `filter.list.states`, `filter.list.table`, `filter.list.tables`, `filter.read.log`, `filter.rule.stats`, `filter.stream.log`
 - **firmware** `firmware.changelog.current`, `firmware.changelog.date`, `firmware.changelog.html`, `firmware.changelog.latest`, `firmware.changelog.list`, `firmware.changelog.text`, `firmware.check`, `firmware.connection`, `firmware.details`, `firmware.health`, `firmware.license`, `firmware.local`, `firmware.log.show`, `firmware.plugin`, `firmware.probe`, `firmware.product`, `firmware.remote`, `firmware.running`, `firmware.status`, `firmware.tiers`
@@ -185,17 +187,16 @@ CI verifies this report against the pinned checkout.
 - **radvd** `radvd.status`
 - **shaper** `shaper.stats`
 - **syslog** `syslog.list.applications`, `syslog.stats`, `syslog.status`
-- **system** `system.cpu.stream`, `system.diag.activity`, `system.diag.disk`, `system.diag.log`, `system.diag.log_live`, `system.diag.log_stream`, `system.ha.options`, `system.list.locales`, `system.list.nameservers`, `system.list.shells`, `system.list.timezones`, `system.openssl.version`, `system.sensors`, `system.show.mbuf`, `system.show.swapinfo`, `system.show.vmstat_mem`, `system.ssl.ciphers`, `system.ssl.ciphers-keyval`, `system.sysctl.defaults`, `system.sysctl.gather`, `system.sysctl.values`, `system.tls.groups`
+- **system** `system.cpu.stream`, `system.diag.activity`, `system.diag.disk`, `system.diag.log`, `system.diag.log_live`, `system.diag.log_stream`, `system.ha.options`, `system.list.locales`, `system.list.nameservers`, `system.list.shells`, `system.list.timezones`, `system.openssl.version`, `system.sensors`, `system.show.mbuf`, `system.show.swapinfo`, `system.show.vmstat_mem`, `system.ssl.ciphers`, `system.ssl.ciphers-keyval`, `system.status`, `system.sysctl.defaults`, `system.sysctl.gather`, `system.sysctl.values`, `system.tls.groups`
 - **template** `template.list`
 - **unbound** `unbound.check`, `unbound.dumpcache`, `unbound.dumpinfra`, `unbound.listinsecure`, `unbound.listlocaldata`, `unbound.listlocalzones`, `unbound.qstats.clients`, `unbound.qstats.details`, `unbound.qstats.query`, `unbound.qstats.rolling`, `unbound.qstats.totals`, `unbound.stats`, `unbound.status`
 - **wireguard** `wireguard.show`, `wireguard.showconf`, `wireguard.showhandshake`
 - **zfs** `zfs.snapshot.list`, `zfs.snapshot.supported`
 
-## Partial (6)
+## Partial (4)
 
-- **configd** `configd.environment`
 - **interface** `interface.show.top`
-- **system** `system.status`, `system.trust.ext_sources`
+- **system** `system.trust.ext_sources`
 - **template** `template.cleanup`, `template.reload`
 
 ## Local CLI (181)

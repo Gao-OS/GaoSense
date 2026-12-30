@@ -98,26 +98,8 @@ defmodule GaoSense.Configd.CatalogRead do
     if read.(:opendns), do: Map.put(@core, "opendns", "OpenDNS"), else: @core
   end
 
-  defp dispatch("configd.environment", [], read) do
-    # Never enumerate inherited variables. A proxy can carry credentials,
-    # so only advertise whether one was set.
-    locales =
-      for key <- ~w(LANG LC_ALL LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES),
-          value = read.({:environment, key}),
-          is_binary(value) and byte_size(value) <= 16,
-          Regex.match?(~r/\A(?:C|POSIX|[a-z]{2}_[A-Z]{2})(?:\.[uU][tT][fF]-?8)?\z/, value),
-          into: %{},
-          do: {key, value}
-
-    proxy =
-      for key <- ~w(http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY),
-          value = read.({:environment, key}),
-          is_binary(value) and value != "",
-          into: %{},
-          do: {key, true}
-
-    Map.merge(locales, proxy)
-  end
+  defp dispatch("configd.environment", [], read),
+    do: GaoSense.Configd.ActionEnvironment.snapshot(read)
 
   defp dispatch("syslog.list.applications", [], read) do
     stock =
@@ -196,6 +178,8 @@ defmodule GaoSense.Configd.CatalogRead do
   end
 
   defp read({:environment, name}), do: System.get_env(name)
+  defp read(:action_environment), do: GaoSense.Configd.ActionEnvironment.load()
+  defp read(key) when key in [:local_crt, :local_pem], do: GaoSense.Configd.TrustSources.read(key)
   defp read(:public_certificates), do: GaoSense.Configd.TrustSources.read()
 
   defp read({kind, _} = key) when kind in [:pkg_info, :remote_packages, :annotations],

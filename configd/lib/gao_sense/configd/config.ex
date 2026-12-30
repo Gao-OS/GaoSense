@@ -177,6 +177,19 @@ defmodule GaoSense.Configd.Config do
      %{
        ipv6: not set?(tree, ~w(OPNsense Interfaces settings disableipv6)),
        share_forward: set?(tree, ~w(system pf_share_forward)),
+       hostwatch_enabled: enabled?(tree, ~w(OPNsense Hostwatch general enabled)),
+       development: field(tree, ~w(system deployment), 32) == "development",
+       no_root: set?(tree, ~w(system webgui noroot)),
+       ikev1:
+         Enum.any?(select(tree, ~w(OPNsense Swanctl Connections Connection)), fn conn ->
+           enabled?(conn, ["enabled"]) and field(conn, ["version"], 1) in ["0", "1"]
+         end),
+       legacy_ikev1:
+         select(tree, ~w(ipsec enable)) != [] and
+           Enum.any?(select(tree, ~w(ipsec phase1)), fn entry ->
+             not set?(entry, ["disabled"]) and
+               field(entry, ["iketype"], 32) in [nil, "ike", "ikev1"]
+           end),
        maintenance: set?(tree, ["virtualip_carp_maintenancemode"]),
        carp_vips:
          Enum.count(select(tree, ~w(virtualip vip)), &(field(&1, ["mode"], 16) == "carp"))
@@ -185,6 +198,8 @@ defmodule GaoSense.Configd.Config do
     MatchError -> {:error, :invalid_config}
     CaseClauseError -> {:error, :invalid_config}
   end
+
+  defp enabled?(tree, path), do: select(tree, path) == [] or set?(tree, path)
 
   defp set?(tree, path) do
     case select(tree, path) do

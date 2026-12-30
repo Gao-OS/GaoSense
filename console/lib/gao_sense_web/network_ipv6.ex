@@ -41,6 +41,16 @@ defmodule GaoSenseWeb.NetworkIPv6 do
     end
   end
 
+  def delegated?(cidr, gateway) do
+    with {:ok, _, bits} when bits in 49..64 <- prefix(cidr),
+         true <- destination?(cidr),
+         {:ok, hop} <- parse(gateway) do
+      rem(hop, @subnet_size) != 0 and hop not in range(cidr)
+    else
+      _ -> false
+    end
+  end
+
   def route(ctx, op, fields) do
     definition =
       if op == "route6-delete", do: "interface.route.del", else: "interface.routes.configure"

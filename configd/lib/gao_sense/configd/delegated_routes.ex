@@ -25,16 +25,27 @@ defmodule GaoSense.Configd.DelegatedRoutes do
 
   def limit, do: @max
 
-  def sync(store, wanted) when is_list(wanted) and length(wanted) <= @max do
+  # This probe is deliberately read-only. A review must not settle an
+  # interrupted write or claim ownership of a route absent from the journal.
+  @doc false
+  def snapshot(store) do
     saved = load(store)
+    {saved, recover(store, saved)}
+  end
+
+  def sync(store, wanted) when is_list(wanted) and length(wanted) <= @max do
     desired = index(wanted)
     true = map_size(desired) == length(wanted)
     true = Enum.all?(wanted, &valid?/1)
+    {saved, current} = snapshot(store)
+
+    # Check even an empty journal. Otherwise losing the last route between
+    # approval and withdrawal would silently pause automatic renewal.
+    if store[:reviewed] && store.reviewed != {saved, current}, do: throw(:stale_preview)
 
     if saved == [] and wanted == [] do
       {:ok, %{routes: [], changes: 0}}
     else
-      current = recover(store, saved)
       if current != saved, do: save!(store, current)
       # Withdraw released delegations and previous next hops first.
       {keep, drop} =
@@ -75,8 +86,11 @@ defmodule GaoSense.Configd.DelegatedRoutes do
   rescue
     _ -> {:error, :pd_conflict}
   catch
-    :throw, reason when reason in [:pd_conflict, :storage, :unconfirmed] -> {:error, reason}
-    _, _ -> {:error, :unconfirmed}
+    :throw, reason when reason in [:pd_conflict, :storage, :unconfirmed, :stale_preview] ->
+      {:error, reason}
+
+    _, _ ->
+      {:error, :unconfirmed}
   end
 
   def sync(_, _), do: {:error, :invalid_parameters}
@@ -195,6 +209,14 @@ defmodule GaoSense.Configd.DelegatedRoutes do
 
     args =
       if new, do: args ++ ["-proto2", "-expire", Integer.to_string(new["expires"])], else: args
+
+    if store[:approved?] && not store.approved?.() do
+      # This write was never attempted. Do not leave an intent that could
+      # later be mistaken for ownership of another writer's route.
+      if new, do: save!(store, current)
+      ChangeAudit.record(store.audit, :system, "pd." <> verb, dev, :failed)
+      throw(:unconfirmed)
+    end
 
     if new && new["expires"] <= store.clock.() + 2, do: throw(:unconfirmed)
     # Reconcile the result, including a lost command acknowledgement.

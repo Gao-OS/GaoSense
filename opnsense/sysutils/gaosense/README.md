@@ -1,6 +1,6 @@
 # os-gaosense
 
-Version 0.20.0 ships two independently supervised Elixir releases for an
+Version 0.21.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. All services are disabled on first install.
 
 | rc.d service | Runs as | Role |
@@ -117,7 +117,7 @@ persistent on your appliance before relying on them across reboots.
 
 ### Native import
 
-After upgrading to 0.20.0, refresh the snapshot. The template flags and
+After upgrading to 0.21.0, refresh the snapshot. The template flags and
 action classifications changed. Reimport before invoking actions, then
 republish the report groups you use. For private configuration generations
 and rollback, see [gaosense-template](../../../docs/templates.md).

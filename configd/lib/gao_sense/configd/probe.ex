@@ -17,6 +17,7 @@ defmodule GaoSense.Configd.Probe do
     help6: ~w(/usr/local/sbin/dnsmasq --help dhcp6),
     system_stats:
       ~w(/sbin/sysctl hw.ncpu hw.physmem hw.pagesize kern.ostype kern.osrelease kern.boottime kern.cp_time vm.stats.vm.v_free_count vm.stats.vm.v_active_count vm.stats.vm.v_inactive_count vm.stats.vm.v_wire_count),
+    mounts: ~w(/sbin/mount -p),
     disk: ~w(/bin/df -abT --libxo json),
     swap: ~w(/usr/sbin/swapinfo -k),
     vmstat_mem: ~w(/usr/bin/vmstat -m -z --libxo json),
@@ -51,6 +52,31 @@ defmodule GaoSense.Configd.Probe do
 
   def run(id) when is_map_key(@commands, id), do: command(Map.fetch!(@commands, id))
   def run(_), do: {:error, :unsupported}
+
+  # Match the non-blocking shared lock on OPNsense's boot marker. Only
+  # explicit contention means booting. Lack of read permission is unknown.
+  def boot_status do
+    with {:unix, :freebsd} <- :os.type(),
+         {:ok, %{type: :regular, uid: owner}} when owner in [0, 789] <-
+           File.lstat("/var/run/booting") do
+      env = for {key, _} <- System.get_env(), do: {key, nil}
+      args = ~w(-k 1 2 /usr/local/bin/flock -n -s /var/run/booting /usr/bin/true)
+
+      case System.cmd("/bin/timeout", args,
+             env: env,
+             stderr_to_stdout: true,
+             into: %GaoSense.Configd.Limited{}
+           ) do
+        {"", 0} -> :ok
+        {"", 1} -> :warning
+        _ -> :unknown
+      end
+    else
+      _ -> :unknown
+    end
+  catch
+    _, _ -> :unknown
+  end
 
   defp command(argv) do
     if :os.type() == {:unix, :freebsd} do

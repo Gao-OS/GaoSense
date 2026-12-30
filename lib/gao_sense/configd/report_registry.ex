@@ -2,7 +2,7 @@ defmodule GaoSense.Configd.ReportRegistry do
   @moduledoc "Pinned read-only projections, including restricted variants of reporting actions."
   def definitions do
     [
-      {"configd.environment", :partial, :catalog_read,
+      {"configd.environment", :native, :catalog_read,
        %{"command" => "env | sort", "parameters" => "", "type" => "script_output"}},
       {"system.ha.options", :native, :catalog_read,
        %{

@@ -239,6 +239,9 @@ jobs:
         with:
           name: os-gaosense-freebsd-15.1-amd64
           path: dist
+      - name: Check DHCPv6 peer and router advertisement assertions
+        if: matrix.scenario == 'wan'
+        run: python3 -B -m unittest discover -s test/opnsense
       - name: Prepare an isolated serial guest
         run: |
           sudo apt-get update -qq

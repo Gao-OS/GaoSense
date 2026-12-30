@@ -379,6 +379,13 @@ PY
 }
 check_pd_routes() {
     step "Testing live Kea prefix delegation on the isolated OPT3 subnet"
+    step "Starting the edit listener only for the delegated route check"
+    "$watchdog" onestop
+    echo 'gaosense_gateway_web_edits="YES"' >> /etc/rc.conf.d/gaosense_gateway
+    "$watchdog" onestart
+    wait_for test -S /var/run/gaosense-control/edit.sock
+    echo 'gaosense_gateway_enable="YES"' > /etc/rc.conf.d/gaosense_gateway
+    wait_for same_policy
     pins=/usr/local/etc/gaosense-pd.json
     test ! -e "$pins"
     gaosense-gateway pd_status >/dev/null
@@ -388,6 +395,16 @@ check_pd_routes() {
     chmod 0600 "$pins"
     gaosense-gateway pd_refresh | grep -qF '"prefix":"2001:db8:7:2::/64"'
     netstat -rnW -f inet6 | awk '$1=="2001:db8:7:2::/64" && $2=="2001:db8:6::2" && $3=="UGS2" {ok=1} END {exit !ok}'
+    step "Verifying web approval withdrawal refresh and replay rejection"
+    grant=/var/run/gaosense-gateway/enable-pd-web
+    test ! -e "$grant" && test ! -L "$grant" || exit 1
+    printf '%s\n' pd-web-v1 > "$grant"
+    cat "$operator" "$secret" | client _gaosense pd-drain
+    if netstat -rnW -f inet6 | grep -qF '2001:db8:7:2::/64'; then exit 1; fi
+    cat "$operator" "$secret" | client _gaosense pd-refresh
+    netstat -rnW -f inet6 | awk '$1=="2001:db8:7:2::/64" && $2=="2001:db8:6::2" && $3=="UGS2" {ok=1} END {exit !ok}'
+    rm "$grant"
+    cat "$operator" "$secret" | client _gaosense pd-revoked
     lease_pd lease6-del
     gaosense-gateway pd_refresh | grep -qF '"routes":[]'
     rm "$pins"
@@ -575,6 +592,47 @@ PY
 }
 # Only the throwaway image transitions from stock Dnsmasq to standalone
 # Kea. A deployment itself never edits the factory service enable flags.
+template_trials() (
+    step "Reviewing staged EEx output against live Unbound"
+    before=$(sha256 -q "$xml")
+    sed 's/192\.168\.1\.12/192.168.1.11/' /root/gs-dns.json > /root/gs-trial.json
+    digest() {
+        sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p'
+    }
+    sha=$(gaosense-gateway profile_plan unbound < /root/gs-trial.json | digest)
+    test "${#sha}" = 64
+    gaosense-gateway profile_publish unbound "$sha" < /root/gs-trial.json >/dev/null
+    rm /root/gs-trial.json
+    rev=$(gaosense-gateway status | sed -n 's/.*"revision":\([0-9]*\).*/\1/p')
+    test -n "$rev"
+    for decision in timeout confirm; do
+        review=$(gaosense-gateway template_plan "$rev" unbound)
+        printf '%s\n' "$review" | grep -qF '192.168.1.10'
+        printf '%s\n' "$review" | grep -qF '192.168.1.11'
+        check_dns 192.168.1.10
+        sha=$(printf '%s\n' "$review" | digest)
+        test "${#sha}" = 64
+        trial template_trial "$rev" "$sha" unbound
+        gaosense-gateway status | grep -qF '"action":"template"'
+        check_dual_dns 192.168.1.11
+        if [ "$decision" = timeout ]; then
+            step "Waiting for automatic EEx rollback without operator approval"
+            sleep 61
+            wait_for check_dns 192.168.1.10
+            if gaosense-gateway confirm "$ticket" >/dev/null 2>&1; then exit 1; fi
+        else
+            gaosense-gateway confirm "$ticket"
+            check_dual_dns 192.168.1.11
+            rev=$((rev + 1))
+        fi
+        state=$(gaosense-gateway status)
+        printf '%s\n' "$state" | grep -qF '"pending":null'
+        printf '%s\n' "$state" | grep -qE "\"revision\":$rev[,}]"
+        test ! -e "$root/transaction.json"
+        test "$(sha256 -q "$xml")" = "$before"
+    done
+    step "Verified live EEx timeout rollback and confirmed DNS change"
+)
 deploy_kea() {
     step "Preparing independent DHCPv4 on the disposable LAN"
     root=/usr/local/etc/gaosense-services
@@ -624,6 +682,7 @@ PY
     {"domain":"edge.example.test","address":"2001:db8::77","ttl":"300"}
 ],"forwards":[]}
 DNS
+    template_trials
     review=$(gaosense-gateway profile_plan unbound < /root/gs-dns.json)
     sha=$(printf '%s\n' "$review" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
     gaosense-gateway profile_publish unbound "$sha" < /root/gs-dns.json > /dev/null

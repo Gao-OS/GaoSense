@@ -11,7 +11,7 @@ alias GaoSense.Configd.{ActionRegistry, Client, ReportGroups}
 137 = Enum.count(actions, & &1.parameterized)
 
 counts = Enum.frequencies_by(actions, &ActionRegistry.support/1)
-%{native: 163, partial: 6, local: 181, catalog: 16} = counts
+%{native: 165, partial: 4, local: 181, catalog: 16} = counts
 IO.inspect(counts, label: "Pinned 366-action baseline")
 
 for a <- actions do
@@ -51,13 +51,14 @@ checks =
      end},
     {"system.status", [],
      &(&1["scope"] == "diskspace" and &1["mountpoint"] == "/" and
-         &1["checks"]["diskspace"] == &1["severity"] and map_size(&1["checks"]) == 12)},
+         &1["checks"]["diskspace"] == &1["severity"] and map_size(&1["checks"]) == 12 and
+         map_size(&1["statuses"]) == 7 and is_list(&1["alerts"]) and is_list(&1["unknown"]))},
     {"system.sysctl.defaults", [],
      &(map_size(&1) == 58 and &1["net.inet.ip.forwarding"]["default"] == "1")},
     {"configd.environment", [],
-     &(is_map(&1) and
+     &(&1["action_environment"]["source"] in ~w(inherited configured unavailable) and
          Map.keys(&1) --
-           ~w(LANG LC_ALL LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY) ==
+           ~w(LANG LC_ALL LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES action_environment http_proxy https_proxy ftp_proxy all_proxy no_proxy HTTP_PROXY HTTPS_PROXY FTP_PROXY ALL_PROXY NO_PROXY) ==
            [])},
     {"system.ha.options", [],
      &(&1["users"] == "Users and Groups" and &1["syslog"] == "Netflow / Insight")},
@@ -172,7 +173,7 @@ checks =
     {"system.sysctl.gather", [],
      &(&1["kern.ostype"]["value"] == "FreeBSD" and &1["hw.ncpu"]["type"] in ["r", "w", "t"])},
     {"configd.actions", ["json"],
-     &(length(&1) == 366 and Enum.count(&1, fn row -> row["mode"] == "native" end) == 163)},
+     &(length(&1) == 366 and Enum.count(&1, fn row -> row["mode"] == "native" end) == 165)},
     {"configd.lookup", ["interface show interfaces"], &(&1 == "OK")},
     {"template.list", [], &("OPNsense/Monit [2]" in &1)},
     {"template.cleanup", ["OPNsense/Monit"], &(&1["removed"] == false)},
@@ -204,6 +205,12 @@ unpublished =
 
 for name <- unpublished, do: {:error, :unavailable} = Client.invoke(name)
 true = Enum.sort(registered) == Enum.sort(unpublished ++ for({n, _, _} <- tl(checks), do: n))
+
+{:ok, %{value: %{"statuses" => scoped}}} =
+  Client.invoke("system.status", ["/ui/unbound/general"])
+
+true = map_size(scoped) == 8 and scoped["unboundoverride"] in ~w(ok notice unknown)
+{:error, :invalid_parameters} = Client.invoke("system.status", ["dismiss", "firewall"])
 
 results =
   for {name, args, check} <- checks do

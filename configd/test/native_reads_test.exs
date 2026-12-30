@@ -49,6 +49,12 @@ defmodule GaoSense.Configd.NativeReadsTest do
     assert config.read_options == %{
              ipv6: false,
              share_forward: true,
+             hostwatch_enabled: true,
+             stock_system_267: false,
+             development: false,
+             no_root: false,
+             ikev1: false,
+             legacy_ikev1: false,
              maintenance: true,
              carp_vips: 1
            }

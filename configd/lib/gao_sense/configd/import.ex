@@ -59,12 +59,13 @@ defmodule GaoSense.Configd.Import do
     with {:ok, tree} <- Config.parse(xml),
          {:ok, opts} <- Config.read_options(tree),
          {:ok, actions} <- inventory(directory),
+         stock = match?(%{stock_267: true}, actions["system.status"]),
          projection = %{
            imported_at: System.system_time(:millisecond),
            config:
              Config.summary(tree)
              |> Map.put(:templates, GaoSense.Configd.Templates.inputs(tree))
-             |> Map.put(:read_options, opts),
+             |> Map.put(:read_options, Map.put(opts, :stock_system_267, stock)),
            actions: Actions.summary(actions)
          },
          {:ok, bytes} <- encode(projection, xml),

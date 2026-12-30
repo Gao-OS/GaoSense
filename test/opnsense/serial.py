@@ -120,7 +120,12 @@ def guest(vm, phase, directory, kvm, links=None):
             if label == "Unconfirmed LAN alias present for power cut":
                 armed = True
             if links and label in ("WAN exchange b", "WAN exchange c"):
-                links.exchange(vm, label[-1])
+                try:
+                    links.exchange(vm, label[-1])
+                except (TimeoutError, RuntimeError):
+                    # Drain a guest-side failure marker before filtering diagnostics.
+                    vm.expect([r"\nGS-ERROR\r*\n", pexpect.TIMEOUT], timeout=2)
+                    raise
             if links and label in ("Observe both LANs b", "Observe both LANs c"):
                 links.verify(vm, label[-1])
             if label == "Observe managed router advertisement":
@@ -151,7 +156,7 @@ def diagnostic(output):
         r"^(?:qemu-system-x86_64:|OPNsense [0-9]|FreeBSD [0-9]|GS-|"
         r"mount(?:_cd9660)?:|ld-elf\.so\.1:|pkg:|kldload:|vtnet[0-6]:|"
         r"Gateway request failed|GaoSense import failed|PF preview failed|gaosense:|"
-        r"Fatal error:|Parse error:|PHP (?:Fatal|Parse) error:|pfctl:|"
+        r"ifconfig:|procstat:|Fatal error:|Parse error:|PHP (?:Fatal|Parse) error:|pfctl:|"
         r'  File "<string>", line [0-9]+|RuntimeError: operator check failed|'
         r"PermissionError:|ConnectionRefusedError:|FileNotFoundError:|chroot:|"
         r"Loading kernel|Mounting filesystems|Launching the init|Starting |"
@@ -186,7 +191,7 @@ def boot(directory, wan=False):
                 continue
             yield vm, kvm
             return
-        except (pexpect.TIMEOUT, pexpect.EOF, RuntimeError):
+        except (pexpect.TIMEOUT, pexpect.EOF, RuntimeError, OSError):
             diagnostic(vm.before or "")
             raise
         finally:

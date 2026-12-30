@@ -7,7 +7,7 @@ on amd64 under QEMU. Nano is the preinstalled serial edition. The test
 covers a running OPNsense installation and its boot scripts. DVD
 installation, in-place firmware upgrades and physical NICs remain untested.
 
-## Acceptance checks
+## Persistence checks
 
 1. Boot with seven isolated VirtIO adapters. Let the stock
    [automatic assignment](https://github.com/opnsense/core/blob/26.7/src/etc/inc/console.inc)
@@ -29,7 +29,8 @@ installation, in-place firmware upgrades and physical NICs remain untested.
 4. Start the local watchdog. Pause WAN solicitation and exercise the
    dedicated edit protocol under the console UID. Require a separate root
    grant and change password, reject a reused withdrawal ticket and verify
-   revocation. Remove the test client before resuming automatic checks.
+   revocation. Verify the WAN grant cannot authorize downstream route edits.
+   Remove the test client before resuming automatic checks.
    Trial a LAN address change from
    `192.168.1.1/24` to `192.168.1.9/24` and compare the unchanged XML
    digest with the updated kernel address. Confirm and verify that the
@@ -78,8 +79,11 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    previous empty snapshot. Inspect the saved rule by version, trial it,
    cancel and require the empty snapshot again.
 8. Save the guest XML, check all five spare MAC addresses and assign
-   the three OPT ports listed below. Stop and disable Dnsmasq, then deploy
-   Unbound and standalone Kea. Inject a failed Kea start with a changed lease
+   the three OPT ports listed below. Stop and disable Dnsmasq. Review an
+   Unbound EEx draft, check its live A and AAAA answers, let the ticket
+   expire and verify the previous answer. Reject late confirmation, then
+   run a new trial and confirm it. Check the revision, undo state and
+   unchanged XML. Deploy Unbound and standalone Kea together. Inject a failed Kea start with a changed lease
    lifetime. Require automatic restoration, query the same host for A and
    AAAA records and check the DHCP reservation, lease lifetime and domain
    (option 15) in the ACK.
@@ -103,7 +107,9 @@ installation, in-place firmware upgrades and physical NICs remain untested.
     deployed digest, healthy listeners and a successful audit record.
 11. Seed one synthetic IA_PD lease through the isolated Kea6 control socket.
     Pin its DUID and IAID to `2001:db8:6::2`, refresh and check the route
-    for `2001:db8:7:2::/64` in the kernel. Delete the lease and verify
+    for `2001:db8:7:2::/64` in the kernel. Enable the separate PD grant. Use
+    the console UID to withdraw and refresh the route. Check the FIB after
+    each change and reject replay. Revoke access. Delete the lease and verify
     withdrawal. This tests route installation and removal. The separate
     [packet trial](../test/profiles) requests actual IA_NA and IA_PD leases.
 12. Reboot with independent Kea4, Kea6 and Radvd enabled. Verify that the stock
@@ -177,6 +183,26 @@ only. The guest generates separate random login and operator passwords.
 The client receives its test credentials over a pipe. No guest disk, raw
 transcript, XML, credential or backup is uploaded.
 
+## Dynamic IPv6 and restart checks
+
+A separate job uses a fresh Nano disk and the same package. Three private
+QEMU streams connect a [DHCPv6 server and two clients](../test/opnsense/wan.py)
+to vtnet4, vtnet5 and vtnet6. The [guest](../test/opnsense/wan.sh) assigns
+the ports only on this disk, permits local DHCPv6 and ICMPv6 and enables
+the private service instances. The upstream delegates a /56, then returns
+a different /56 at renewal. On **each** LAN check both generations of
+kernel addresses, Unbound AAAA answers, autonomous prefixes, RDNSS and
+stateless Kea6 replies. Require the former prefix to have zero preferred
+lifetime on renumbering.
+
+Take 13 watchdog samples five seconds apart while checking both services
+and DNS. Require an unchanged PID and limit end-to-start growth to 64 MiB
+RSS and 24 descriptors. Log the peaks. Kill only the disposable gateway
+worker, stop replying upstream and check that the restarted writer removes
+both generations of aliases, the runtime services and DNS records. Repeat
+two more worker restarts with the test configuration removed. This is a
+short regression check. It cannot establish long-term memory stability.
+
 ## Reproduce on Ubuntu 24.04
 
 Use an unprivileged amd64 account on a disposable development machine.
@@ -196,7 +222,8 @@ and `SHA256`. This unsigned lab package should only come from a trusted
 build. Check its SHA-256 against that run's build log.
 
 ```sh
-bash test/opnsense/run.sh --ephemeral-ci
+bash test/opnsense/run.sh --ephemeral-ci persistence
+bash test/opnsense/run.sh --ephemeral-ci wan
 ```
 
 The [runner](../test/opnsense/run.sh) checks the compressed image against

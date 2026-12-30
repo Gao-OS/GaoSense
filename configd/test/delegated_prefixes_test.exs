@@ -2,8 +2,10 @@ defmodule GaoSense.Configd.DelegatedPrefixesTest do
   use ExUnit.Case, async: true
 
   alias GaoSense.Configd.{
+    ChangeAudit,
     DelegatedPrefixes,
     DelegatedRoutes,
+    EditControl,
     Gateway,
     PrivateFiles,
     ServiceProfile
@@ -420,5 +422,180 @@ defmodule GaoSense.Configd.DelegatedPrefixesTest do
     assert {:ok, :draining} = Gateway.request(pid, ["drain"])
     assert {:error, :draining} = Gateway.request(pid, ["pd_refresh"])
     assert [] == Agent.get(ctx.env, & &1.routes)
+  end
+
+  defp reviewer(ctx) do
+    dir = ctx.tmp_dir
+    audit = %{uid: ctx.store.uid, dir: Path.join(dir, "audit")}
+    path = Path.join(dir, "gateway")
+    pd = %{ctx.store | audit: audit}
+    pid = start_supervised!({Gateway, path: path, pd: pd, audit: audit})
+    {pid, Path.join(dir, "enable-pd-web"), audit}
+  end
+
+  defp report(pid) do
+    assert {:ok, status} = Gateway.request(pid, ["pd_overview"], :web)
+    status
+  end
+
+  defp apply_review(pid, report, verb \\ "refresh"),
+    do: Gateway.request(pid, ["pd_apply", verb, report.sha256], :web)
+
+  test "the operator reviews only the selected downstream routes and can drain without deleting leases",
+       ctx do
+    {pid, grant, audit} = reviewer(ctx)
+    refute report(pid).controls
+    :ok = PrivateFiles.replace(grant, "pd-web-v1\n")
+    view = report(pid)
+    assert %{controls: true, leases: [@desired], routes: []} = view
+    refute JSON.encode!(view) =~ @duid
+    refute JSON.encode!(view) =~ "iaid"
+    refute File.exists?(ctx.store.file)
+    assert [] == Agent.get(ctx.env, & &1.commands)
+
+    assert {:ok, %{status: :enabled, changes: 1, routes: [@initial], controls: false}} =
+             apply_review(pid, view)
+
+    assert {:error, :stale_preview} = apply_review(pid, view, "drain")
+    assert %{routes: [@initial], leases: [@desired]} = view = report(pid)
+    assert {:ok, %{status: :paused, changes: 1, routes: []}} = apply_review(pid, view, "drain")
+    send(pid, :pd_tick)
+    assert {:ok, %{status: :paused}} = Gateway.request(pid, ["pd_status"])
+    assert [%{"type" => "IA_PD"}] = Agent.get(ctx.env, & &1.leases)
+    assert {:ok, %{status: :enabled}} = apply_review(pid, report(pid))
+    assert ~w(add delete add) == Agent.get(ctx.env, & &1.commands)
+
+    assert {:ok, rows} = ChangeAudit.list(audit)
+
+    assert ~w(pd.refresh pd.drain pd.refresh) ==
+             for(%{"origin" => "web", "outcome" => "ok", "action" => op} <- rows, do: op)
+
+    refute JSON.encode!(rows) =~ @duid
+  end
+
+  test "control requires a fresh private grant, unchanged lease plan and verified kernel ownership",
+       ctx do
+    {pid, grant, _} = reviewer(ctx)
+    :ok = PrivateFiles.replace(Path.join(ctx.tmp_dir, "enable-wan-web"), "wan-web-v1\n")
+    refute report(pid).controls
+    :ok = PrivateFiles.replace(grant, "wan-web-v1\n")
+    refute report(pid).controls
+    :ok = PrivateFiles.replace(grant, "pd-web-v1\n")
+    File.chmod!(grant, 0o640)
+    refute report(pid).controls
+    File.chmod!(grant, 0o600)
+    File.ln!(grant, grant <> ".other")
+    refute report(pid).controls
+    File.rm!(grant <> ".other")
+    first = report(pid)
+    second = report(pid)
+    assert {:error, :stale_preview} = apply_review(pid, first)
+    assert {:error, :stale_preview} = apply_review(pid, second)
+    view = report(pid)
+
+    :sys.replace_state(pid, fn s ->
+      put_in(s.pd_review, put_elem(s.pd_review, 1, System.monotonic_time(:millisecond)))
+    end)
+
+    assert {:error, :stale_preview} = apply_review(pid, view)
+    view = report(pid)
+    Agent.update(ctx.env, &%{&1 | leases: [%{@lease | "valid-lft" => 30}]})
+    assert {:error, :stale_preview} = apply_review(pid, view)
+    view = report(pid)
+    :ok = PrivateFiles.replace(ctx.store.config, JSON.encode!(@cfg) <> "\n")
+    assert {:error, :stale_preview} = apply_review(pid, view)
+    view = report(pid)
+    File.rm!(grant)
+    assert {:error, :stale_preview} = apply_review(pid, view)
+    assert [] == Agent.get(ctx.env, & &1.commands)
+    :ok = PrivateFiles.replace(grant, "pd-web-v1\n")
+    assert {:ok, _} = Gateway.request(pid, ["pd_refresh"])
+    view = report(pid)
+    assert view.controls
+    Agent.update(ctx.env, &%{&1 | routes: [row(@prefix, @via, "UGS")]})
+    assert {:error, :stale_preview} = apply_review(pid, view, "drain")
+    refute report(pid).controls
+    assert ["add"] == Agent.get(ctx.env, & &1.commands)
+  end
+
+  test "a revoked Web grant between lease lookup and route add blocks the write", ctx do
+    run = ctx.store.run
+    path = Path.join(ctx.tmp_dir, "enable-pd-web")
+
+    probe = fn command, args ->
+      if command == "/sbin/ifconfig", do: File.rm!(path)
+      run.(command, args)
+    end
+
+    {pid, grant, _} = reviewer(put_in(ctx.store.run, probe))
+    :ok = PrivateFiles.replace(grant, "pd-web-v1\n")
+    assert {:error, :unconfirmed} = apply_review(pid, report(pid))
+    assert [] == Agent.get(ctx.env, & &1.commands)
+    assert {[], []} == DelegatedRoutes.snapshot(ctx.store)
+  end
+
+  test "a changed route journal during revalidation cannot silently pause renewal", ctx do
+    probe = fn command, args ->
+      result = ctx.store.run.(command, args)
+
+      if command == "/usr/bin/netstat" and Agent.get(ctx.env, & &1.fault) == :journal do
+        :ok = PrivateFiles.replace(ctx.store.file, JSON.encode!([1, []]))
+      end
+
+      result
+    end
+
+    {pid, grant, _} = reviewer(put_in(ctx.store.run, probe))
+    :ok = PrivateFiles.replace(grant, "pd-web-v1\n")
+    assert {:ok, _} = Gateway.request(pid, ["pd_refresh"])
+    view = report(pid)
+    assert view.controls and view.routes == [@initial]
+    Agent.update(ctx.env, &%{&1 | fault: :journal})
+    assert {:error, :stale_preview} = apply_review(pid, view, "drain")
+    assert {:ok, %{status: :enabled}} = Gateway.request(pid, ["pd_status"])
+    refute :sys.get_state(pid).pd_paused
+    assert ["add"] == Agent.get(ctx.env, & &1.commands)
+  end
+
+  test "route controls are unavailable during recovery, pending trials or without authentication",
+       ctx do
+    {pid, grant, _} = reviewer(ctx)
+    :ok = PrivateFiles.replace(grant, "pd-web-v1\n")
+
+    call = fn password, args ->
+      [1, code, result] =
+        EditControl.handle(
+          JSON.encode!([1, password, args]),
+          &(&1 == "change"),
+          &Gateway.request(pid, &1, :web),
+          fn _ -> flunk() end
+        )
+        |> JSON.decode!()
+
+      {code, result}
+    end
+
+    assert {"error", "denied"} = call.("login", ["pd_overview"])
+    assert {"ok", %{"controls" => true, "sha256" => sha}} = call.("change", ["pd_overview"])
+    assert {"error", "denied"} = call.("login", ["pd_apply", "refresh", sha])
+
+    for args <- [
+          ["pd_status"],
+          ["pd_refresh"],
+          ["pd_drain"],
+          ["pd_overview", "other"],
+          ["pd_apply", "add", sha],
+          ["pd_apply", "refresh", sha, @prefix],
+          ["pd_apply", "drain", String.duplicate("G", 64)]
+        ] do
+      assert {"error", "invalid_request"} = call.("change", args)
+    end
+
+    :sys.replace_state(pid, &put_in(&1, [:record, :pending], %{}))
+    assert {"error", "stale_preview"} = call.("change", ["pd_apply", "refresh", sha])
+    refute report(pid).controls
+    :sys.replace_state(pid, &%{put_in(&1, [:record, :pending], nil) | wan_recovery: true})
+    refute report(pid).controls
+    assert [] == Agent.get(ctx.env, & &1.commands)
   end
 end

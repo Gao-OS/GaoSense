@@ -14,6 +14,7 @@ defmodule GaoSense.Configd.Gateway do
     GatewayDrift,
     ChangeAudit,
     DelegatedPrefixes,
+    PDControl,
     ProfileStore,
     ProfileDeploy,
     Services,
@@ -26,6 +27,7 @@ defmodule GaoSense.Configd.Gateway do
     PFAliasStore,
     PFAnchor,
     PFCheckpoint,
+    TemplateTrial,
     WanAddress,
     WanControl,
     WanServices
@@ -58,7 +60,7 @@ defmodule GaoSense.Configd.Gateway do
       do: GenServer.call(pid, {{verb, :crypto.hash(:sha256, ticket)}, now(), origin}, 175_000)
 
   def request(pid, [verb | _] = args, origin)
-      when verb in ~w(profile_deploy batch_deploy profile_preview batch_preview bundle_plan bundle_trial drain pd_refresh pd_drain wan_refresh wan_drain wan_apply),
+      when verb in ~w(profile_deploy batch_deploy profile_preview batch_preview bundle_plan bundle_trial template_plan template_trial drain pd_refresh pd_drain wan_refresh wan_drain wan_apply pd_overview pd_apply),
       do: GenServer.call(pid, {args, now(), origin}, 175_000)
 
   def request(pid, args, origin), do: GenServer.call(pid, {args, now(), origin}, 30_000)
@@ -80,6 +82,7 @@ defmodule GaoSense.Configd.Gateway do
         wan_recovery: false,
         wan_paused: false,
         pd: opts[:pd],
+        pd_review: nil,
         pd_status: %{status: :pending},
         pd_paused: false,
         origin: :system,
@@ -105,9 +108,11 @@ defmodule GaoSense.Configd.Gateway do
         draining: false
       }
 
-      # An open bundle owns any profile undo stack. In particular, do not
-      # undo services if the XML was already published before a crash.
-      unless match?(%{"action" => "bundle"}, record.pending) do
+      # An open bundle or template trial owns the profile undo stack.
+      # Resolve its commit point before attempting generic recovery.
+      group = match?(%{"action" => action} when action in ~w(bundle template), record.pending)
+
+      unless group do
         if GatewayBundle.boot(state) != :ok, do: exit(:bundle_recovery_required)
 
         if ProfileDeploy.recover(state.profiles, state.audit) != :ok,
@@ -122,10 +127,9 @@ defmodule GaoSense.Configd.Gateway do
         # Allow an orphaned command to reach its 2s deadline plus the
         # 1s kill grace. The adapter also takes a process-external lock.
         Keyword.get(opts, :settle, fn ->
-          if match?(%{"action" => "bundle"}, record.pending) and
-               ProfileDeploy.pending?(state.profiles),
-             do: Process.sleep(21_000),
-             else: Process.sleep(4_000)
+          if group and ProfileDeploy.pending?(state.profiles),
+            do: Process.sleep(21_000),
+            else: Process.sleep(4_000)
         end).()
 
         restored = revert(state, :restart)
@@ -295,9 +299,9 @@ defmodule GaoSense.Configd.Gateway do
       else: {reply, next}
   end
 
-  defp run_pd(s, operation) do
-    result = DelegatedPrefixes.run(s.pd, operation)
+  defp run_pd(s, operation), do: pd_result(s, operation, DelegatedPrefixes.run(s.pd, operation))
 
+  defp pd_result(s, operation, result) do
     summary =
       case result do
         {:ok, report} -> report
@@ -383,6 +387,13 @@ defmodule GaoSense.Configd.Gateway do
 
   defp dispatch(["wan_overview"], %{origin: :web} = s),
     do: WanControl.overview(s, wan_available?(s))
+
+  defp dispatch(["pd_overview"], %{origin: :web} = s),
+    do: PDControl.overview(s, wan_available?(s))
+
+  defp dispatch(["pd_apply", verb, ticket], %{origin: :web} = s)
+       when verb in ~w(refresh drain) and byte_size(ticket) == 64,
+       do: PDControl.apply_review(s, verb, ticket, wan_available?(s), &pd_result/3)
 
   defp dispatch(["wan_apply", verb, ticket], %{origin: :web} = s)
        when verb in ~w(refresh drain) and byte_size(ticket) == 64,
@@ -546,6 +557,26 @@ defmodule GaoSense.Configd.Gateway do
     end)
   end
 
+  defp dispatch(["template_plan", rev, group], %{origin: :local} = s) do
+    result =
+      with :ok <- available(s, rev),
+           {:ok, _, _, preview} <- TemplateTrial.prepare(s, group),
+           do: {:ok, preview}
+
+    {:reply, result, s}
+  end
+
+  defp dispatch(["template_trial", rev, sha, group], %{origin: :local} = s)
+       when byte_size(sha) == 64 do
+    begin_trial(s, rev, fn ->
+      case TemplateTrial.prepare(s, group) do
+        {:ok, %{"address" => ^sha} = op, plans, _} -> {:ok, op, plans}
+        {:ok, _, _, _} -> {:error, :stale_preview}
+        error -> error
+      end
+    end)
+  end
+
   defp dispatch(["bundle_plan", rev, data], s) do
     result =
       with :ok <- available(s, rev),
@@ -579,6 +610,9 @@ defmodule GaoSense.Configd.Gateway do
 
   defp dispatch({verb, digest}, s) when verb in ["confirm", "cancel"] do
     cond do
+      s.origin != :local and match?(%{"action" => "template"}, s.record.pending) ->
+        {:reply, {:error, :invalid_ticket}, s}
+
       s.digest == nil or digest != s.digest ->
         {:reply, {:error, :invalid_ticket}, s}
 
@@ -626,6 +660,7 @@ defmodule GaoSense.Configd.Gateway do
       case s.record.pending do
         %{"repair" => op} -> {"repair", op["action"]}
         %{"action" => "bundle"} -> {"bundle", "gateway"}
+        %{"action" => "template"} = op -> {"template", TemplateTrial.target(op)}
         %{"network" => op} -> {"network", op["action"]}
         %{"action" => "firewall"} -> {"firewall", "gaosense"}
         %{"action" => op} -> {"runtime", op}
@@ -774,6 +809,9 @@ defmodule GaoSense.Configd.Gateway do
   defp public(%{"action" => "bundle"} = op),
     do: %{"action" => "bundle", "target" => "gateway", "sha256" => op["address"]}
 
+  defp public(%{"action" => "template"} = op),
+    do: %{"action" => "template", "target" => TemplateTrial.target(op), "sha256" => op["address"]}
+
   defp public(%{"network" => op}), do: Map.put(public(op), "persistent", true)
 
   defp public(%{"action" => "firewall"} = op),
@@ -804,6 +842,9 @@ defmodule GaoSense.Configd.Gateway do
     with :ok <- adapter.apply(op), :after <- adapter.state(op), do: :ok
   end
 
+  defp activate(%{record: %{pending: %{"action" => "template"}}} = s, plans),
+    do: TemplateTrial.stage(s, plans, fn -> not expired?(s) end)
+
   defp activate(s, plans), do: GatewayBundle.stage(s, plans, fn -> not expired?(s) end)
 
   defp stage(s, plans) do
@@ -821,6 +862,27 @@ defmodule GaoSense.Configd.Gateway do
       {:reply, {:ok, result}, %{s | digest: :crypto.hash(:sha256, ticket)}}
     else
       _ -> reply_after_revert(s, :apply_failed, {:error, :unconfirmed})
+    end
+  end
+
+  defp confirm(%{record: %{pending: %{"action" => "template"} = trial}} = s) do
+    intent = %{s.record | pending: Map.put(trial, "publishing", true)}
+    valid = fn -> not expired?(s) end
+
+    with true <- TemplateTrial.ready?(s),
+         :ok <- GatewayJournal.write(s.path, s.record, intent, valid) do
+      next = reset(s, intent)
+
+      case TemplateTrial.publish(s, valid) do
+        :ok ->
+          committed = finish(next)
+          reply_after_recovery(committed, {:ok, %{revision: committed.record.revision}})
+
+        _ ->
+          reply_after_recovery(revert(next, :publish_failed), {:error, :unconfirmed})
+      end
+    else
+      _ -> reply_after_revert(s, :confirm_failed, {:error, :unconfirmed})
     end
   end
 
@@ -971,6 +1033,13 @@ defmodule GaoSense.Configd.Gateway do
 
   defp resolve_pending(s, reason) do
     case s.record.pending do
+      %{"publishing" => true, "action" => "template", "profiles" => refs} ->
+        case ProfileDeploy.template_outcome(s.profiles, refs) do
+          :published -> finish(s)
+          :unpublished -> rollback(s, reason)
+          :uncertain -> retry(s, reason)
+        end
+
       %{"publishing" => true, "action" => "bundle"} = intent ->
         case GatewayBundle.outcome(s, intent) do
           :published -> finish_bundle(s)
@@ -1023,6 +1092,9 @@ defmodule GaoSense.Configd.Gateway do
         retry(s, :retry)
     end
   end
+
+  defp restore_trial(%{record: %{pending: %{"action" => "template", "profiles" => refs}}} = s),
+    do: ProfileDeploy.bundle_undo(s.profiles, s.audit, refs, :template)
 
   defp restore_trial(%{record: %{pending: %{"action" => "bundle"}}} = s),
     do: GatewayBundle.rollback(s, &restore_device(s, s.firewall, &1))

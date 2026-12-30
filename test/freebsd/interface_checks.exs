@@ -5,6 +5,9 @@ alias GaoSense.Configd.{ActionRegistry, Client}
 {:error, :invalid_parameters} = Client.invoke("interface.wlan.regdomain", ["/etc/regdomain.xml"])
 {:error, :invalid_parameters} = Client.invoke("interface.settings.gen_duid", ["-a"])
 
+# Live rates are a local operator read. The socket has no capture mode.
+{:error, :invalid_parameters} = Client.invoke("interface.show.top", ["--live", "lan"])
+
 sockets = fn %{
                "total" => total,
                "protocols" => protocols,

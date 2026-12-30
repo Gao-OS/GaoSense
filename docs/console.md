@@ -170,6 +170,41 @@ If the review expires or the WAN state changes, read status again.
 For an unconfirmed result, inspect the gateway and **Manage → Audit log**
 before retrying.
 
+## Downstream IPv6 routes
+
+With [Web approvals](../opnsense/sysutils/gaosense#web-approvals) enabled,
+open **Manage → PD routes**. Enter the change password and choose **Read
+routes** to see the last check for downstream DHCPv6 prefix delegations.
+The read-only snapshot can be out of date. Verify the kernel table locally,
+especially after a failed check.
+
+To allow changes in an isolated lab, first [register the downstream
+routers](delegated-prefixes.md#register-the-routers). Keep an independent
+console open. As root, create `enable-pd-web` in the root-owned mode-0700
+directory `/var/run/gaosense-gateway`. Use a regular root-owned file with
+mode 0600, one hard link and exactly `pd-web-v1` followed by a single LF.
+Remove this file to revoke access. The WAN Web grant is separate.
+
+Read again with an idle gateway and a verified Kea DHCPv6 service. Compare
+**Verified routes** with **Matching Kea leases** by prefix, interface and
+next hop. The kernel and lease deadlines are in UTC. Router DUIDs and IAIDs
+stay on the gateway. Choose an operation and enter the change password
+again to confirm.
+
+| Review | Effect after confirmation |
+| --- | --- |
+| **Review refresh** | Reconcile routes with matching leases and resume automatic checks on success. Withdraw released routes and old next hops. Kernel lifetimes are capped at 180 seconds. Leases with five seconds or less left cannot renew a route. |
+| **Review withdrawal** | Remove all managed downstream routes and pause automatic checks until a successful refresh or watchdog restart. Downstream routers may lose connectivity. |
+
+Both operations take effect immediately without a rollback timer. They
+leave Kea leases, WAN delegation and `config.xml` unchanged. The gateway
+allows one route review at a time for up to 60 seconds. A new read in any
+session, an approval attempt or a watchdog restart invalidates it. Before
+applying, the gateway rechecks the grant, revision, router bindings, active
+profile, matching leases and ownership of the saved routes. If the review
+expires or changes, read again. A failed operation may have changed some
+routes. Inspect the kernel table and **Manage → Audit log** before retrying.
+
 ## Local network and firewall changes
 
 The **Changes** tab requires the delegated native console or demo mode.

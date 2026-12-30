@@ -54,16 +54,30 @@ defmodule GaoSense.Configd.Catalog do
          "read_options" => %{
            "ipv6" => v6,
            "share_forward" => share,
+           "hostwatch_enabled" => hostwatch,
+           "stock_system_267" => stock,
+           "development" => dev,
+           "no_root" => no_root,
+           "ikev1" => ikev1,
+           "legacy_ikev1" => legacy_ikev1,
            "maintenance" => maintenance,
            "carp_vips" => count
          }
        })
        when is_boolean(v6) and is_boolean(share) and is_boolean(maintenance) and
-              count in 0..100_000,
+              is_boolean(hostwatch) and is_boolean(stock) and is_boolean(dev) and
+              is_boolean(no_root) and
+              is_boolean(ikev1) and is_boolean(legacy_ikev1) and count in 0..100_000,
        do:
          Map.put(config, :read_options, %{
            ipv6: v6,
            share_forward: share,
+           hostwatch_enabled: hostwatch,
+           stock_system_267: stock,
+           development: dev,
+           no_root: no_root,
+           ikev1: ikev1,
+           legacy_ikev1: legacy_ikev1,
            maintenance: maintenance,
            carp_vips: count
          })

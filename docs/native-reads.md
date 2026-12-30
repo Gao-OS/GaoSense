@@ -1,12 +1,13 @@
-# Native read contracts in 0.20
+# Native read contracts in 0.21
 
 The [366-action baseline](action-migration.md) and pinned 26.7 tree use the
 same unprivileged Configd socket. No command, path, SQL or executable argument comes
 from an imported action or a client.
 
 Run `gaosense-import` after upgrading. The registry rejects stale support labels.
-The projection now contains three booleans for IPv6, shared forwarding and
-CARP maintenance plus a CARP VIP count. The ordinary daemon never opens
+The projection contains the IPv6, shared forwarding and CARP maintenance
+flags, a CARP VIP count, five booleans for scoped system alerts and a
+version flag derived from the reviewed 26.7 system action file. The ordinary daemon never opens
 `config.xml`. Imported settings describe the last successful import. Re-import
 after changing them through another manager.
 
@@ -27,16 +28,75 @@ Separate reads can have gaps. GaoSense does not hold a legacy SSE connection.
 Clearing the result, changing the filter or leaving the panel stops demand.
 An already running read may finish under its own deadline.
 
-## Restricted read projections
+## System status
 
-These four actions retain partial status.
+`system.status` returns the root disk `severity` and 12 individual `checks`
+for existing clients. The `statuses` map covers the seven global detectors
+for disk space, firewall, crash reports, live media, root lock, boot and
+the Unbound blocklist. Pass one UI path such as `/ui/unbound/general`
+to include matching scoped checks. The 11 additional detectors cover
+Captive Portal, host discovery, configuration overrides and the IKEv1
+deprecation. The pinned 26.7 release omits IKEv1 and excludes reserved
+blocks from disk threshold calculations.
 
-| Action | Available data | Limits |
-| --- | --- | --- |
-| `system.status` | `severity` remains the root disk result. `checks` includes disk space, firewall error, crash files, PHP error log presence, Unbound blocklist warning, resolver override and six service override directories. | Inaccessible sources are `unknown`. GaoSense reads no alert contents, runs no PHP and cannot dismiss alerts. An empty set of observed warnings does not establish system health. |
-| `interface.show.top` | Default ranking uses one second of interface counters. **Top hosts** (`--hosts`) ranks up to 20 device and address pairs by combined bytes, using the last closed 300-second UTC bucket of `src_addr_000300.sqlite`. Either mode accepts an optional comma-separated list of up to 16 assignment IDs or device names. | Only enabled mappings with collection on. Host data needs a readable stock NetFlow database. An empty bucket gives no rankings. The query rejects more than 2,000 rows. No packet capture, live flow inference or DNS resolution. |
-| `configd.environment` | Recognized locale values and boolean presence of HTTP, HTTPS and bypass proxy settings. | All names are fixed. Proxy URLs, paths, unrecognized values and unrelated variables stay private. |
-| `system.trust.ext_sources` | The default lists source IDs. The panel uses `inventory` to distinguish restricted locations and fingerprint managed public certificates. | Only the stock example layout `/usr/local/md/domains/<name>/pubcert.pem` is readable. Directory checks require trusted ownership and permissions. At most 32 entries, 32 KiB per file and eight certificates per file. Returns SHA-256 of DER and byte length only. No configured regular expression, private key decoding or chain validation. |
+`alerts` contains only observed problems sorted by priority and ID. Each
+entry includes severity, banner and persistence flags. `unknown` names
+unobservable detectors. An empty alert list cannot establish system health.
+No PHP or plugin runs. No log contents or localized messages are returned.
+The live media check reads the existing probe marker and mount flags
+without attempting a write. Boot detection tests the existing boot lock
+with a nonblocking shared lock. Inaccessible data remains unknown.
+The socket cannot dismiss alerts.
+
+## Action environment
+
+`configd.environment` preserves recognized runtime locale values and proxy
+presence flags. Its `action_environment` field describes the case-sensitive
+`[environment]` section of `configd.conf` and sorted `configd.conf.d/*.conf`
+overrides. The supported subset uses simple assignments. The limit is 32
+drop-ins and 16 KiB per file. With no section, `inherited` reports the
+local runtime projection. Missing, unreadable or malformed configuration
+returns `unavailable`. A configured section reports the variable count,
+recognized locales, proxy presence and whether PATH, HOME and
+REQUESTS_CA_BUNDLE are set and match the stock defaults. Values for those
+paths, proxy URLs, credentials and custom variable names stay private.
+
+## Live host rates
+
+`interface.show.top` remains partial. The socket ranks enabled mappings
+using one second of counters. `--hosts` ranks up to 20 device and address
+pairs in the last closed five-minute UTC bucket of `src_addr_000300.sqlite`.
+An optional list selects up to 16 logical IDs or device names. Collection
+must be on. The database must be readable and the query rejects more than
+2,000 rows. An empty bucket produces no rankings.
+
+A local root operator can run `gaosense-filter interface.show.top wan,lan`
+to sample two seconds of current traffic with the installed `iftop`. This
+can disclose numeric host addresses and communicating peers to that
+operator. One to four distinct selectors must match enabled assignments
+and existing kernel devices before sampling starts. The command groups
+paired rows by numeric address and returns up to 200 hosts per interface,
+with directional bit rates and cumulative bytes, local and private tags
+(RFC 1918 and IPv6 unique local), and numeric peer details. It discards
+incomplete pairs, bounds each child output to 128 KiB and performs no DNS
+lookups. No packets or reports are saved. The daemon and web UI cannot
+trigger this diagnostic.
+
+## External certificate inventory
+
+`system.trust.ext_sources` remains partial. The default lists source IDs.
+`inventory` reports restricted sources and deduplicates public certificates
+by SHA-256 of DER, returning byte length, UTC validity bounds and whether
+the current clock falls in that period. This performs no chain validation.
+
+Allowed sources cover the stock managed-domain example
+`/usr/local/md/domains/<name>/pubcert.pem` and public files directly under
+`/usr/local/etc/ssl/certs` for the literal manifest patterns `.*\.crt$`
+and `.*\.pem$` with an optional leading `^`. Configured regular expressions
+never run. Directory and file ownership and permissions are checked.
+The limits are 32 entries per directory, 32 files total, 32 KiB per file
+and eight certificates per file. Mixed bundles are rejected. No private
+key decoding, certificate payload, subject names or file paths are exposed.
 
 ## System and catalog reads
 

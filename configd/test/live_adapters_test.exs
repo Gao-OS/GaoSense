@@ -109,6 +109,9 @@ defmodule GaoSense.Configd.LiveAdaptersTest do
     Process.delete(:forwards)
     assert :ok = UnboundLive.rollback(sub, "", dns)
     refute Process.get(:runtime)
+    assert UnboundLive.observed(sub, "") == :ok
+    Process.put(:runtime, digest(dns))
+    assert UnboundLive.observed(sub, "") == :drift
     assert File.ls!(sub.dir) == []
   end
 

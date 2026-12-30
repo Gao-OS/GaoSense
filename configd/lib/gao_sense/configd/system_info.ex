@@ -4,7 +4,7 @@ defmodule GaoSense.Configd.SystemInfo do
   observations of kern.cp_time. Each stream read measures one requested interval.
   Sysctl names supplied by a caller only select fields from the fixed probe.
   """
-  alias GaoSense.Configd.Probe
+  alias GaoSense.Configd.{Probe, SystemStatus}
 
   @oids ~w(hw.ncpu hw.physmem hw.pagesize kern.ostype kern.osrelease kern.boottime
            kern.cp_time vm.stats.vm.v_free_count vm.stats.vm.v_active_count
@@ -123,10 +123,15 @@ defmodule GaoSense.Configd.SystemInfo do
 
   def invoke("system.sysctl.defaults", [], _, _), do: {:error, :unavailable}
 
-  def invoke("system.status", [], _sample, _config) do
-    with {:ok, disk} <- read("system.status", [], &Probe.run/1, nil) do
-      checks = GaoSense.Configd.SystemAlerts.collect() |> Map.put(:diskspace, disk.severity)
-      {:ok, Map.merge(disk, %{checks: checks, coverage: "partial"})}
+  def invoke("system.status", args, _sample, config) do
+    with true <- SystemStatus.valid?(args),
+         %{read_options: opts} <- config,
+         {:ok, disk} <- read("system.status", [], &Probe.run/1, opts.stock_system_267) do
+      {:ok, SystemStatus.report(disk, args, opts)}
+    else
+      false -> {:error, :invalid_parameters}
+      {:error, _} = error -> error
+      _ -> {:error, :unavailable}
     end
   end
 
@@ -145,10 +150,13 @@ defmodule GaoSense.Configd.SystemInfo do
 
   # Match the disk space thresholds in OPNsense DiskSpaceStatus. Explicitly
   # report the checked scope so an empty alert list cannot imply system health.
-  def read("system.status", [], probe, _) do
+  def read("system.status", [], probe, stock_267) do
     with {:ok, %{devices: devices}} <- read("system.diag.disk", [], probe, nil),
-         [%{available_bytes: free, total_bytes: total}] when total > 0 <-
+         [%{available_bytes: free, total_bytes: total, used_bytes: used}] when total > 0 <-
            Enum.filter(devices, &(&1.mountpoint == "/")) do
+      # The 26.7 action excludes reserved blocks from the denominator.
+      total = if stock_267 == true, do: used + free, else: total
+
       severity =
         cond do
           free <= min(5 * 1_073_741_824, total / 10) -> :error

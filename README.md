@@ -55,15 +55,17 @@ All screenshots use sample data.
 
 ## OPNsense compatibility
 
-Version 0.20.0 adds **Manage → Dynamic IPv6** in the Duskmoon console.
-Review lease deadlines and current and retiring LAN addresses. A separate
-[local grant](docs/wan-prefix.md#web-approval) permits an operator to refresh
-or withdraw a delegation. A restarted gateway cleans up the old service
-group and verified aliases before soliciting again, even if the WAN is down.
+Version 0.21.0 adds **Manage → PD routes** in the Duskmoon console.
+Review downstream leases and verified routes. A [separate grant](docs/console.md#downstream-ipv6-routes)
+allows refresh or withdrawal with an operator password. The existing
+[WAN delegation controls](docs/wan-prefix.md#web-approval) are independent.
 
-The [EEx operator command](docs/templates.md) publishes ten private files
-from eight namespaces as a single revision and can restore earlier revisions.
-After upgrading, rerun `gaosense-import` and republish the report groups in use.
+The [EEx deployment workflow](docs/templates.md#timed-service-deployment)
+lets a local operator compare active and staged service files and start a
+60-second trial. Confirm to retain the change. Otherwise the gateway restores
+the previous services. The separate rc preview supports all ten private
+files from eight namespaces. After upgrading, rerun `gaosense-import`
+and republish the report groups in use.
 
 The gateway can assign a distinct /64 to each of up to four LANs
 from one [WAN delegation](docs/wan-prefix.md). On renumbering it can
@@ -150,8 +152,8 @@ See the [native read contracts](docs/native-reads.md) for the data sources and l
 
 | [Pinned baseline](docs/action-migration.md) | Count | Scope |
 | --- | ---: | --- |
-| Native | 163 | Includes bounded CPU and traffic streams, installed template inventory, 51 [operator-published reports](opnsense/sysutils/gaosense#operator-published-reports) and three firmware cache reads. Also covers lease, IDS, NetFlow and PF data, firmware metadata, NTP and RRD reads, IDS rulesets, SSH algorithm inventory, diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
-| Partial | 6 | Environment, trust sources, system alerts, top traffic, template reload and cleanup |
+| Native | 165 | Includes system alerts, safe action environment values, bounded CPU and traffic streams, installed template inventory, 51 [operator-published reports](opnsense/sysutils/gaosense#operator-published-reports) and three firmware cache reads. Also covers lease, IDS, NetFlow and PF data, firmware metadata, NTP and RRD reads, IDS rulesets, SSH algorithm inventory, diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
+| Partial | 4 | Trust sources, top traffic, template reload and cleanup |
 | Local CLI | 181 | 43 service operations, 4 local reads, 127 previews and 7 gateway operations |
 | Catalog only | 16 | Browse definitions without execution |
 
@@ -163,7 +165,7 @@ CI checks all 366 definitions and the [migration report](docs/action-migration.m
 A [separate check](test/release_actions.exs) compares the [26.7 core tag](https://github.com/opnsense/core/tree/821598263289e177b40971600f06f5a91d9faef3/src/opnsense/service/conf/actions.d).
 Its inventory includes 352 entries in `actions.d` and seven in the parent
 `actions_service.conf`. Of those 359 definitions, 337 match handlers
-(157 native, 6 partial, 174 local). Thirteen registered names are absent from that release.
+(159 native, 4 partial, 174 local). Thirteen registered names are absent from that release.
 Installed plugins and updates can change the on-device totals. The boot lab
 prints aggregate counts from the installed files.
 The [local operator tools](opnsense/sysutils/gaosense#local-operator-commands)

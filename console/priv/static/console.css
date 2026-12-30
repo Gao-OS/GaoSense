@@ -539,7 +539,8 @@ body {
 .gs .wan-panel .wan-reread {border-top:1px solid var(--line);margin-top:16px;padding-top:6px}
 .gs .wan-panel .wan-reread p {font-size:13px}
 .gs .wan-panel .edit-approval {margin-bottom:0}
-.gs .wan-panel .edit-approval button[value=wan_apply] {background:#7a4034}
+.gs .wan-panel .edit-approval :is(button[value=wan_apply],button[value=pd_apply]) {background:#7a4034}
+.gs .wan-panel .wan-address :is(code,dd) {overflow-wrap:anywhere}
 .gs .wan-address {padding:14px 16px;border-radius:9px;margin-top:12px;background:#f4f7f9}
 .gs .wan-address code {display:block;margin-top:5px}
 .gs .wan-address dl {margin-top:9px;font-size:13px}
@@ -548,7 +549,7 @@ body {
 @media(max-width:920px) {
   .gs .service-panel .plan-tabs {display:grid;width:100%;grid-template-columns:repeat(12,minmax(0,1fr))}
   .gs .service-panel .plan-tabs button:not(.btn) {grid-column:span 4;padding:7px 0;font-size:13px}
-  .gs .service-panel .plan-tabs button:nth-last-child(-n+4) {grid-column:span 3}
+  .gs .service-panel .plan-tabs button:nth-last-child(-n+2) {grid-column:span 6}
 }
 @media(max-width:360px) {
   .gs .service-panel .plan-tabs button:not(.btn) {font-size:12px;letter-spacing:-.02em}

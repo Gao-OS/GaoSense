@@ -10,6 +10,7 @@ directory =
   end
 
 {:ok, definitions} = Import.inventory(directory)
+false = definitions["system.status"].stock_267
 true = GaoSense.Configd.WanServices.contracts?(definitions)
 
 for name <- ~w(plugins.configure.dns plugins.configure.dhcp) do
@@ -20,7 +21,7 @@ rows = Actions.summary(definitions)
 366 = length(rows)
 true = Enum.all?(rows, &ActionRegistry.valid?/1)
 
-%{native: 163, partial: 6, local: 181, catalog: 16} =
+%{native: 165, partial: 4, local: 181, catalog: 16} =
   Enum.frequencies_by(rows, &ActionRegistry.support/1)
 
 matched = for row <- rows, ActionRegistry.support(row) != :catalog, do: row.name
@@ -85,12 +86,14 @@ summary = """
   RFC labels and the stock group list. GeoIP reports include source filenames and a timestamp when present.
   [Native read contracts](native-reads.md) cover the pinned HA and Syslog catalogs, configuration-derived
   defaults, typed sysctl metadata, passive discovery, interface state and redacted sockets.
+  System status covers 18 stock detectors including URI-scoped checks, with explicit unknowns.
+  Configd environment reads include the fixed base file and overrides with secrets redacted.
   CPU and traffic [streams](native-reads.md#bounded-streams) use a sequence of independent reads.
   [Template inventory](templates.md) counts the installed targets.
 - **Partial** supports a subset of the arguments, output or effects. Template reload and cleanup affect private previews.
-  System alerts cover root disk space and 11 passive checks. Traffic rankings use interface counters
-  or the last closed NetFlow bucket. Environment reads expose recognized locales and proxy presence.
-  Trust discovery returns source IDs and public certificate metadata for the managed-domain example.
+  Traffic rankings use interface counters or a closed NetFlow bucket. Live host rates require a
+  separate local operator command. Trust discovery covers managed domains and two approved local
+  certificate patterns. Other configured paths and arbitrary regular expressions stay restricted.
 - **Local CLI** requires matching definitions and privileged execution. Includes firewall, interface and DNS reads,
   gateway trials and service operations. The dedicated edit socket can also request selected service operations.
   Kea lease reads return address metadata only. DNS queries use the system resolver for A and AAAA records.

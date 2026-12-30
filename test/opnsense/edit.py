@@ -105,7 +105,8 @@ def run(uid, mode):
         raise RuntimeError("unexpected access to edit socket")
 
     # The private test input is piped from the guest root shell, never argv.
-    check(mode in ("trial", "activate", "rollback", "live", "revoked", "wan", "wan-disabled"))
+    check(mode in ("trial", "activate", "rollback", "live", "revoked", "wan", "wan-disabled",
+                   "pd-refresh", "pd-drain", "pd-revoked"))
     password = sys.stdin.readline().rstrip("\n")
     login = sys.stdin.readline().rstrip("\n")
     policy = sys.stdin.read()
@@ -121,7 +122,36 @@ def run(uid, mode):
         check(result == "ok")
         return data
 
+    if mode.startswith("pd-"):
+        view = ok("pd_overview")
+        check("duid" not in json.dumps(view).lower() and "iaid" not in json.dumps(view).lower())
+        if mode == "pd-revoked":
+            check(not view["controls"] and not view["leases"])
+            check(request(password, ["pd_apply", "drain", view["sha256"]]) ==
+                  ("error", "stale_preview"))
+            return
+        check(view["controls"] and len(view["leases"]) == 1)
+        check(view["leases"][0]["prefix"] == "2001:db8:7:2::/64")
+        drain = mode == "pd-drain"
+        check(len(view["routes"]) == int(drain))
+        args = ["pd_apply", "drain" if drain else "refresh", view["sha256"]]
+        result = ok(*args)
+        check(result["status"] == ("paused" if drain else "enabled"))
+        check(len(result["routes"]) == int(not drain))
+        check(request(password, args) == ("error", "stale_preview"))
+        return
+
     if mode in ("wan", "wan-disabled"):
+        # The separate WAN grant never authorizes downstream Kea routes.
+        check(request(login, ["pd_overview"]) == ("error", "denied"))
+        for raw in ("pd_status", "pd_refresh", "pd_drain"):
+            check(request(password, [raw]) == ("error", "invalid_request"))
+        routes = ok("pd_overview")
+        check(set(routes) == {"status", "checked_at", "changes", "routes",
+                              "leases", "controls", "sha256"})
+        check(routes["controls"] is False and routes["routes"] == routes["leases"] == [])
+        check(request(password, ["pd_apply", "refresh", routes["sha256"]]) ==
+              ("error", "stale_preview"))
         check(request(login, ["wan_overview"]) == ("error", "denied"))
         for raw in ("wan_status", "wan_refresh", "wan_drain"):
             check(request(password, [raw]) == ("error", "invalid_request"))

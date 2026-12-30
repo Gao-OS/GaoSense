@@ -109,7 +109,8 @@ defmodule GaoSense.Configd.TemplatesTest do
       assert band(File.stat!(path).mode, 0o777) == 0o600
     end
 
-    assert Enum.sort(File.ls!(dir)) == ~w(rc.dnsmasq.preview rc.monit.preview rc.netflow.preview)
+    assert Enum.sort(File.ls!(dir)) ==
+             ~w(rc.dnsmasq.preview rc.flowd.preview rc.flowd_aggregate.preview rc.monit.preview rc.netflow.preview)
   end
 
   test "cleanup only removes a private regular preview for the chosen template", %{directory: dir} do
@@ -150,22 +151,67 @@ defmodule GaoSense.Configd.TemplatesTest do
     assert File.ls!(dir) == ["rc.dnsmasq.preview"]
   end
 
-  test "renaming replaces a preview symlink without writing through it", %{directory: dir} do
-    target = Path.join(dir, "untouched")
-    preview = Path.join(dir, "rc.netflow.preview")
-    File.write!(target, "original")
+  test "Netflow stages and cleans independent capture and collection flags", %{directory: dir} do
+    config = %{templates: %{@disabled | flowd: true}}
+
+    assert {:ok, %{outputs: [net, flow, aggregate]}} =
+             Templates.invoke("template.reload", ["OPNsense.Netflow"], config, dir)
+
+    assert net.content =~ ~s(netflow_enable="NO")
+    assert flow.content =~ ~s(flowd_enable="YES")
+    assert aggregate.content =~ ~s(flowd_aggregate_enable="YES")
+
+    for row <- [net, flow, aggregate] do
+      assert File.read!(Path.join(dir, row.file)) == row.content
+    end
+
+    assert {:ok, %{outputs: removed}} =
+             Templates.invoke("template.cleanup", ["OPNsense/Netflow"], nil, dir)
+
+    assert Enum.all?(removed, & &1.removed)
+    assert File.ls!(dir) == []
+  end
+
+  test "the exact dotted selector stages all ten and preserves unrelated files", %{directory: dir} do
+    File.write!(Path.join(dir, "rc.custom.preview"), "keep")
+
+    assert {:ok, %{outputs: rows}} =
+             Templates.invoke("template.reload", ["OPNsense.*"], %{templates: @enabled}, dir)
+
+    assert length(rows) == 10
+    assert length(Enum.uniq_by(rows, & &1.file)) == 10
+
+    for row <- rows do
+      path = Path.join(dir, row.file)
+      assert band(File.stat!(path).mode, 0o777) == 0o600
+      assert File.read!(path) == row.content
+    end
+
+    assert {:ok, %{outputs: removed}} =
+             Templates.invoke("template.cleanup", ["OPNsense.*"], nil, dir)
+
+    assert Enum.all?(removed, & &1.removed)
+    assert File.ls!(dir) == ["rc.custom.preview"]
+
+    assert {:error, :invalid_parameters} =
+             Templates.invoke("template.cleanup", ["OPNsense.N*"], nil, dir)
+  end
+
+  test "an unsafe later file blocks the entire group before reload or cleanup", %{directory: dir} do
+    config = %{templates: @disabled}
+    assert {:ok, _} = Templates.invoke("template.reload", ["OPNsense.Netflow"], config, dir)
+    target = Path.join(dir, "rc.netflow.preview")
+    before = File.read!(target)
+    preview = Path.join(dir, "rc.flowd_aggregate.preview")
+    File.rm!(preview)
     File.ln_s!(target, preview)
 
-    assert {:ok, %{content: expected}} =
-             Templates.invoke(
-               "template.reload",
-               ["OPNsense/Netflow"],
-               %{templates: @disabled},
-               dir
-             )
+    for action <- ~w(template.reload template.cleanup) do
+      assert {:error, :storage} =
+               Templates.invoke(action, ["OPNsense.Netflow"], %{templates: @enabled}, dir)
 
-    assert File.read!(target) == "original"
-    assert File.lstat!(preview).type == :regular
-    assert File.read!(preview) == expected
+      assert File.lstat!(preview).type == :symlink
+      assert File.read!(target) == before
+    end
   end
 end

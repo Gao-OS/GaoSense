@@ -152,8 +152,7 @@ defmodule GaoSense.Configd.ProfileDeploy do
     end
   end
 
-  # A gateway bundle holds this same durable undo stack open for the
-  # duration of the trial. Only the XML commit can release it.
+  # Gateway trials hold this durable undo stack open until confirmation.
   @doc false
   def bundle_prepare(_, [], _, _), do: {:ok, []}
 
@@ -161,10 +160,8 @@ defmodule GaoSense.Configd.ProfileDeploy do
     with true <- valid?(names),
          :ok <- PrivateFiles.directory(store),
          {:ok, drafts} <- ProfileStore.candidates(store, names, xml),
-         # The same files must still render after the planned network edits.
-         {:ok, proposed} <- ProfileStore.candidates(store, names, candidate),
-         true <- Enum.map(proposed, & &1.content) == Enum.map(drafts, & &1.content),
-         true <- ServiceProfile.compatible_group?(proposed),
+         true <- ServiceProfile.compatible_group?(drafts),
+         :ok <- compatible_candidate(store, names, drafts, xml, candidate),
          {:ok, plans} <- preflight(store, drafts),
          true <- Enum.all?(plans, &(&1.new != &1.old)),
          true <- fresh?(store, plans) do
@@ -173,6 +170,17 @@ defmodule GaoSense.Configd.ProfileDeploy do
       {:error, _} = err -> err
       _ -> {:error, :invalid_parameters}
     end
+  end
+
+  # Service-only trials keep the exact XML. A network bundle must also
+  # reproduce the same service files after its proposed edits.
+  defp compatible_candidate(_, _, _, xml, xml), do: :ok
+
+  defp compatible_candidate(store, names, drafts, _, candidate) do
+    with {:ok, proposed} <- ProfileStore.candidates(store, names, candidate),
+         true <- Enum.map(proposed, & &1.content) == Enum.map(drafts, & &1.content),
+         true <- ServiceProfile.compatible_group?(proposed),
+         do: :ok
   end
 
   @doc false
@@ -202,6 +210,56 @@ defmodule GaoSense.Configd.ProfileDeploy do
 
   defp references(entries) do
     for e <- entries, do: [e["name"], digest(e["old"]), digest(e["new"])]
+  end
+
+  # With no XML rename, unlinking the persistent undo stack is the
+  # service-only commit point. A crash between deployment.json writes
+  # must leave the entire group reversible.
+  @doc false
+  def template_finalize(store, refs, valid) do
+    with {:ok, entries} <- stack_entries(store, refs),
+         plans =
+           for(e <- entries, do: %{sub: member(store, e["name"]), old: e["old"], new: e["new"]}),
+         true <- Enum.all?(plans, &static_enabled?(&1.sub)) and valid.(),
+         :ok <- remember(plans),
+         {:ok, ^entries} <- stack_entries(store, refs),
+         true <-
+           Enum.all?(plans, &(static_enabled?(&1.sub) and committed(&1.sub) == {:ok, &1.new})),
+         true <- valid.() do
+      finish(store)
+    else
+      _ -> {:error, :unconfirmed}
+    end
+  end
+
+  @doc false
+  def template_outcome(store, refs) do
+    case load(store) do
+      {:ok, []} ->
+        with :ok <- PrivateFiles.sync(store.dir) do
+          hashes =
+            for [name, _, _] <- refs do
+              {:ok, bytes} = committed(member(store, name))
+              digest(bytes)
+            end
+
+          cond do
+            hashes == Enum.map(refs, &List.last/1) -> :published
+            hashes == Enum.map(refs, &Enum.at(&1, 1)) -> :unpublished
+            true -> :uncertain
+          end
+        else
+          _ -> :uncertain
+        end
+
+      {:ok, stack} ->
+        if references(Enum.reverse(stack)) == refs, do: :unpublished, else: :uncertain
+
+      _ ->
+        :uncertain
+    end
+  catch
+    _, _ -> :uncertain
   end
 
   @doc false
@@ -258,11 +316,34 @@ defmodule GaoSense.Configd.ProfileDeploy do
 
     with {:ok, stack} <- load(store),
          true <- length(stack) <= length(refs),
-         true <- references(Enum.reverse(stack)) == Enum.take(refs, length(stack)) do
-      if stack == [], do: :ok, else: compensate(store, audit, stack)
+         true <- references(Enum.reverse(stack)) == Enum.take(refs, length(stack)),
+         :ok <- if(stack == [], do: :ok, else: compensate(store, audit, stack)) do
+      if mode == :template and
+           not Enum.all?(Enum.drop(refs, length(stack)), &untouched?(store, &1)),
+         do: {:error, :unconfirmed},
+         else: :ok
     else
+      {:error, _} = err -> err
       _ -> {:error, :storage}
     end
+  end
+
+  # A crash may leave a prefix of the staged group. If a damaged undo
+  # file silently omitted an active service, keep the recovery barrier.
+  defp untouched?(store, [name, old, _]) do
+    sub = member(store, name)
+
+    with {:ok, bytes} <- committed(sub),
+         true <- digest(bytes) == old do
+      case driver(sub) do
+        IPv6Live -> IPv6Live.matches?(sub, bytes)
+        adapter -> adapter.observed(sub, bytes) == :ok
+      end
+    else
+      _ -> false
+    end
+  catch
+    _, _ -> false
   end
 
   defp commit(store, audit, plans, names, sha) do

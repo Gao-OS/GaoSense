@@ -1,7 +1,7 @@
 defmodule GaoSense.Configd.Templates do
   @moduledoc """
   Compile rc.conf.d snippets into the release. Only boolean conditions from
-  the XML enter EEx. The socket stages individual previews. The separately
+  the XML enter EEx. The socket stages private previews. The separately
   locked local operator can publish a whole private bundle.
   """
   require EEx
@@ -73,48 +73,47 @@ defmodule GaoSense.Configd.Templates do
   def invoke("template.list", [], _, _), do: TemplateInventory.list()
 
   def invoke(action, [name], config, directory)
-      when action in ["template.reload", "template.cleanup"] and is_map_key(@aliases, name),
-      do: invoke(action, [Map.fetch!(@aliases, name)], config, directory)
+      when action in ["template.reload", "template.cleanup"] and
+             (name in @names or is_map_key(@aliases, name) or name == "OPNsense.*") do
+    name = Map.get(@aliases, name, name)
 
-  def invoke("template.cleanup", [name], _, directory) when name in @names do
-    file = filename(name)
-    path = Path.join(directory, file)
+    with {:ok, outputs} <- outputs(action, targets(name), config) do
+      # A single BEAM owns the socket. Serialize overlapping sets, including
+      # requests from separate clients for Netflow and the complete set.
+      lock = {{__MODULE__, Path.expand(directory)}, self()}
 
-    with {:ok, %{type: :directory, mode: mode, uid: uid}} <- File.lstat(directory),
-         0o700 <- band(mode, 0o7777) do
-      case File.lstat(path) do
-        {:error, :enoent} ->
-          {:ok, %{file: file, removed: false}}
-
-        {:ok, %{type: :regular, uid: ^uid, links: 1, mode: m}} when band(m, 0o7777) == 0o600 ->
-          with :ok <- File.rm(path), :ok <- PrivateFiles.sync(directory) do
-            {:ok, %{file: file, removed: true}}
-          else
-            _ -> {:error, :storage}
-          end
-
-        _ ->
-          {:error, :storage}
+      case :global.trans(lock, fn -> stage(directory, outputs) end, [node()], 0) do
+        {:ok, rows} when name == "OPNsense.*" -> {:ok, %{outputs: rows}}
+        {:ok, [single]} -> {:ok, single}
+        {:ok, [primary | _] = rows} -> {:ok, Map.put(primary, :outputs, rows)}
+        _ -> {:error, :storage}
       end
-    else
-      _ -> {:error, :storage}
-    end
-  end
-
-  def invoke("template.reload", [name], config, directory) when name in @names do
-    with %{templates: flags} when is_map(flags) <- config,
-         true <- Enum.all?(Catalog.template_keys(), &is_boolean(flags[&1])) do
-      file = filename(name)
-      content = render(Map.fetch!(@targets, name), flags, kea_setup?())
-      with :ok <- stage(directory, file, content), do: {:ok, %{file: file, content: content}}
-    else
-      _ -> {:error, :unavailable}
     end
   end
 
   def invoke(_, _, _, _), do: {:error, :invalid_parameters}
 
-  defp filename("OPNsense/" <> service), do: "rc." <> String.downcase(service) <> ".preview"
+  defp targets("OPNsense.*"), do: Enum.flat_map(Enum.sort(@names), &targets/1)
+
+  defp targets("OPNsense/Netflow") do
+    for key <- ~w(netflow flowd flowd_aggregate), do: {"rc.#{key}.preview", key}
+  end
+
+  defp targets("OPNsense/" <> service = name),
+    do: [{"rc.#{String.downcase(service)}.preview", Map.fetch!(@targets, name)}]
+
+  defp outputs("template.cleanup", targets, _),
+    do: {:ok, for({file, _} <- targets, do: {file, :missing})}
+
+  defp outputs("template.reload", targets, config) do
+    with %{templates: flags} when is_map(flags) <- config,
+         true <- Enum.all?(Catalog.template_keys(), &is_boolean(flags[&1])) do
+      setup = kea_setup?()
+      {:ok, for({file, key} <- targets, do: {file, {:ok, render(key, flags, setup)}})}
+    else
+      _ -> {:error, :unavailable}
+    end
+  end
 
   # The 26.7 release used pluginctl. The pinned newer tree installs setup.sh.
   # Only test the presence of the fixed path, never read or run the script.
@@ -138,13 +137,55 @@ defmodule GaoSense.Configd.Templates do
   defp render("dnctl", flags, _), do: shaper(flags.shaper)
   defp render("syslog_ng", _, _), do: syslog()
 
-  defp stage(directory, file, content) do
-    with {:ok, %{type: :directory, mode: mode}} <- File.lstat(directory),
-         0o700 <- band(mode, 0o7777),
-         :ok <- PrivateFiles.replace(Path.join(directory, file), content) do
-      :ok
-    else
-      _ -> {:error, :storage}
+  # Validate every destination before touching any. A preview is disposable,
+  # so recovery on an I/O error is best effort, with no journal or live effects.
+  defp stage(directory, outputs) do
+    with {:ok, %{type: :directory, mode: mode, uid: uid}} <- File.lstat(directory),
+         0o700 <- band(mode, 0o7777) do
+      changes =
+        for {file, next} <- outputs do
+          path = Path.join(directory, file)
+          {path, PrivateFiles.read(path, uid, 8192), next}
+        end
+
+      if Enum.any?(changes, &match?({_, {:error, _}, _}, &1)) do
+        {:error, :storage}
+      else
+        apply_changes(changes, uid, [])
+      end
     end
+  end
+
+  defp apply_changes([], _, done) do
+    rows =
+      for {path, old, next} <- Enum.reverse(done) do
+        case next do
+          :missing -> %{file: Path.basename(path), removed: old != :missing}
+          {:ok, body} -> %{file: Path.basename(path), content: body}
+        end
+      end
+
+    {:ok, rows}
+  end
+
+  defp apply_changes([{path, old, next} = change | rest], uid, done) do
+    with ^old <- PrivateFiles.read(path, uid, 8192),
+         :ok <- if(old == next, do: :ok, else: write(path, next)) do
+      apply_changes(rest, uid, [change | done])
+    else
+      _ ->
+        for {file, prior, expected} <- [change | done],
+            prior != expected,
+            PrivateFiles.read(file, uid, 8192) == expected,
+            do: write(file, prior)
+
+        {:error, :storage}
+    end
+  end
+
+  defp write(path, {:ok, body}), do: PrivateFiles.replace(path, body)
+
+  defp write(path, :missing) do
+    with :ok <- File.rm(path), do: PrivateFiles.sync(Path.dirname(path))
   end
 end

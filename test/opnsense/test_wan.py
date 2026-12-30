@@ -1,0 +1,52 @@
+"""Offline checks for the independent Nano packet peer."""
+
+import struct
+import unittest
+
+from wan import CLIENT, GROUP, MULTICAST, SERVER, advertisement, grant, ip, option, options, udp
+
+
+class PeerTest(unittest.TestCase):
+    def test_multicast_information_request_checksum_and_size(self):
+        packet = udp(GROUP, MULTICAST, 546, b"\x0babc" + option(6, b"\0\x17"))
+        data = packet[4:]
+        self.assertEqual(int.from_bytes(packet[:4], "big"), len(data))
+        self.assertEqual(data[:6], GROUP)
+        self.assertEqual(data[38:54], MULTICAST)
+        payload = data[54:]
+        self.assertEqual(struct.unpack("!HHH", payload[:6]), (546, 547, len(payload)))
+        pseudo = data[22:54] + struct.pack("!II", len(payload), 17)
+        total = sum(v[0] for v in struct.iter_unpack("!H", pseudo + payload))
+        self.assertEqual(total % 65535, 0)
+
+    def test_renewal_binds_router_transaction_and_previous_prefix(self):
+        header = b"\x05abc" + option(1, CLIENT) + option(2, SERVER)
+        ia = struct.pack("!III", 7, 0, 0) + option(26, bytes(8) + b"\x38" + ip("2001:db8:b::"))
+        reply = grant(5, header + option(25, ia), "c")
+        self.assertEqual(reply[:4], b"\x07abc")
+        delegated = options(reply[4:])[25]
+        self.assertEqual(options(delegated[12:])[26][8:], b"\x38" + ip("2001:db8:c::"))
+        for invalid in (header + option(25, ia[:-1] + b"\x01"),
+                        header + option(25, ia) + option(1, CLIENT),
+                        header + option(25, ia)[:-1]):
+            with self.assertRaises(RuntimeError):
+                grant(5, invalid, "c")
+
+    def test_advertisement_requires_new_dns_and_deprecated_old_prefix(self):
+        header = struct.pack("!BBHBBHII", 134, 0, 0, 64, 0x40, 30, 0, 0)
+        dns = ip("2001:db8:c:13::1")
+        rdnss = struct.pack("!BBHI", 25, 3, 0, 20) + dns
+
+        def prefix(gen, valid, preferred):
+            return (struct.pack("!BBBBIII", 3, 4, 64, 0xc0, valid, preferred, 0)
+                    + ip(f"2001:db8:{gen}:13::"))
+
+        active = header + rdnss + prefix("c", 250, 140)
+        valid = active + prefix("b", 20, 0)
+        self.assertTrue(advertisement(valid, "c", "13", dns))
+        self.assertFalse(advertisement(active, "c", "13", dns))
+        self.assertFalse(advertisement(valid, "c", "14", dns))
+        self.assertFalse(advertisement(valid, "c", "13", ip("2001:db8:b:13::1")))
+        self.assertFalse(advertisement(active + prefix("b", 20, 10), "c", "13", dns))
+        with self.assertRaises(RuntimeError):
+            advertisement(valid[:-1], "c", "13", dns)

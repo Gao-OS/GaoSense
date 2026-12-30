@@ -71,7 +71,7 @@ PY
     cat > "$cfg" <<'JSON'
 {"version":2,"wan":"vtnet4","iaid":7,"aggregate":"2001:db8::/32","length":56,
  "lans":[{"lan":"vtnet5","subnet":19},{"lan":"vtnet6","subnet":20}],
- "grace":100,"services":true,"client":"00:03:00:01:02:00:00:00:00:01",
+ "grace":200,"services":true,"client":"00:03:00:01:02:00:00:00:00:01",
  "server":"00:03:00:01:02:00:00:00:00:02"}
 JSON
 }
@@ -93,6 +93,30 @@ wan_health() {
     done
     test -s "$runtime/wan-services.json"
 }
+
+wan_renumbered() (
+    # Read only the bounded summary, never the lease identity or XML.
+    for n in $(jot "$attempts"); do
+        if status=$(gaosense-gateway wan_status); then
+            if printf '%s\n' "$status" | grep -qF '2001:db8:c:13::1/64'; then return 0; fi
+            if [ $((n % 5)) = 1 ]; then
+                summary=$(printf '%s\n' "$status" | /usr/local/bin/python3 -I -B -c '
+import json, sys, time
+s = json.load(sys.stdin)
+now = int(time.time())
+print(s["status"], s.get("reason","ok"), "age", now - s.get("checked_at",now),
+      "renew in", s.get("renew_at",now) - now)')
+                step "Watchdog $summary"
+                if ! pfctl -a gaosense -sr | grep -q vtnet4; then step "Missing WAN PF rules"; fi
+                if pgrep -x dhcp6c >/dev/null; then step "Stock DHCPv6 client started"; fi
+                if [ ! -s "$runtime/wan-services.json" ]; then step "No active WAN service journal"; fi
+            fi
+        fi
+        sleep 1
+    done
+    gaosense-gateway status | grep -qF '"recovery_required":false' || step "Gateway recovery required"
+    return 1
+)
 
 wan_check() {
     step "Verifying two delegated aliases and Unbound AAAA responses $1"
@@ -158,7 +182,7 @@ wan_restart() {
     test "$old" -gt 1
     test "$(ps -p "$old" -o ucomm= | tr -d ' ')" = beam.smp
     /bin/kill -KILL "$old"
-    for n in $(jot 45); do
+    for n in $(jot "$attempts"); do
         sleep 1
         test -s "$child" && test "$(cat "$child")" != "$old" || continue
         if wan_quiet && guard_ready; then return 0; fi
@@ -184,10 +208,10 @@ dynamic_wan() (
     fi
     wan_check b
     step "WAN exchange c"
+    # The lease response precedes DAD and the service transaction.
+    wan_renumbered
     read -r ack
     test "$ack" = GS-RENEWED
-    # The lease response precedes DAD and the service transaction.
-    gaosense-gateway wan_status | grep -qF '"status":"bound"'
     wan_check c
     step "Verified coordinated renumbering across two LANs"
     wan_soak

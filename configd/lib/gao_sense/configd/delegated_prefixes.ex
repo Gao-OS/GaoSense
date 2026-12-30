@@ -20,14 +20,9 @@ defmodule GaoSense.Configd.DelegatedPrefixes do
   def run(nil, _), do: {:ok, %{status: :disabled, routes: [], changes: 0}}
 
   def run(store, operation) do
-    case desired(store, operation) do
-      {:ok, mode, rows} ->
-        with {:ok, result} <- DelegatedRoutes.sync(store, rows),
-             do: {:ok, Map.put(result, :status, mode)}
-
-      error ->
-        error
-    end
+    with {:ok, mode, rows, _} <- desired(store, operation),
+         {:ok, result} <- DelegatedRoutes.sync(store, rows),
+         do: {:ok, Map.put(result, :status, mode)}
   rescue
     _ -> {:error, :unavailable}
   catch
@@ -43,12 +38,31 @@ defmodule GaoSense.Configd.DelegatedPrefixes do
     end
   end
 
-  defp desired(_, :drain), do: {:ok, :paused, []}
+  # The Web reviewer needs the exact candidate rows and a stable identity
+  # for their source. Never return DUIDs, IAIDs or the raw server profile.
+  @doc false
+  def preview(store), do: desired(store, :refresh)
+
+  @doc false
+  def current?(store, expected) do
+    with {:ok, bytes} <- bindings(store),
+         {:ok, profile} <- store.active.() do
+      fingerprint(bytes, profile) == expected
+    else
+      _ -> false
+    end
+  catch
+    _, _ -> false
+  end
+
+  defp fingerprint(bytes, profile), do: :crypto.hash(:sha256, [bytes, 0, profile])
+
+  defp desired(_, :drain), do: {:ok, :paused, [], nil}
 
   defp desired(store, :refresh) do
     case bindings(store) do
       :missing ->
-        {:ok, :disabled, []}
+        {:ok, :disabled, [], nil}
 
       {:ok, bytes} ->
         with {:ok, profile} <- store.active.(),
@@ -57,7 +71,7 @@ defmodule GaoSense.Configd.DelegatedPrefixes do
              # of lookups must not authorize the previous server's answer.
              {:ok, ^profile} <- store.active.(),
              {:ok, ^bytes} <- bindings(store) do
-          {:ok, :enabled, rows}
+          {:ok, :enabled, rows, fingerprint(bytes, profile)}
         else
           {:error, :invalid_parameters} = error -> error
           _ -> {:error, :unavailable}

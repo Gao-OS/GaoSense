@@ -58,6 +58,7 @@ defmodule GaoSense.Configd.ProfileBatchTest do
       end
     end
 
+    def observed(sub, bytes), do: if(current(sub) == bytes, do: :ok, else: :drift)
     defp file(sub), do: Path.join(sub.dir, "live")
     defp current(sub), do: if(File.exists?(file(sub)), do: File.read!(file(sub)), else: "")
   end
@@ -289,6 +290,277 @@ defmodule GaoSense.Configd.ProfileBatchTest do
       assert {:error, :storage} = ProfileDeploy.recover(ctx.store, ctx.audit)
       assert ProfileDeploy.pending?(ctx.store)
       refute_received {:rollback, _}
+    end
+  end
+
+  describe "timed service template deployment" do
+    alias GaoSense.Configd.GatewayJournal
+
+    setup ctx do
+      dir = ctx.tmp_dir
+      xml = Path.join(dir, "config.xml")
+      :ok = PrivateFiles.replace(xml, @xml)
+
+      File.write!(Path.join(dir, "actions_template.conf"), """
+      [reload]
+      command:template.reload
+      parameters:%s
+      type:inline
+      config:/conf/config.xml
+      root_dir:/
+      """)
+
+      File.write!(Path.join(dir, "actions_unbound.conf"), """
+      [restart]
+      command:/usr/local/sbin/pluginctl -c unbound_start
+      parameters:
+      type:script
+      """)
+
+      File.write!(Path.join(dir, "actions_dnsmasq.conf"), """
+      [restart]
+      command:/usr/local/sbin/pluginctl -s dnsmasq restart
+      type:script
+      """)
+
+      opts = [
+        path: Path.join(dir, "journal"),
+        directory: dir,
+        source: %{path: xml, uid: ctx.store.uid, lock: fn _, f -> f.(fn -> true end) end},
+        profiles: %{ctx.store | read: fn -> File.read(xml) end},
+        audit: ctx.audit,
+        settle: fn -> :ok end
+      ]
+
+      %{opts: opts, xml: xml}
+    end
+
+    defp writer(opts),
+      do: start_supervised!({Gateway, opts}, id: make_ref(), restart: :temporary)
+
+    defp trial(pid, group \\ "unbound,dnsmasq") do
+      assert {:ok, %{sha256: sha}} = Gateway.request(pid, ["template_plan", "0", group])
+      Gateway.request(pid, ["template_trial", "0", sha, group])
+    end
+
+    test "only local review and confirmation can change the active files, leaving XML intact",
+         ctx do
+      pid = writer(ctx.opts)
+      plan = ~w(template_plan 0 unbound,dnsmasq)
+      assert {:error, :invalid_request} = Gateway.request(pid, plan, :web)
+
+      assert {:ok, %{revision: 0, sha256: sha, profiles: [dns, dhcp]}} =
+               Gateway.request(pid, plan)
+
+      assert dns.previous == "" and dns.content =~ "edge.example.test"
+      assert dhcp.previous == "" and dhcp.content =~ "192.168.1.210"
+      args = ["template_trial", "0", sha, "unbound,dnsmasq"]
+      assert {:error, :invalid_request} = Gateway.request(pid, args, :web)
+
+      assert {:error, :stale_preview} =
+               Gateway.request(pid, ["template_trial", "0", sha, "unbound"])
+
+      refute_received {:activated, _}
+
+      assert {:ok, %{id: id, remaining_ms: ms}} = Gateway.request(pid, args)
+      assert ms in 1..60_000
+      assert ProfileDeploy.pending?(ctx.store)
+      assert {:error, :busy} = Gateway.request(pid, plan)
+      assert {:error, :invalid_ticket} = Gateway.request(pid, ["confirm", id], :web)
+      assert {:error, :invalid_ticket} = Gateway.request(pid, ["cancel", id], :web)
+      assert {:ok, %{pending: pending}} = Gateway.request(pid, ["status"])
+      assert pending == %{"action" => "template", "target" => "unbound.dnsmasq", "sha256" => sha}
+
+      assert {:ok, %{revision: 1}} = Gateway.request(pid, ["confirm", id])
+      assert {:error, :stale_revision} = Gateway.request(pid, args)
+
+      assert {:ok, %{pending: nil, history: [%{"action" => "template"}]}} =
+               GatewayJournal.load(ctx.opts[:path])
+
+      refute File.read!(ctx.opts[:path]) =~ "edge.example.test"
+      refute ProfileDeploy.pending?(ctx.store)
+
+      for row <- [dns, dhcp] do
+        assert File.read!(path(ctx, row.service)) == row.content
+
+        assert JSON.decode!(File.read!(path(ctx, row.service, "deployment.json")))["active"] ==
+                 row.content
+      end
+
+      assert File.read!(ctx.xml) == @xml
+    end
+
+    test "rejects unordered, empty and repeated groups, untrusted actions and XML drift", ctx do
+      pid = writer(ctx.opts)
+
+      for group <- ["dnsmasq,unbound", "unbound,unbound", ",unbound", "../unbound", "unbound,"] do
+        assert {:error, :invalid_parameters} = Gateway.request(pid, ["template_plan", "0", group])
+      end
+
+      assert {:ok, %{sha256: sha}} = Gateway.request(pid, ~w(template_plan 0 unbound))
+      args = ["template_trial", "0", sha, "unbound"]
+      :ok = PrivateFiles.replace(ctx.xml, @xml <> "\n")
+      assert {:error, :stale_preview} = Gateway.request(pid, args)
+      :ok = PrivateFiles.replace(ctx.xml, @xml)
+      File.write!(Path.join(ctx.tmp_dir, "actions_template.conf"), "[reload]\ncommand:other\n")
+      assert {:error, :denied} = Gateway.request(pid, args)
+      refute_received {:activated, _}
+    end
+
+    test "Kea and IPv6 templates use the same action and managed RA checks", ctx do
+      File.write!(Path.join(ctx.tmp_dir, "actions_kea.conf"), """
+      [start]
+      command:/usr/local/etc/rc.d/kea start
+      type:script
+      [restart]
+      command:/usr/local/etc/rc.d/kea restart
+      type:script
+      """)
+
+      ra = Path.join(ctx.tmp_dir, "actions_radvd.conf")
+
+      File.write!(ra, """
+      [start]
+      command:/usr/local/sbin/pluginctl -s radvd start
+      type:script
+      [restart]
+      command:/usr/local/sbin/pluginctl -s radvd restart
+      type:script
+      """)
+
+      triple(ctx)
+      pid = writer(ctx.opts)
+      group = "unbound,kea6,radvd"
+      assert {:error, :denied} = Gateway.request(pid, ["template_plan", "0", group])
+
+      File.write!(ra, "[configure]\ncommand:/usr/local/sbin/pluginctl -c radvd\ntype:script\n", [
+        :append
+      ])
+
+      assert {:error, :invalid_parameters} = Gateway.request(pid, ~w(template_plan 0 radvd))
+
+      assert {:ok, %{profiles: [%{service: "kea"}]}} =
+               Gateway.request(pid, ~w(template_plan 0 kea))
+
+      assert {:ok, %{id: id}} = trial(pid, group)
+      assert {:ok, %{revision: 1}} = Gateway.request(pid, ["confirm", id])
+    end
+
+    test "failed activation rolls the two services back to their previous bytes in reverse",
+         ctx do
+      assert {:ok, _} = apply_pair(ctx, "dnsmasq", review(ctx, "dnsmasq"))
+      saved = for name <- ~w(unbound dnsmasq), do: {name, File.read!(path(ctx, name))}
+      publish(ctx, "dnsmasq", String.replace(@pool, "3600", "7200"))
+      publish(ctx, "unbound", String.replace(@record, "300", "600"))
+      pid = writer(put_in(ctx.opts, [:profiles, :failure], {:failed, "dnsmasq"}))
+      assert {:error, :unconfirmed} = trial(pid)
+      assert_received {:rollback, first}
+      assert first == "dnsmasq"
+      assert_received {:rollback, "unbound"}
+      for {name, bytes} <- saved, do: assert(File.read!(path(ctx, name)) == bytes)
+      assert {:ok, %{pending: nil, revision: 0}} = Gateway.request(pid, ["status"])
+      refute ProfileDeploy.pending?(ctx.store)
+    end
+
+    test "cancellation and expired tickets release the group without advancing the revision",
+         ctx do
+      pid = writer(Keyword.put(ctx.opts, :timeout_ms, 1_500))
+      assert {:ok, %{id: id}} = trial(pid, "unbound")
+      assert {:ok, :cancelled} = Gateway.request(pid, ["cancel", id])
+      assert_received {:rollback, "unbound"}
+      assert {:ok, %{id: expired}} = trial(pid)
+      assert_receive {:rollback, "dnsmasq"}, 3_000
+      assert_receive {:rollback, "unbound"}, 3_000
+      assert {:error, :invalid_ticket} = Gateway.request(pid, ["confirm", expired])
+      assert {:ok, %{pending: nil, revision: 0}} = Gateway.request(pid, ["status"])
+      refute ProfileDeploy.pending?(ctx.store)
+    end
+
+    for reason <- [:xml, :grant, :catalog, :draft, :lost_lock] do
+      test "confirmation reverses both services after #{reason} drift", ctx do
+        opts =
+          if unquote(reason) == :lost_lock,
+            do: put_in(ctx.opts, [:source, :lock], fn _, f -> f.(fn -> false end) end),
+            else: ctx.opts
+
+        pid = writer(opts)
+        assert {:ok, %{id: id}} = trial(pid)
+
+        case unquote(reason) do
+          :xml -> :ok = PrivateFiles.replace(ctx.xml, @xml <> "\n")
+          :grant -> File.rm!(path(ctx, "unbound", "enable-live"))
+          :catalog -> File.rm!(Path.join(ctx.tmp_dir, "actions_dnsmasq.conf"))
+          :draft -> :ok = PrivateFiles.replace(path(ctx, "dnsmasq", "current.conf"), "bad")
+          :lost_lock -> :ok
+        end
+
+        assert {:error, :unconfirmed} = Gateway.request(pid, ["confirm", id])
+        assert_received {:rollback, "dnsmasq"}
+        assert_received {:rollback, "unbound"}
+        for name <- ~w(unbound dnsmasq), do: refute(File.exists?(path(ctx, name)))
+        refute ProfileDeploy.pending?(ctx.store)
+      end
+    end
+
+    test "writer loss mid-activation replays the durable undo stack on restart", ctx do
+      pid = writer(put_in(ctx.opts, [:profiles, :failure], {:crash, "dnsmasq"}))
+      catch_exit(trial(pid))
+      assert ProfileDeploy.pending?(ctx.store)
+      recovered = writer(ctx.opts)
+      assert {:ok, %{pending: nil, revision: 0}} = Gateway.request(recovered, ["status"])
+      assert_received {:rollback, "dnsmasq"}
+      assert_received {:rollback, "unbound"}
+      refute ProfileDeploy.pending?(ctx.store)
+    end
+
+    test "an absent undo file with active changes retains the recovery barrier", ctx do
+      pid = writer(ctx.opts)
+      assert {:ok, %{id: id}} = trial(pid)
+      File.rm!(Path.join(ctx.store.dir, "transaction.json"))
+      assert {:error, :recovery_required} = Gateway.request(pid, ["cancel", id])
+      assert {:ok, %{recovery_required: true}} = Gateway.request(pid, ["status"])
+      assert {:error, :busy} = Gateway.request(pid, ~w(template_plan 0 unbound))
+      assert File.read!(path(ctx, "unbound")) =~ "edge.example.test"
+    end
+
+    defp approved(ctx) do
+      pid = writer(ctx.opts)
+      assert {:ok, _} = trial(pid)
+      :ok = GenServer.stop(pid)
+      path = ctx.opts[:path]
+      assert {:ok, record} = GatewayJournal.load(path)
+      intent = put_in(record.pending["publishing"], true)
+      assert :ok = GatewayJournal.write(path, record, intent)
+      intent.pending["profiles"]
+    end
+
+    test "an interruption after writing deployment records but before commit undoes both", ctx do
+      refs = approved(ctx)
+      still_valid = fn -> not File.exists?(path(ctx, "dnsmasq", "deployment.json")) end
+
+      assert {:error, :unconfirmed} =
+               ProfileDeploy.template_finalize(ctx.store, refs, still_valid)
+
+      assert ProfileDeploy.pending?(ctx.store)
+      assert File.read!(path(ctx, "dnsmasq", "deployment.json")) =~ "192.168.1.210"
+      recovered = writer(ctx.opts)
+      assert {:ok, %{pending: nil, revision: 0}} = Gateway.request(recovered, ["status"])
+
+      for name <- ~w(unbound dnsmasq) do
+        refute File.exists?(path(ctx, name))
+        assert JSON.decode!(File.read!(path(ctx, name, "deployment.json")))["active"] == ""
+      end
+    end
+
+    test "recovery finishes an approval past the service commit point", ctx do
+      refs = approved(ctx)
+      assert :ok = ProfileDeploy.template_finalize(ctx.store, refs, fn -> true end)
+
+      recovered = writer(ctx.opts)
+      assert {:ok, %{pending: nil, revision: 1}} = Gateway.request(recovered, ["status"])
+      refute_received {:rollback, _}
+      assert File.read!(path(ctx, "unbound")) =~ "edge.example.test"
+      assert File.read!(path(ctx, "dnsmasq")) =~ "192.168.1.210"
     end
   end
 end

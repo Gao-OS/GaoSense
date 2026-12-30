@@ -67,6 +67,99 @@ defmodule GaoSense.Configd.ReportActionsTest do
     end
   end
 
+  test "operator top validates all assignments against the kernel before any sample", %{
+    defs: defs
+  } do
+    name = "interface.show.top"
+
+    xml = """
+    <opnsense><interfaces>
+    <wan><if>em0</if><enable/></wan><lan><if>em1</if><enable/></lan>
+    <opt1><if>em2</if></opt1><opt2><if>em3</if><enable/></opt2>
+    </interfaces></opnsense>
+    """
+
+    parent = self()
+
+    read = fn
+      :xml -> xml
+      :devices -> %{"em0" => ["10.0.0.1"], "em1" => [], "em2" => []}
+      {:iftop, name} -> send(parent, {:sampled, name})
+    end
+
+    no_read = fn _ -> send(parent, :unexpected) end
+
+    for arg <- ["", "-i", "../em0", "wan,wan;exit", "wan,lan,em0,em1,em2"] do
+      assert {:error, :invalid_parameters} = Filter.invoke(name, [arg], defs, no_read)
+    end
+
+    for arg <- ["opt1", "em2", "wan,opt2", "wan,em0", "em1,em1", "lan,unknown"] do
+      assert {:error, :invalid_parameters} = Filter.invoke(name, [arg], defs, read)
+    end
+
+    changed = put_in(defs[name].options["command"], "other")
+    assert {:error, :denied} = Filter.invoke(name, ["wan"], changed, no_read)
+    refute_received :unexpected
+    refute_received {:sampled, _}
+  end
+
+  test "local operator top aggregates paired numeric counters without forwarding raw rows", %{
+    defs: defs
+  } do
+    read = fn
+      :xml ->
+        """
+        <opnsense><interfaces>
+          <wan><if>em0</if><enable/></wan>
+          <lan><if>em1</if><enable/></lan>
+        </interfaces></opnsense>
+        """
+
+      :devices ->
+        %{"em0" => ["10.0.0.1"], "em1" => []}
+
+      {:iftop, "em1"} ->
+        :timeout
+
+      {:iftop, "em0"} ->
+        {:ok,
+         """
+         iftop diagnostics
+         1 10.0.0.1 => 2.5Kb 0b 0b 1KB
+         10.0.0.2 <= 3Mb 0b 0b 10B
+         2 10.0.0.3 => 5b 0b 0b 1B
+         10.0.0.2 <= 3b 0b 0b 1B
+         3 fd00::1 => 4.3Gb 1b 2b 1MB
+         fd00::2 <= 1b 2b 3b 1.2KB
+         4 10.0.0.1 => 5b 0b 0b 3B
+         truncated <= 999
+         10.0.0.2 <= 10Mb 0b 0b 9MB
+         5 private.example => 12b 0b 0b 1B
+         10.0.0.2 <= 3b 0b 0b 1B
+         """}
+    end
+
+    assert {:ok,
+            %{
+              "em0" => %{status: :ok, records: [first, second]},
+              "em1" => %{status: :timeout, records: []}
+            } = data} = Filter.invoke("interface.show.top", ["wan,em1"], defs, read)
+
+    assert %{address: "fd00::2", rate_bits: 4_300_000_001, cumulative_bytes: 1_001_200} = first
+
+    assert %{
+             address: "10.0.0.2",
+             rate_bits: 3_002_508,
+             rate_bits_in: 2505,
+             rate_bits_out: 3_000_003,
+             cumulative_bytes: 1012,
+             tags: [:private],
+             details: [%{address: "10.0.0.1", tags: [:local, :private]}, _]
+           } = second
+
+    refute String.contains?(JSON.encode!(data), ["private.example", "diagnostics", "truncated"])
+  end
+
   test "trust inventory reads the fixed public certificate source once and never returns PEM or paths" do
     options = [key: {:namedCurve, :secp256r1}, digest: :sha256]
     identity = :public_key.pkix_test_data(%{root: options, intermediates: [], peer: options})
@@ -86,8 +179,42 @@ defmodule GaoSense.Configd.ReportActionsTest do
     assert {:ok, %{sources: ["corp"], restricted: ["other"], certificates: [item]} = result} =
              CatalogRead.invoke("system.trust.ext_sources", ["inventory"], read)
 
+    assert {:ok, first, 0} = DateTime.from_iso8601(item.not_before)
+    assert {:ok, last, 0} = DateTime.from_iso8601(item.not_after)
+    assert DateTime.compare(first, last) == :lt
+    assert item.validity in [:in_period, :expired, :not_yet_valid]
     assert item.sha256 == Base.encode16(:crypto.hash(:sha256, der), case: :lower)
     refute String.contains?(JSON.encode!(result), ["private", "/other", "BEGIN"])
+
+    local = "[location]\nbase=/usr/local/etc/ssl/certs\npattern="
+
+    read_local = fn
+      :trust_sources ->
+        [
+          {"first.conf", local <> ".*\\.pem$"},
+          {"also.conf", local <> "^.*\\.pem$"},
+          {"second.conf", local <> ".*\\.crt$"},
+          {"wild.conf", local <> ".*"}
+        ]
+
+      :local_pem ->
+        [pem]
+
+      :local_crt ->
+        [pem]
+    end
+
+    assert {:ok,
+            %{sources: ["first", "also", "second"], restricted: ["wild"], certificates: [^item]}} =
+             CatalogRead.invoke("system.trust.ext_sources", ["inventory"], read_local)
+
+    oversized = fn
+      :trust_sources -> [{"first.conf", local <> ".*\\.pem$"}]
+      :local_pem -> List.duplicate(pem, 33)
+    end
+
+    assert {:error, :too_large} =
+             CatalogRead.invoke("system.trust.ext_sources", ["inventory"], oversized)
 
     for invalid <- [
           "not a certificate",
@@ -131,6 +258,9 @@ defmodule GaoSense.Configd.ReportActionsTest do
       {:environment, _} ->
         nil
 
+      :action_environment ->
+        :inherited
+
       :opendns ->
         false
 
@@ -150,7 +280,8 @@ defmodule GaoSense.Configd.ReportActionsTest do
     assert {:ok, %{"LANG" => "zh_CN.UTF-8"} = locale} =
              CatalogRead.invoke("configd.environment", [], read)
 
-    assert locale == %{"LANG" => "zh_CN.UTF-8", "LC_TIME" => "C.UTF-8", "http_proxy" => true}
+    values = %{"LANG" => "zh_CN.UTF-8", "LC_TIME" => "C.UTF-8", "http_proxy" => true}
+    assert locale == Map.put(values, "action_environment", %{source: :inherited, values: values})
 
     assert {:ok, %{"certs" => "Certificates and Authorities"}} =
              CatalogRead.invoke("system.ha.options", [], read)

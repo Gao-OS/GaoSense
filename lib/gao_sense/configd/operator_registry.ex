@@ -237,7 +237,7 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "type" => "stream_output",
          "allowed_groups" => "wheel,wwwonly"
        }},
-      {"system.status", :partial, :system,
+      {"system.status", :native, :system,
        %{
          "command" => "/usr/local/opnsense/scripts/system/status.php",
          "parameters" => "%s",

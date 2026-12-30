@@ -1,6 +1,15 @@
 defmodule GaoSenseWeb.ServicePanelTest do
   use ExUnit.Case, async: false
-  alias GaoSenseWeb.{EditClient, ServiceActivity, ServicePanel, ServicePlan, Source, WanOverview}
+
+  alias GaoSenseWeb.{
+    EditClient,
+    PDOverview,
+    ServiceActivity,
+    ServicePanel,
+    ServicePlan,
+    Source,
+    WanOverview
+  }
 
   @secret String.duplicate("s", 32)
   @login String.duplicate("p", 32)
@@ -109,6 +118,155 @@ defmodule GaoSenseWeb.ServicePanelTest do
     assert p.assigns.working
     {:noreply, p} = ServicePanel.handle_async(:manage, {:ok, result}, p)
     p
+  end
+
+  @route %{
+    "device" => "em1",
+    "via" => "2001:db8:1::2",
+    "prefix" => "2001:db8:2:7::/64",
+    "expires" => 1_700_000_180
+  }
+  @pd %{
+    "status" => "enabled",
+    "checked_at" => 1_700_000_000,
+    "changes" => 1,
+    "routes" => [@route],
+    "leases" => [%{@route | "expires" => 1_700_003_600}],
+    "controls" => true,
+    "sha256" => @digest
+  }
+  @read_only %{@pd | "controls" => false, "leases" => []}
+  @drained %{@read_only | "routes" => [], "status" => "paused"}
+
+  defp read_pd(p, data \\ @pd) do
+    p
+    |> section("pd")
+    |> approve("pd_overview")
+    |> reply(PDOverview.decode(["pd_overview"], data))
+  end
+
+  defp pd_review(p, action), do: event(p, "pd-review", %{"action" => action})
+
+  test "downstream route selection, read, review and apply all use the current operator context",
+       %{panel: p, state: state} do
+    initial = section(p, "pd")
+    assert render(initial) =~ "Read routes"
+    refute render(initial) =~ @route["via"]
+    refute approve(initial, "pd_overview", %{"_operator_password" => @login}).assigns.working
+    refute approve(initial, "pd_apply").assigns.working
+    refute approve(section(p, "wan"), "pd_overview").assigns.working
+
+    readonly = read_pd(p, @read_only)
+    assert render(readonly) =~ "Read only"
+    refute pd_review(readonly, "drain").assigns.review
+    refute render(readonly) =~ "Matching Kea leases"
+    refute render(readonly) =~ "Review withdrawal"
+
+    loaded = read_pd(p)
+    html = render(loaded)
+
+    for value <- [
+          @route["via"],
+          @route["prefix"],
+          "Verified routes",
+          "Matching Kea leases",
+          "Lease expiry",
+          "Kernel expiry"
+        ] do
+      assert html =~ value
+    end
+
+    refute html =~ @digest
+    refute html =~ @secret
+    refute inspect(loaded.assigns.pd) =~ @digest
+    assert html =~ ~r/\b1 route\b/
+    assert render(read_pd(p, @drained)) =~ "0 routes"
+    refute pd_review(loaded, "delete").assigns.review
+
+    refute approve(loaded, "pd_apply", %{"sha256" => @digest, "action" => "refresh"}).assigns.working
+
+    for {action, response} <- [{"drain", @drained}, {"refresh", @read_only}] do
+      reviewed = pd_review(loaded, action)
+      assert render(reviewed) =~ "without a rollback timer"
+
+      assert PDOverview.command(reviewed.assigns.pd, reviewed.assigns.review) ==
+               {:ok, ["pd_apply", action, @digest]}
+
+      refute approve(reviewed, "wan_apply").assigns.working
+
+      refute approve(reviewed, "pd_apply", %{"nonce" => loaded.assigns.gate.nonce}).assigns.working
+
+      refute approve(reviewed, "pd_apply", %{"_operator_password" => @login}).assigns.working
+      refute approve(event(reviewed, "discard", %{}), "pd_apply").assigns.working
+      pending = approve(reviewed, "pd_apply")
+      refute pending.assigns.pd
+      assert pending == approve(pending, "pd_apply")
+      fresh = reply(pending, PDOverview.decode(["pd_apply", action, @digest], response))
+      assert fresh.assigns.pd.status == response["status"]
+      refute fresh.assigns.pd.controls
+      refute approve(fresh, "pd_apply").assigns.working
+      {:ok, hidden} = ServicePanel.update(%{state | active: false}, pending)
+      refute reply(hidden, {:ok, loaded.assigns.pd}).assigns.pd
+      assert render(reply(pending, {:error, :stale})) =~ "Read routes again"
+    end
+  end
+
+  test "switching sections, expiration and losing Web access invalidate downstream approvals", %{
+    panel: p,
+    state: state
+  } do
+    review = read_pd(p) |> pd_review("refresh")
+    assert {:ok, ^review} = ServicePanel.update(%{pd_expired: make_ref()}, review)
+    {:ok, expired} = ServicePanel.update(%{pd_expired: review.assigns.pd.ref}, review)
+    refute expired.assigns.pd
+    refute expired.assigns.review
+    refute approve(expired, "pd_apply").assigns.working
+    late = put_in(review.assigns.pd.deadline, System.monotonic_time(:millisecond) - 1)
+    refute approve(late, "pd_apply").assigns.working
+    refute section(review, "wan").assigns.pd
+    {:ok, demo} = ServicePanel.update(%{state | mode: :demo}, review)
+    refute demo.assigns.pd
+    refute render(demo) =~ "Read routes"
+    Application.put_env(:gao_sense_web, :web_edits, false)
+    refute approve(review, "pd_apply").assigns.working
+  end
+
+  test "downstream status rejects unknown keys, duplicate routes, misaligned prefixes and unexpected replies" do
+    for data <- [
+          Map.put(@pd, "duid", @secret),
+          Map.delete(@pd, "routes"),
+          %{@pd | "leases" => List.duplicate(@route, 9)},
+          %{@pd | "routes" => [@route, @route]},
+          %{@pd | "status" => "unknown"},
+          %{@pd | "controls" => false},
+          %{@pd | "checked_at" => 0},
+          %{@pd | "changes" => 17},
+          %{@pd | "sha256" => String.upcase(@digest)}
+        ] do
+      assert {:error, :unknown} = PDOverview.decode(["pd_overview"], data)
+    end
+
+    for row <- [
+          Map.put(@route, "iaid", 1),
+          %{@route | "device" => "em0\n"},
+          %{@route | "via" => "fe80::1"},
+          %{@route | "via" => "2001:db8:2:7::2"},
+          %{@route | "prefix" => "2001:db8:2::/48"},
+          %{@route | "prefix" => "2001:db8:2:7::1/64"},
+          %{@route | "expires" => -1}
+        ] do
+      assert {:error, :unknown} = PDOverview.decode(["pd_overview"], %{@pd | "routes" => [row]})
+      assert {:error, :unknown} = PDOverview.decode(["pd_overview"], %{@pd | "leases" => [row]})
+    end
+
+    for args <- [
+          ["pd_overview", @digest],
+          ["pd_apply", "drain", @digest],
+          ["pd_apply", "refresh", "bad"],
+          ["pd_apply", "remove", @digest]
+        ] do
+      assert {:error, :unknown} = PDOverview.decode(args, @read_only)
+    end
   end
 
   @wan_lan %{
@@ -1191,6 +1349,8 @@ defmodule GaoSenseWeb.ServicePanelTest do
            {:error, :unknown}},
           {["batch_deploy", "unbound", "kea", @digest],
            %{sha256: @hash, services: ["unbound", "kea"], status: "running"}, {:error, :unknown}},
+          {["pd_overview"], Map.put(@pd, "duid", @secret), {:error, :unknown}},
+          {["pd_apply", "drain", @digest], @read_only, {:error, :unknown}},
           {["wan_overview"], Map.put(@wan, "raw", @secret), {:error, :unknown}},
           {["wan_apply", "drain", @digest], @wan, {:error, :unknown}},
           {["audit"], [], {:ok, []}}

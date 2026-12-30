@@ -87,7 +87,8 @@ defmodule GaoSense.Configd.UnboundLive do
     case persistent(env.dir, sub.uid) do
       {:ok, ^bytes} ->
         case env.run.({:unbound, "current"}) do
-          {:ok, hash} -> if hash == digest(bytes), do: :ok, else: :drift
+          {:ok, "absent"} when bytes == "" -> :ok
+          {:ok, hash} -> if bytes != "" and hash == digest(bytes), do: :ok, else: :drift
           _ -> :unknown
         end
 
