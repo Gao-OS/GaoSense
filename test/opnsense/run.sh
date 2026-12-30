@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Starts a fresh, isolated appliance. Never target an existing VM or device.
 set -euo pipefail
-[[ $# == 1 && $1 == --ephemeral-ci && $EUID != 0 ]] || exit 64
+[[ $# -ge 1 && $# -le 2 && $1 == --ephemeral-ci && $EUID != 0 ]] || exit 64
+scenario=${2:-persistence}
+[[ $scenario == persistence || $scenario == wan ]] || exit 64
 cd "$(dirname "$0")/../.."
 set -- dist/os-gaosense-*.pkg
 [[ $# == 1 && -f $1 && -s dist/SHA256 ]] || exit 64
@@ -14,7 +16,7 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/media"
 cp "$package" "$work/media/gaosense.pkg"
-cp test/opnsense/{guest.sh,edit.py,policy.json} "$work/media/"
+cp test/opnsense/{guest.sh,wan.sh,edit.py,policy.json} "$work/media/"
 printf '%s\n' "$expected" > "$work/media/digest"
 genisoimage -quiet -R -V GSLAB -o "$work/trial.iso" "$work/media"
 
@@ -40,4 +42,4 @@ fi
     bzip2 -dc "$name" > system.raw
     truncate -s 7G system.raw
 )
-/usr/bin/python3 test/opnsense/serial.py "$work"
+/usr/bin/python3 test/opnsense/serial.py "$work" "$scenario"

@@ -830,6 +830,10 @@ for dev in vtnet0 vtnet1; do
 done
 
 case "$1" in
+wan)
+    . "$media/wan.sh"
+    dynamic_wan
+    ;;
 first)
     test ! -e "$first"
     test ! -e "$web"

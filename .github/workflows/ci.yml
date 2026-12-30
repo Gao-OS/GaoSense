@@ -217,7 +217,15 @@ jobs:
           retention-days: 7
 
   opnsense:
-    name: OPNsense 26.7 boot and persistence
+    name: OPNsense 26.7 ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scenario: persistence
+            check: boot and persistence
+          - scenario: wan
+            check: WAN delegation and service recovery
     needs: appliance
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
@@ -236,10 +244,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qemu-system-x86 genisoimage python3-pexpect acl
           if test -e /dev/kvm; then sudo setfacl -m u:$(id -un):rw /dev/kvm; fi
-      - name: Check native package and configuration across reboot
+      - name: Check native package on an isolated Nano installation
         env:
           GAOSENSE_HOSTED_KVM: ${{ runner.environment }}
-        run: bash test/opnsense/run.sh --ephemeral-ci
+        run: bash test/opnsense/run.sh --ephemeral-ci "${{ matrix.scenario }}"
 
   firewall:
     name: Managed PF traffic and recovery on FreeBSD 15.1

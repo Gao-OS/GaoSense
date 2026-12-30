@@ -14,9 +14,10 @@ from contextlib import contextmanager
 import pexpect
 
 from dhcp import read, verify_lease
+from wan import Links
 
 
-def qemu_args(kvm):
+def qemu_args(kvm, wan=False):
     print("QEMU accelerator", "KVM" if kvm else "TCG", flush=True)
     args = [
         "-machine", "pc,accel=kvm" if kvm else "pc,accel=tcg",
@@ -38,8 +39,14 @@ def qemu_args(kvm):
         "-netdev", "hubport,id=wan,hubid=2",
         "-device", "virtio-net-pci,netdev=wan,mac=52:54:00:12:00:02",
     ]
-    # Separate hubs. Only vtnet6 has a passive listener. Keep the PCI order
-    # and MACs fixed through both reboots. 26.7 never auto-assigns OPTs.
+    # Separate hubs. Preserve PCI order across boots. The dynamic WAN
+    # scenario alone adds peers for vtnet4 (upstream), vtnet5 and vtnet6.
+    if wan:
+        for n in (4, 5, 6):
+            args.extend([
+                "-netdev", f"stream,id=pd{n},server=on,addr.type=unix,addr.path=pd{n}.sock",
+                "-netdev", f"hubport,id=pdprobe{n},hubid={n + 1},netdev=pd{n}",
+            ])
     for n in range(2, 7):
         args.extend([
             "-netdev", f"hubport,id=spare{n},hubid={n + 1}",
@@ -94,7 +101,7 @@ def observe_ra(path, kvm):
     raise RuntimeError("missing router advertisement")
 
 
-def guest(vm, phase, directory, kvm):
+def guest(vm, phase, directory, kvm, links=None):
     accel = "kvm" if kvm else "tcg"
     print(f"OPNsense {phase} boot reached the local console", flush=True)
     vm.send("/bin/sh -c 'mkdir -p /tmp/gslab && "
@@ -112,6 +119,10 @@ def guest(vm, phase, directory, kvm):
             client = re.fullmatch(r"DHCP client on vtnet([01])(?: remaining ([0-9]+))?", label)
             if label == "Unconfirmed LAN alias present for power cut":
                 armed = True
+            if links and label in ("WAN exchange b", "WAN exchange c"):
+                links.exchange(vm, label[-1])
+            if links and label in ("Observe both LANs b", "Observe both LANs c"):
+                links.verify(vm, label[-1])
             if label == "Observe managed router advertisement":
                 observe_ra(os.path.join(directory, "ra.sock"), kvm)
                 print("    Verified managed RA, on-link /64, RDNSS and lifetimes", flush=True)
@@ -157,12 +168,12 @@ def diagnostic(output):
 
 
 @contextmanager
-def boot(directory):
+def boot(directory, wan=False):
     # The runner can lose access to KVM between emulator processes. Only
     # retry a failed accelerator initialization, never a failed guest test.
     kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
     while True:
-        vm = pexpect.spawn("qemu-system-x86_64", qemu_args(kvm), cwd=directory,
+        vm = pexpect.spawn("qemu-system-x86_64", qemu_args(kvm, wan), cwd=directory,
                            encoding="utf-8", codec_errors="replace", echo=False)
         try:
             try:
@@ -214,8 +225,24 @@ def refresh_hosted_kvm():
         print("Hosted KVM unavailable. Rechecking acceleration.", flush=True)
 
 
-def main(directory):
+def shutdown(vm, kvm):
+    vm.send("/sbin/shutdown -p now\r")
+    vm.expect(pexpect.EOF, timeout=120 if kvm else 360)
+    vm.close()
+    if vm.exitstatus != 0:
+        raise RuntimeError("unexpected emulator exit")
+
+
+def main(directory, scenario="persistence"):
     try:
+        if scenario == "wan":
+            with boot(directory, wan=True) as (vm, kvm):
+                with Links(directory, kvm) as links:
+                    guest(vm, "wan", directory, kvm, links)
+                shutdown(vm, kvm)
+            return 0
+        if scenario != "persistence":
+            raise RuntimeError("unknown Nano scenario")
         with boot(directory) as (vm, kvm):
             guest(vm, "first", directory, kvm)
             print("Cutting guest power during the unconfirmed LAN trial", flush=True)
@@ -228,18 +255,16 @@ def main(directory):
             vm.send("/sbin/shutdown -r now\r")
             login(vm, kvm)
             guest(vm, "third", directory, kvm)
-            vm.send("/sbin/shutdown -p now\r")
-            vm.expect(pexpect.EOF, timeout=120 if kvm else 360)
-            vm.close()
-            if vm.exitstatus != 0:
-                raise RuntimeError("unexpected emulator exit")
+            shutdown(vm, kvm)
         print("Verified DNS, DHCP, LAN, PF, VLAN, bridge, failover LAGG, VIP and drift repair "
               "across three OPNsense boots")
-    except (pexpect.TIMEOUT, pexpect.EOF, RuntimeError) as error:
+    except (pexpect.TIMEOUT, pexpect.EOF, RuntimeError, OSError) as error:
         print("OPNsense lab stopped", type(error).__name__, file=sys.stderr)
+        if isinstance(error, RuntimeError):
+            print(str(error)[:100], file=sys.stderr)
         return 1
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    sys.exit(main(*sys.argv[1:]))
