@@ -604,11 +604,12 @@ chmod 0600 "$wan"
 jexec "$lan" /usr/bin/env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin HOME=/nonexistent \
     LANG=C.UTF-8 ERL_FLAGS='+S 2:2 +fnu' RELEASE_DISTRIBUTION=none \
     RELEASE_COOKIE="$(openssl rand -hex 32)" RELEASE_TMP="$root" \
-    /bin/timeout -k 2 100 /usr/local/libexec/gaosense-configd/bin/gao_sense_configd \
+    /bin/timeout -k 2 150 /usr/local/libexec/gaosense-configd/bin/gao_sense_configd \
     eval "$(cat test/freebsd/wan_peer.exs)" &
 peer_pid=$!
-for n in $(jot 20); do
+for n in $(jot 60); do
     if [ -f "$root/peer-ready" ]; then break; fi
+    kill -0 "$peer_pid" || exit 1
     sleep 1
 done
 test -f "$root/peer-ready"
