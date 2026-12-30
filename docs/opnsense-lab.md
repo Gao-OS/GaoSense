@@ -16,6 +16,7 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    and the stock HTTPS GUI on loopback. Verify the factory ownership
    of `/conf` and `config.xml` before import, after confirmation and on reboot.
 2. Verify the package hash on the host and again in the guest. Install it,
+   flush the installed BEAM releases and their directories to disk,
    check that all six services start disabled and import the appliance's
    own XML and action definitions. Run the native `interface.gateways.list`
    action on the installed XML. Start Configd and the console with
@@ -67,7 +68,7 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    both present. Kill the disposable QEMU process without guest shutdown.
    Boot a new emulator on the same disk and check the alias has disappeared
    before any operator request. Verify the pending record clears.
-   Require a new boot time,
+   Require a new boot time, matching installed package checksums,
    the confirmed address in both XML and the kernel, and automatic startup
    of the console, Configd and watchdog. Check the kernel rule against the previous boot
    before issuing any operator request. Require the edit listener to be

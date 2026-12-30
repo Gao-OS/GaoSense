@@ -102,6 +102,18 @@ ownership() {
 check_pkg() {
     test "$(pkg query '%n-%v' os-gaosense)" = "$(pkg query -F "$media/gaosense.pkg" '%n-%v')"
 }
+persist_install() {
+    # The power loss target is a running installation, not pkg extraction.
+    # A single sync can return before UFS has linked all newly installed files.
+    step "Flushing both installed OTP releases before the trial"
+    find -d /usr/local/libexec/gaosense /usr/local/libexec/gaosense-configd \
+        \( -type f -o -type d \) -exec /usr/bin/fsync {} +
+    fsync /usr/local/libexec/gaosense-* /usr/local/libexec \
+        /usr/local/sbin/gaosense-* /usr/local/sbin \
+        /usr/local/etc/rc.d/gaosense* /usr/local/etc/rc.d \
+        "$hook" "$(dirname "$hook")" /usr/local/etc /usr/local
+    if [ -f /var/db/pkg/local.sqlite ]; then fsync /var/db/pkg/local.sqlite /var/db/pkg /var/db; fi
+}
 guard_ready() {
     gaosense-gateway status | grep -q '"revision":0'
 }
@@ -142,9 +154,16 @@ boot_policy() {
     step "Checking parent hooks and gateway supervisor"
     "$watchdog" onestatus || return 1
     check_hooks 1 || return 1
-    step "Waiting for a fresh watchdog journal and local socket"
-    wait_for test -s "$runtime/journal" || return 1
-    wait_for test -S "$runtime/guard.sock" || return 1
+    step "Waiting for a fresh watchdog journal"
+    if ! wait_for test -s "$runtime/journal"; then
+        startup_diagnostics
+        return 1
+    fi
+    step "Waiting for the watchdog control socket"
+    if ! wait_for test -S "$runtime/guard.sock"; then
+        startup_diagnostics
+        return 1
+    fi
     step "Checking the kernel anchor against the previous boot"
     if ! wait_for same_policy; then
         if empty_anchor; then step "Managed anchor empty"; else step "Managed anchor differs"; fi
@@ -160,6 +179,37 @@ boot_policy() {
         return 1
     fi
 }
+startup_diagnostics() (
+    # Run only on a failed boot. Report fixed labels, never a raw syslog or
+    # command line, configuration, password, or transaction identifier.
+    child=/var/run/gaosense-gateway-child.pid
+    pid=$(cat "$child" 2>/dev/null || true)
+    if [ -S /var/run/gaosense-configd/control.sock ]; then step "Configd socket present"; fi
+    if [ -e /usr/local/etc/gaosense-services/bundle.json ]; then step "Bundle journal present"; fi
+    if [ -e /usr/local/etc/gaosense-services/transaction.json ]; then step "Service journal present"; fi
+    if [ -e /var/run/gaosense-gateway/enable-wan-web ]; then step "Old WAN grant present"; fi
+    case "$pid" in
+        ''|*[!0-9]*) step "Watchdog child pid unavailable" ;;
+        *)
+            if ps -p "$pid" -o ucomm= | grep -q beam.smp; then step "Watchdog BEAM present"; fi
+            sleep 4
+            if [ "$pid" != "$(cat "$child" 2>/dev/null || true)" ]; then step "Watchdog child changed"; fi
+            ;;
+    esac
+    if gaosense-gateway status >/dev/null 2>&1; then step "Watchdog responds"; fi
+    dir=/usr/local/libexec/gaosense-configd
+    temp=$(mktemp -d /tmp/gaosense-diag.XXXXXXXX) || exit 1
+    trap 'rm -rf "$temp"' EXIT
+    if env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin HOME=/nonexistent LANG=C.UTF-8 \
+        ERL_FLAGS='+S 2:2 +fnu' ERL_CRASH_DUMP_SECONDS=0 RELEASE_DISTRIBUTION=none \
+        RELEASE_COOKIE="$(openssl rand -hex 32)" RELEASE_TMP="$temp" \
+        "$dir/bin/gao_sense_configd" eval 'true = Code.ensure_loaded?(GaoSense.Configd.Gateway)' \
+        >/dev/null 2>&1; then
+        step "Gateway runtime loads"
+    else
+        step "Gateway runtime failed to load"
+    fi
+)
 trial() {
     result=$(gaosense-gateway "$@")
     ticket=$(printf '%s\n' "$result" | sed -n 's/.*"id":"\([a-f0-9]*\)".*/\1/p')
@@ -791,6 +841,7 @@ first)
     step "Installing the FreeBSD build"
     ASSUME_ALWAYS_YES=yes pkg add "$media/gaosense.pkg"
     check_pkg
+    persist_install
     if "$web" enabled || "$backend" enabled || "$watchdog" enabled; then exit 1; fi
     test -x /usr/local/libexec/gaosense-ipv6
     for svc in gaosense_kea gaosense_kea6 gaosense_radvd; do
@@ -869,7 +920,8 @@ first)
     # Persist the confirmed baseline. The host cuts power while a new,
     # runtime-only secondary address is still pending, without rc.shutdown.
     fsync "$first" "$expected" /root /etc/rc.conf.d/gaosense_gateway \
-        /etc/rc.conf.d/gaosense /etc/rc.conf.d /etc
+        /etc/rc.conf.d/gaosense /etc/rc.conf.d/gaosense_configd /etc/rc.conf.d /etc \
+        "$marker" "$secret" "$operator" /usr/local/etc
     sync
     rev=$(gaosense-gateway status | sed -n 's/.*"revision":\([0-9]*\).*/\1/p')
     trial stage "$rev" alias-add "$nic" 192.168.1.19/32
@@ -889,6 +941,9 @@ second)
     test -s "$first"
     test "$(cat "$first")" != "$(sysctl -n kern.boottime)"
     check_pkg
+    step "Verifying installed package checksums after power loss"
+    pkg check -s os-gaosense
+    step "Verified installed package checksums after power loss"
     grep -qF '<ipaddr>192.168.1.9</ipaddr>' "$xml"
     test -z "$(lan 1)"
     case "$(lan 9)" in vtnet0|vtnet1) ;; *) exit 1 ;; esac
