@@ -8,18 +8,14 @@ import stat
 import struct
 import sys
 import time
+from contextlib import contextmanager
 
 import pexpect
 
 from dhcp import read, verify_lease
 
 
-KVM = os.access("/dev/kvm", os.R_OK | os.W_OK)
-ACCEL = "kvm" if KVM else "tcg"
-
-
-def qemu_args():
-    kvm = KVM
+def qemu_args(kvm):
     print("QEMU accelerator", "KVM" if kvm else "TCG", flush=True)
     args = [
         "-machine", "pc,accel=kvm" if kvm else "pc,accel=tcg",
@@ -51,9 +47,9 @@ def qemu_args():
     return args
 
 
-def login(vm):
+def login(vm, kvm):
     # Leave the importer and default interface assignment countdown alone.
-    which = vm.expect([r"(?i)\blogin:\s*", r"Enter an option:"], timeout=360 if KVM else 1200)
+    which = vm.expect([r"(?i)\blogin:\s*", r"Enter an option:"], timeout=360 if kvm else 1200)
     if which == 0:
         vm.send("root\r")
         vm.expect(r"(?i)password:", timeout=30)
@@ -63,11 +59,11 @@ def login(vm):
     vm.expect(r"#\s", timeout=30)
 
 
-def observe_ra(path):
+def observe_ra(path, kvm):
     """Receive a periodic advertisement without soliciting or injecting packets."""
     prefix = socket.inet_pton(socket.AF_INET6, "2001:db8:6::")
     dns = socket.inet_pton(socket.AF_INET6, "2001:db8:6::53")
-    deadline = time.monotonic() + (70 if KVM else 140)
+    deadline = time.monotonic() + (70 if kvm else 140)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
         peer.connect(path)
         while time.monotonic() < deadline:
@@ -97,12 +93,13 @@ def observe_ra(path):
     raise RuntimeError("missing router advertisement")
 
 
-def guest(vm, phase, directory):
+def guest(vm, phase, directory, kvm):
+    accel = "kvm" if kvm else "tcg"
     print(f"OPNsense {phase} boot reached the local console", flush=True)
     vm.send("/bin/sh -c 'mkdir -p /tmp/gslab && "
             "mount -t cd9660 -o ro /dev/cd0 /tmp/gslab && "
-            f"/bin/sh /tmp/gslab/guest.sh {phase} {ACCEL} || {{ echo; echo GS-ERROR; }}'\r")
-    until = time.monotonic() + (680 if KVM else 1750)
+            f"/bin/sh /tmp/gslab/guest.sh {phase} {accel} || {{ echo; echo GS-ERROR; }}'\r")
+    until = time.monotonic() + (680 if kvm else 1750)
     armed = False
     while True:
         result = vm.expect([r"\nGS-STEP ([a-zA-Z0-9._ /-]{1,120})\r*\n",
@@ -115,7 +112,7 @@ def guest(vm, phase, directory):
             if label == "Unconfirmed LAN alias present for power cut":
                 armed = True
             if label == "Observe managed router advertisement":
-                observe_ra(os.path.join(directory, "ra.sock"))
+                observe_ra(os.path.join(directory, "ra.sock"), kvm)
                 print("    Verified managed RA, on-link /64, RDNSS and lifetimes", flush=True)
                 vm.send("GS-ADVERTISED\r")
             if client:
@@ -158,9 +155,31 @@ def diagnostic(output):
         print("  guest |", line)
 
 
-def start_vm(directory):
-    return pexpect.spawn("qemu-system-x86_64", qemu_args(), cwd=directory,
-                         encoding="utf-8", codec_errors="replace", echo=False)
+@contextmanager
+def boot(directory):
+    # The runner can lose access to KVM between emulator processes. Only
+    # retry a failed accelerator initialization, never a failed guest test.
+    kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
+    while True:
+        vm = pexpect.spawn("qemu-system-x86_64", qemu_args(kvm), cwd=directory,
+                           encoding="utf-8", codec_errors="replace", echo=False)
+        try:
+            try:
+                login(vm, kvm)
+            except pexpect.EOF:
+                if not kvm or "failed to initialize kvm: Permission denied" not in (vm.before or ""):
+                    raise
+                print("KVM access denied during startup. Retrying with TCG.", flush=True)
+                kvm = False
+                continue
+            yield vm, kvm
+            return
+        except (pexpect.TIMEOUT, pexpect.EOF, RuntimeError):
+            diagnostic(vm.before or "")
+            raise
+        finally:
+            if not vm.closed:
+                vm.close(force=True)
 
 
 def power_cut(vm, directory):
@@ -179,33 +198,27 @@ def power_cut(vm, directory):
 
 
 def main(directory):
-    vm = start_vm(directory)
     try:
-        login(vm)
-        guest(vm, "first", directory)
-        print("Cutting guest power during the unconfirmed LAN trial", flush=True)
-        power_cut(vm, directory)
-        vm = start_vm(directory)
-        login(vm)
-        guest(vm, "second", directory)
-        print("Rebooting with independent Kea enabled", flush=True)
-        vm.send("/sbin/shutdown -r now\r")
-        login(vm)
-        guest(vm, "third", directory)
-        vm.send("/sbin/shutdown -p now\r")
-        vm.expect(pexpect.EOF, timeout=120 if KVM else 360)
-        vm.close()
-        if vm.exitstatus != 0:
-            raise RuntimeError("unexpected emulator exit")
+        with boot(directory) as (vm, kvm):
+            guest(vm, "first", directory, kvm)
+            print("Cutting guest power during the unconfirmed LAN trial", flush=True)
+            power_cut(vm, directory)
+        with boot(directory) as (vm, kvm):
+            guest(vm, "second", directory, kvm)
+            print("Rebooting with independent Kea enabled", flush=True)
+            vm.send("/sbin/shutdown -r now\r")
+            login(vm, kvm)
+            guest(vm, "third", directory, kvm)
+            vm.send("/sbin/shutdown -p now\r")
+            vm.expect(pexpect.EOF, timeout=120 if kvm else 360)
+            vm.close()
+            if vm.exitstatus != 0:
+                raise RuntimeError("unexpected emulator exit")
         print("Verified DNS, DHCP, LAN, PF, VLAN, bridge, failover LAGG, VIP and drift repair "
               "across three OPNsense boots")
     except (pexpect.TIMEOUT, pexpect.EOF, RuntimeError) as error:
         print("OPNsense lab stopped", type(error).__name__, file=sys.stderr)
-        diagnostic(vm.before or "")
         return 1
-    finally:
-        if vm.isalive():
-            vm.close(force=True)
     return 0
 
 

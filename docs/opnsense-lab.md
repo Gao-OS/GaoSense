@@ -181,8 +181,10 @@ transcript, XML, credential or backup is uploaded.
 Use an unprivileged amd64 account on a disposable development machine.
 Allow about 8 GiB of free space and 3 GiB of guest RAM. Install
 `qemu-system-x86`, `genisoimage`, `python3-pexpect`, `bzip2` and `curl`.
-The runner uses KVM when the account can access `/dev/kvm`, and falls back
-to slower software emulation otherwise. The TCG runner allows extra time
+The runner rechecks access to `/dev/kvm` on each launch, including the
+restart after power loss. If access is missing or QEMU reports permission
+denied during KVM initialization, it uses TCG with the same disk and NICs.
+Guest failures are never retried. The TCG runner allows extra time
 for boot, shutdown and console readiness. Trial deadlines remain 60 seconds.
 
 Extract the `os-gaosense-freebsd-15.1-amd64` artifact from the matching run
