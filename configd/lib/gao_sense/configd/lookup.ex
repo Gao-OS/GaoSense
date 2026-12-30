@@ -4,7 +4,7 @@ defmodule GaoSense.Configd.Lookup do
   MAC queries join passive ARP/NDP observations to
   the installed IEEE database, without using a capture or writable cache.
   """
-  alias GaoSense.Configd.{Interfaces, Probe}
+  alias GaoSense.Configd.{HostDiscovery, Interfaces, Probe}
   @contrib "/usr/local/opnsense/contrib/"
   @files %{
     suites: {"/usr/local/opnsense/scripts/system/rfc5246_cipher_suites.csv", 262_144},
@@ -24,7 +24,7 @@ defmodule GaoSense.Configd.Lookup do
   rescue
     _ -> {:error, :invalid_response}
   catch
-    :too_large -> {:error, :too_large}
+    code when code in [:too_large, :unavailable] -> {:error, code}
   end
 
   defp read(id) when is_map_key(@files, id) do
@@ -40,7 +40,19 @@ defmodule GaoSense.Configd.Lookup do
     end
   end
 
+  defp read(:hostwatch), do: HostDiscovery.enabled()
+  defp read(key) when key in [:hosts, :hosts_full], do: HostDiscovery.load(key)
   defp read(id), do: Probe.run(id)
+
+  @doc false
+  def oui, do: read(:oui)
+
+  @doc false
+  def manufacturers(records, data) do
+    wanted = MapSet.new(records, &prefix(&1.mac))
+    names = for {id, org} <- vendors(data), MapSet.member?(wanted, id), into: %{}, do: {id, org}
+    Enum.map(records, &Map.put(&1, :manufacturer, names[prefix(&1.mac)]))
+  end
 
   defp dispatch("openssh.query", [], read) do
     Enum.reduce_while(~w(kex mac cipher key key-sig), {:ok, %{}}, fn key, {:ok, acc} ->
@@ -114,8 +126,8 @@ defmodule GaoSense.Configd.Lookup do
 
   defp dispatch("interface.capture.macinfo", args, read) when length(args) <= 1 do
     if args == [] or Regex.match?(@mac, hd(args)) do
-      with {:ok, arp} <- Interfaces.invoke("interface.list.arp", [], nil, nil, read),
-           {:ok, ndp} <- Interfaces.invoke("interface.list.ndp", [], nil, nil, read),
+      with {:ok, arp} <- Interfaces.numeric_neighbors(:arp, read),
+           {:ok, ndp} <- Interfaces.numeric_neighbors(:ndp, read),
            {:ok, data} <- read.(:oui) do
         # A no-argument console preview is limited to 32 observed MACs.
         macs =
@@ -146,32 +158,50 @@ defmodule GaoSense.Configd.Lookup do
     end
   end
 
-  # Match hostwatch's passive fallback. Restrict this to current neighbors,
-  # never the discovery database, historic leases or active name resolution.
   defp dispatch(name, [], read) when name in ~w(hostwatch.dump hostwatch.dump_full) do
-    with {:ok, arp} <- Interfaces.invoke("interface.list.arp", [], nil, nil, read),
-         {:ok, ndp} <- Interfaces.invoke("interface.list.ndp", [], nil, nil, read) do
-      records =
-        for row <- arp ++ ndp, Regex.match?(@mac, row.mac) do
-          %{ip_address: row.ip, ether: String.downcase(row.mac), ifname: row.intf}
-        end
+    case read.(:hostwatch) do
+      {:ok, true} ->
+        key = if name == "hostwatch.dump_full", do: :hosts_full, else: :hosts
+        with {:ok, bytes} <- read.(key), do: {:ok, HostDiscovery.records(key, bytes)}
 
-      if name == "hostwatch.dump_full" do
-        with {:ok, data} <- read.(:oui) do
-          wanted = MapSet.new(records, &prefix(&1.ether))
+      {:ok, false} ->
+        neighbors(name, read)
 
-          names =
-            for {id, org} <- vendors(data), MapSet.member?(wanted, id), into: %{}, do: {id, org}
-
-          {:ok, Enum.map(records, &Map.put(&1, :vendor, names[prefix(&1.ether)]))}
-        end
-      else
-        {:ok, records}
-      end
+      {:error, _} = error ->
+        error
     end
   end
 
   defp dispatch(name, args, read), do: GaoSense.Configd.SystemCatalog.invoke(name, args, read)
+
+  defp neighbors(name, read) do
+    full = name == "hostwatch.dump_full"
+
+    with {:ok, arp} <- Interfaces.numeric_neighbors(:arp, read),
+         {:ok, ndp} <- Interfaces.numeric_neighbors(:ndp, read),
+         {:ok, data} <- if(full, do: read.(:oui), else: {:ok, nil}) do
+      rows = Enum.filter(arp ++ ndp, &Regex.match?(@mac, &1.mac))
+      rows = if full, do: manufacturers(rows, data), else: rows
+
+      records =
+        for row <- rows do
+          ip = hd(String.split(row.ip, "%", parts: 2))
+
+          entry = %{
+            source: "arp-ndp",
+            ip_address: ip,
+            ether: String.downcase(row.mac),
+            ifname: row.intf
+          }
+
+          if full,
+            do: Map.merge(entry, %{vendor: row.manufacturer, first_seen: nil, last_seen: nil}),
+            else: entry
+        end
+
+      {:ok, records}
+    end
+  end
 
   defp metadata(_, nil), do: nil
 

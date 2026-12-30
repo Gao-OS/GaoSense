@@ -1,0 +1,19 @@
+<%= for lan <- lans do %>interface <%= lan.device %> {
+    AdvSendAdvert on;
+    MinRtrAdvInterval 3;
+    MaxRtrAdvInterval 10;
+    AdvDefaultLifetime 30;
+    AdvManagedFlag off;
+    AdvOtherConfigFlag on;
+<%= for prefix <- lan.prefixes do %>    prefix <%= prefix.network %> {
+        AdvOnLink on;
+        AdvAutonomous on;
+        AdvValidLifetime <%= prefix.valid %>;
+        AdvPreferredLifetime <%= prefix.preferred %>;
+        DecrementLifetimes <%= if prefix.preferred == 0, do: "off", else: "on" %>;
+    };
+<% end %>    RDNSS <%= lan.dns %> {
+        AdvRDNSSLifetime 20;
+    };
+};
+<% end %>

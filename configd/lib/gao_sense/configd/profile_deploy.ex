@@ -102,12 +102,16 @@ defmodule GaoSense.Configd.ProfileDeploy do
     end
   end
 
+  defp static_enabled?(sub) do
+    enabled?(sub) and (sub.name == "kea" or IPv6Live.static_allowed?(sub))
+  end
+
   defp check_all(store, drafts) do
     Enum.reduce_while(drafts, {:ok, []}, fn draft, {:ok, acc} ->
       sub = member(store, draft.name)
       adapter = driver(sub)
 
-      with true <- enabled?(sub),
+      with true <- static_enabled?(sub),
            {:ok, old, nil} <- journal(sub),
            :ok <- PrivateFiles.temporary(sub.dir, draft.content, &sub.check.(draft.name, &1)),
            {:ok, context} when is_binary(context) <-
@@ -133,7 +137,7 @@ defmodule GaoSense.Configd.ProfileDeploy do
   defp fresh?(store, [first | _] = plans) do
     store.read.() == {:ok, first.xml} and
       Enum.all?(plans, fn p ->
-        enabled?(p.sub) and p.xml == first.xml and
+        static_enabled?(p.sub) and p.xml == first.xml and
           PrivateFiles.read(Path.join(p.sub.dir, "current.conf"), p.sub.uid, @max) == {:ok, p.new} and
           journal(p.sub) == {:ok, p.old, nil}
       end)

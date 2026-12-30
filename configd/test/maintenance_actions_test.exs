@@ -214,7 +214,7 @@ defmodule GaoSense.Configd.MaintenanceActionsTest do
 
   defp read(:arp_cache),
     do:
-      ~s({"arp":{"arp-cache":[{"ip-address":"192.0.2.8","interface":"em0","mac-address":"private"},{"ip-address":"192.0.2.1","interface":"em0","mac-address":"private","permanent":true}]}})
+      ~s({"arp":{"arp-cache":[{"ip-address":"192.0.2.8","interface":"em0","mac-address":"02:00:00:00:00:01"},{"ip-address":"192.0.2.1","interface":"em0","mac-address":"02:00:00:00:00:01","permanent":true}]}})
 
   defp read(~w(-v -s info)),
     do:
@@ -283,7 +283,11 @@ defmodule GaoSense.Configd.MaintenanceActionsTest do
 
     refute JSON.encode!(impact) =~ "192.0.2."
     assert %{affected: 0} = run(d, "filter.kill.state", ["123456789abcdef0/abcdefff"])
-    assert %{dynamic_by_interface: %{"em0" => 1}, permanent: 1} = run(d, "interface.flush.arp")
+
+    assert %{dynamic_by_interface: %{"em0" => 1}, permanent: 1} =
+             arp = run(d, "interface.flush.arp")
+
+    refute JSON.encode!(arp) =~ "02:00:00:00:00:01"
     assert %{dynamic: 0, permanent: 1} = run(d, "interface.remove.arp", ["192.0.2.1"])
 
     assert {:error, :invalid_parameters} =

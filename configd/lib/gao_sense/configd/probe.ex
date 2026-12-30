@@ -5,7 +5,8 @@ defmodule GaoSense.Configd.Probe do
   """
 
   @commands %{
-    zones: ~w(/usr/bin/find /usr/share/zoneinfo -type f),
+    zones: ~w(/usr/bin/find /usr/share/zoneinfo -type f -o -type l),
+    zone_table: ~w(/bin/cat /usr/share/zoneinfo/zone.tab),
     openssl: ~w(/usr/local/bin/openssl version),
     openssl_base: ~w(/usr/bin/openssl version),
     ciphers: ~w(/usr/local/bin/openssl ciphers -V),
@@ -27,13 +28,21 @@ defmodule GaoSense.Configd.Probe do
     regdomain: ~w(/bin/cat /etc/regdomain.xml),
     carp: ~w(/sbin/sysctl -i net.inet.carp.allow net.inet.carp.demotion),
     sockets: ~w(/usr/bin/netstat -a -n -W -R -x --libxo json),
-    sockstat: ~w(/usr/bin/sockstat -46n --libxo json),
+    sockstat: ~w(/usr/bin/sockstat -n --libxo json),
+    listen_queues: ~w(/usr/bin/netstat -anL),
     bpf: ~w(/usr/bin/netstat -B --libxo json),
     netisr: ~w(/usr/bin/netstat -Q --libxo json),
-    ifstats: ~w(/usr/bin/netstat -i -n -W -b --libxo json),
+    ifstats: ~w(/usr/bin/netstat -i -n -W -b -d --libxo json),
     protocol: ~w(/usr/bin/netstat -s --libxo json),
     mbuf: ~w(/usr/bin/netstat -m --libxo json)
   }
+
+  def run(:tunables), do: command(~w(/sbin/sysctl -i) ++ GaoSense.Configd.SystemInfo.tunables())
+
+  def run(id) when id in [:descriptions, :boot_tunables, :writable] do
+    flags = %{descriptions: "-id", boot_tunables: "-iNT", writable: "-iNW"}
+    command(["/sbin/sysctl", Map.fetch!(flags, id) | GaoSense.Configd.SystemInfo.permitted()])
+  end
 
   def run({:ssh, query}) when query in ~w(kex mac cipher key key-sig) do
     path = if File.regular?("/usr/local/bin/ssh"), do: "/usr/local/bin/ssh", else: "/usr/bin/ssh"

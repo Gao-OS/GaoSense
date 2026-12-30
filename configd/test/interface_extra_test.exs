@@ -74,7 +74,7 @@ defmodule GaoSense.Configd.InterfaceExtraTest do
   test "hardware options distinguish administrative state and carrier and omit private details" do
     assert {:ok, options} = call("list.assign-opts", %{media: @media})
 
-    assert options == %{
+    assert Map.new(options, fn {k, v} -> {k, Map.take(v, [:mac, :up, :status])} end) == %{
              "igb0" => %{mac: "00:11:22:33:44:55", up: true, status: "active"},
              "igb1" => %{mac: "02:01:ab:cd:01:ab", up: false, status: "no carrier"}
            }
@@ -139,12 +139,14 @@ defmodule GaoSense.Configd.InterfaceExtraTest do
     assert {:ok, %{ll: "00:03:00:01:02:01:02:03:04:05"}} =
              call("settings.gen_duid", table.([row]), ["192.0.2.1"])
 
-    assert {:error, :unavailable} = call("settings.gen_duid", table.([row]), ["192.0.2.11"])
+    assert {:ok, %{ll: "00:03:00:01:02:01:AB:CD:01:AB"}} =
+             call("settings.gen_duid", Map.put(table.([row]), :media, @media), ["192.0.2.11"])
+
     other = Map.put(row, "mac-address", "02:01:02:03:04:06")
     assert {:error, :unavailable} = call("settings.gen_duid", table.([row, other]), ["192.0.2.1"])
   end
 
-  test "socket views expose only grouped counts, even if an unexpected protocol contains private data" do
+  test "socket rows and counts omit peer, process, and unrecognized protocol data" do
     for {action, key, container, field} <- [
           {"show.sockets", :sockets, "statistics", "protocol"},
           {"dump.sockstat", :sockstat, "sockstat", "proto"}
@@ -153,16 +155,23 @@ defmodule GaoSense.Configd.InterfaceExtraTest do
         for proto <- ["tcp4", "tcp4", "private"],
             do: %{field => proto, "pid" => 42, "remote" => "private"}
 
-      data = %{key => JSON.encode!(%{container => %{"socket" => sockets}})}
+      data = %{
+        key => JSON.encode!(%{container => %{"socket" => sockets}}),
+        listen_queues: "Current listen queues\nProto Listen Local\n"
+      }
+
       assert {:ok, result} = call(action, data)
 
-      assert result == %{
+      refute inspect(result) =~ "private"
+      assert length(result.entries) == 3
+
+      assert Map.delete(result, :entries) == %{
                protocols: %{"tcp4" => 2, "other" => 1},
                visibility: :restricted,
                total: 3
              }
 
-      assert {:error, :invalid_response} = call(action, %{key => "bad"})
+      assert {:error, :invalid_response} = call(action, Map.put(data, key, "bad"))
     end
   end
 

@@ -231,7 +231,7 @@ defmodule GaoSense.Configd.NetworkIPv6Test do
     assert {:ok, ops, next} = NetworkBatch.prepare(adapter, @bundle, xml)
     assert next =~ "<ipprotocol>inet6</ipprotocol>"
     assert next =~ "<network>#{@dest}</network><gateway>GS_TEST6</gateway>"
-    assert {:error, _} = NetworkBatch.prepare(adapter, Enum.reverse(@bundle), xml)
+    assert {:ok, ^ops, ^next} = NetworkBatch.prepare(adapter, Enum.reverse(@bundle), xml)
     {:ok, drop} = address("address6-delete", @ip)
     assert {:error, _} = NetworkXML.edit(next, drop)
     assert :ok = NetworkBatch.apply(adapter, ops)

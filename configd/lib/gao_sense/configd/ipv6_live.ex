@@ -15,7 +15,8 @@ defmodule GaoSense.Configd.IPv6Live do
     PrivateFiles,
     ProfileDeploy,
     ProfileStore,
-    ResolverRead
+    ResolverRead,
+    WanAddress
   }
 
   import GaoSense.Configd.PFPreviewCLI, only: [digest: 1]
@@ -48,6 +49,7 @@ defmodule GaoSense.Configd.IPv6Live do
 
   defp claimed?(name) do
     File.lstat(Path.join([@root, name, "active.conf"])) != {:error, :enoent} or
+      File.lstat("/var/run/gaosense-gateway/wan-services.json") != {:error, :enoent} or
       File.lstat(pidfile(name)) != {:error, :enoent}
   end
 
@@ -84,7 +86,8 @@ defmodule GaoSense.Configd.IPv6Live do
     sub = Map.merge(store, %{dir: Path.join(store.dir, name), name: name})
     env = adapter(sub)
 
-    with :ok <- private?(store.dir, store.uid),
+    with true <- static_allowed?(store),
+         :ok <- private?(store.dir, store.uid),
          :ok <- private?(sub.dir, sub.uid),
          {:error, :enoent} <- File.lstat(Path.join(store.dir, "transaction.json")),
          {:ok, bytes} when bytes != "" <- ProfileDeploy.committed(sub),
@@ -146,12 +149,102 @@ defmodule GaoSense.Configd.IPv6Live do
     _, _ -> {:error, :unconfirmed}
   end
 
+  # In WAN mode daemon(8) owns timeout(1). Accept only a single
+  # service process parented by that exact supervisor.
+  defp wan_adapter(sub) do
+    env = adapter(sub)
+
+    owner = fn name ->
+      with {:ok, pid} <- env.owner.(name),
+           {:ok, child} <- env.run.({:wan_child, name, pid}),
+           true <- Regex.match?(~r/\A[1-9][0-9]{0,9}\z/, child) do
+        {:ok, child}
+      else
+        _ -> @denied
+      end
+    end
+
+    %{env | owner: owner}
+  end
+
+  # A WAN lease is never a boot profile. The gateway uses a separate
+  # boot-local active file, but shares ownership and readiness checks.
+  @doc false
+  def wan_check(sub, previous, bytes, rows) do
+    env = wan_adapter(sub)
+    name = sub.name
+
+    with {:ok, xml} <- sub.read.(),
+         {:ok, tree} <- Config.parse(xml),
+         true <- exclusive?(tree, name),
+         {:ok, _} <- env.authorize.(name, previous),
+         {:ok, all} <- Probe.interfaces(fn _, _ -> env.run.(:wan_interfaces) end),
+         now = sub.clock.(),
+         true <- Enum.all?(rows, &wan_assigned?(all, &1, now)),
+         {:ok, "1"} <- env.run.(:ipv6_forwarding),
+         {:ok, ^previous} <- installed(sub),
+         :ok <- ready(env, name, state(previous)),
+         true <-
+           previous == bytes or
+             PrivateFiles.temporary(sub.dir, bytes, &sub.check.(name, &1)) == :ok do
+      :ok
+    else
+      _ -> @denied
+    end
+  end
+
+  defp wan_assigned?(all, row, now) do
+    with {:ok, nic} <- Probe.ethernet(all, row["dev"]),
+         true <- WanAddress.active?(all, row, now) do
+      Enum.any?(nic.lines, fn line ->
+        String.starts_with?(line, "inet6 fe80:") and
+          not String.contains?(line, ["tentative", "duplicated", "detached", "deprecated"])
+      end)
+    else
+      _ -> false
+    end
+  end
+
+  @doc false
+  def wan_change(%{name: name} = sub, allowed, desired, deadline) do
+    env = wan_adapter(sub)
+
+    run = fn
+      {:ipv6, ^name, "onestart"} -> env.run.({:wan_ipv6, name, deadline})
+      cmd -> env.run.(cmd)
+    end
+
+    with {:ok, found} <- installed(sub), true <- found in allowed do
+      cond do
+        found == "" and desired == "" -> stop_owned(env, name)
+        found == "" and ready(env, name, :stopped) != :ok -> @denied
+        true -> change(sub, %{env | run: run}, found, desired)
+      end
+    else
+      _ -> @denied
+    end
+  end
+
+  @doc false
+  def static_allowed?(%{wan_journal: file}) when is_binary(file) do
+    run = Path.dirname(file)
+    files = for name <- @services, do: Path.join([run, "wan-services", name, "active.conf"])
+
+    Enum.all?(
+      [Path.join(run, "wan-services.json") | files],
+      &(File.lstat(&1) == {:error, :enoent})
+    )
+  end
+
+  def static_allowed?(_), do: true
+
   def preflight(%{name: name} = sub, old, new, xml) do
     env = adapter(sub)
     previous = runtime(name, old)
     candidate = runtime(name, new)
 
-    with true <- old == "" or ProfileStore.reproducible?(sub, xml, old),
+    with true <- static_allowed?(sub),
+         true <- old == "" or ProfileStore.reproducible?(sub, xml, old),
          true <- ProfileDeploy.pool_clear?(sub, new),
          {:ok, fingerprint} <- context(env, name, old, new, xml),
          {:ok, ^previous} <- installed(sub),
@@ -171,7 +264,8 @@ defmodule GaoSense.Configd.IPv6Live do
     previous = runtime(name, old)
     candidate = runtime(name, new)
 
-    with {:ok, xml} <- sub.read.(),
+    with true <- static_allowed?(sub),
+         {:ok, xml} <- sub.read.(),
          true <- old == "" or ProfileStore.reproducible?(sub, xml, old),
          true <- ProfileDeploy.pool_clear?(sub, new),
          {:ok, fingerprint} <- context(env, name, old, new, xml),

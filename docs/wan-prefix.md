@@ -1,9 +1,10 @@
 # WAN DHCPv6 prefix delegation
 
-The optional gateway watchdog can request one IPv6 prefix and allocate a /64
-to a dedicated LAN or OPT. It uses a BEAM UDP client and a finite FreeBSD
-address lifetime. It leaves both interface assignments in the stock XML
-unchanged. For routes towards clients served by a local Kea6 instance see
+The optional gateway watchdog can request one IPv6 prefix and allocate a
+distinct /64 to each of one to four dedicated LAN or OPT ports. It uses a
+BEAM UDP client and finite FreeBSD address lifetimes. The client leaves
+the interface assignments in the stock XML unchanged. For routes
+towards clients served by a local Kea6 instance see
 [downstream delegation](delegated-prefixes.md).
 
 ## Prepare an isolated link
@@ -14,17 +15,19 @@ A DUID selects a peer and provides no authentication. The configuration
 also limits eligible prefixes to one aligned aggregate. Use the smallest
 aggregate that covers the expected delegations.
 
-1. Assign two distinct Ethernet devices in OPNsense. Enable both and leave
+1. Assign distinct Ethernet devices in OPNsense. Enable each port and leave
    the IPv6 address type unset. Disable any stock WAN DHCPv6 client and
    tracking on these ports. Reserve UDP/546 on the WAN. Check for a
    usable WAN link-local address and allow DHCPv6 UDP traffic on the lab link.
-2. Reserve the LAN for this client. Keep DAD enabled and disable acceptance
-   of router advertisements on that interface. Leave global and ULA
-   addresses, overlapping routes and local DHCPv6 pools off this /64.
+2. Reserve each downstream port for this client. Keep DAD enabled and
+   disable acceptance of router advertisements on these interfaces. Leave
+   global and ULA addresses, overlapping routes and local DHCPv6 pools off
+   the assigned /64s. Each port must have a distinct MAC address.
 3. Configure forwarding, an upstream route and packet filtering separately.
-   This client numbers the gateway interface only. It does not change the
-   default route, rewrite DNS records, announce a prefix to hosts, or
-   migrate a static [Kea6 and radvd deployment](service-ipv6.md).
+   Version 1 and version 2 with services disabled only number the gateway
+   interfaces. For stateless DHCPv6, SLAAC and DNS in version 2, follow the
+   [WAN services guide](wan-services.md) first. Keep static
+   [Kea6 and radvd deployments](service-ipv6.md) separate.
 
 ## Configure the client
 
@@ -55,6 +58,39 @@ exact requested length (/48 to /64, within the aggregate). The zero-based
 subnet number must fit in the bits up to /64. For example, a delegation of
 2001:db8:100:200::/56 with subnet 19 produces 2001:db8:100:213::1/64.
 
+Version 1 remains supported. To use multiple downstream ports, retire an
+old prefix gradually or opt into managed services, use version 2. Replace
+the top-level lan and subnet fields with lans, grace and services.
+
+~~~json
+{
+  "version": 2,
+  "wan": "igb0",
+  "lans": [
+    {"lan": "igb1", "subnet": 19},
+    {"lan": "igb2", "subnet": 20}
+  ],
+  "grace": 90,
+  "services": false,
+  "client": "00:03:00:01:02:00:00:00:00:01",
+  "server": "00:03:00:01:02:00:00:00:00:02",
+  "iaid": 7,
+  "aggregate": "2001:db8:100::/48",
+  "length": 56
+}
+~~~
+
+Use one to four entries. Device names and subnet numbers must both be
+unique. With the same example delegation the second port gets
+2001:db8:100:214::1/64. A delegated /64 permits only subnet 0 on one
+port. Drain the old configuration before removing a LAN, moving a subnet
+between ports, changing the WAN or replacing a NIC.
+
+Set grace to an integer from 0 to 300 seconds. Zero removes predecessors
+immediately after a successful change. Set services to true only after
+preparing the service group. Allow more than 40 seconds of remaining
+preferred lifetime for activation and aim for 300 seconds or more.
+
 The first check runs after five seconds and subsequent checks ten seconds
 after completion. A running watchdog can pick up the file on its next check.
 The root console can also force a check and read its latest result.
@@ -84,21 +120,37 @@ timestamps projected from that clock. kernel_expires is the earlier running
 address deadline, capped at five minutes per refresh. The kernel still
 expires the address if the watchdog stops.
 
-On a prefix change, the watchdog installs the new address, waits for DAD
-and then removes the previous address. A failed check of the new address
-causes a rollback attempt while the previous address still has its original
-deadline. An explicit zero lifetime for the current prefix withdraws it
-immediately, even when the same reply offers a replacement. In that case
-a failed replacement leaves the LAN unnumbered until a successful retry.
+Version 2 adds lans and deprecated to the status. Each entry includes its
+device, address, preferred_until and kernel_expires. The original device
+and address fields identify the first listed LAN.
+
+On a prefix change, the watchdog waits for DAD on every new address,
+rechecks the assignments and authorization, and synchronizes the optional
+services before retiring the old addresses. A failed trial rolls back new
+aliases. A failed renewal cannot extend an old deadline. An uncertain
+service deployment must stop before its new aliases can be removed.
+
+During grace the previous /64 on each port has zero preferred lifetime.
+Its valid lifetime ends at the earlier of the original kernel deadline and
+the grace deadline. Repeated checks cannot extend either limit. A third
+generation removes the oldest /64 early. A zero valid lifetime from the
+pinned server revokes the current delegation immediately on every port,
+including when the same reply offers a replacement. This also clears any
+deprecated aliases. Failure of the new allocation then leaves the LANs
+unnumbered until a successful retry.
 
 After a restart, the watchdog solicits again. Its private boot-local
 journal at /var/run/gaosense-gateway/wan.json records address ownership
-through interrupted updates. The MAC, interface, flags and remaining
-lifetimes must agree before a mutation. Keep the journal intact on a
-conflict. Inspect the live addresses, competing writers and audit records.
+through interrupted updates. The watchdog can read the single-port 0.18
+journal. It tracks attempted updates alongside the last confirmed
+lifetimes. On retry it compensates unfinished trials, completes retirement
+after publication, or continues a partial drain. The MAC, interface, flags
+and remaining lifetimes must agree before a mutation. Keep the journal
+intact on a conflict. Inspect the live addresses, competing writers and audit records.
 Do not run another network manager on the reserved segment.
 
-To stop, run gaosense-gateway wan_drain, check that the address is gone,
-remove the configuration file and run gaosense-gateway wan_refresh.
+To stop, run gaosense-gateway wan_drain, check that all active and
+deprecated addresses and managed services are gone, remove the
+configuration file and run gaosense-gateway wan_refresh.
 Expect disabled. A drain pauses automatic checks until a successful
 refresh or watchdog restart. The server expires the lease on its own.

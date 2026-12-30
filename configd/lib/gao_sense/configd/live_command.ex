@@ -43,8 +43,42 @@ defmodule GaoSense.Configd.LiveCommand do
        else: {:error, :storage}
   end
 
+  def run({:wan_dns, host, address}) do
+    if Regex.match?(~r/\Agw-[a-z][a-z0-9]{0,14}\.pd\.home\.arpa\.\z/, host) do
+      cond do
+        is_nil(address) -> unbound(["wan-remove", host])
+        GaoSense.Configd.NetworkAdapter.IPv6.host?(address) -> unbound(["wan-add", host, address])
+        true -> {:error, :denied}
+      end
+    else
+      {:error, :denied}
+    end
+  end
+
+  def run({:wan_ipv6, name, deadline}) when name in ~w(kea6 radvd) and is_integer(deadline) do
+    if (deadline - System.system_time(:second)) in 1..300 do
+      execute(
+        "/usr/local/etc/rc.d/gaosense_" <> name,
+        ["onestart", "wan", Integer.to_string(deadline)],
+        "18",
+        true
+      )
+    else
+      {:error, :denied}
+    end
+  end
+
+  def run({:wan_child, name, pid}) when name in ~w(kea6 radvd) do
+    executable = if name == "kea6", do: "kea-dhcp6", else: "radvd"
+
+    if Regex.match?(~r/\A[1-9][0-9]{0,9}\z/, pid),
+      do: execute("/bin/pgrep", ["-P", pid, "-x", executable], "3"),
+      else: {:error, :denied}
+  end
+
   def run(:dhcp), do: execute("/usr/bin/sockstat", ~w(-4 -l -P udp -p 67), "3")
   def run(:dhcp6_listeners), do: execute("/usr/bin/sockstat", ~w(-6 -l -P udp -p 547), "3")
+  def run(:wan_interfaces), do: execute("/sbin/ifconfig", ~w(-L -f inet:cidr -a), "3")
   def run(:dhcp6_interfaces), do: execute("/sbin/ifconfig", ~w(-f inet:cidr -a), "3")
   def run(:radvd_process), do: execute("/bin/pgrep", ~w(-x radvd), "3")
 

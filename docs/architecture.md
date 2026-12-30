@@ -178,9 +178,12 @@ current compilation, drift checks and a timed trial before confirmation.
 The [bundle coordinator](../configd/lib/gao_sense/configd/gateway_bundle.ex)
 prepares an ordered [network batch](../configd/lib/gao_sense/configd/network_batch.ex),
 an optional portable policy and up to three saved profiles against one XML
-snapshot. The same policy and private profiles must resolve identically
-against the projected assignments. The review binds the gateway revision,
-both XML hashes, prepared operations, kernel baselines and service digests.
+snapshot. The [dependency graph](network-order.md) orders gateway and
+route changes, PF and supported service groups before validation. The
+same policy and private profiles must resolve identically against the
+projected assignments. The review binds the gateway revision, both XML
+hashes, ordered steps and prerequisites, prepared operations, kernel
+baselines and service digests.
 The authenticated trial repeats preflight. Only the ticket digest stays in
 the writer's memory.
 

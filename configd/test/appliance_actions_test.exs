@@ -193,6 +193,9 @@ defmodule GaoSense.Configd.ApplianceActionsTest do
 
   test "passive neighbor views include vendor only for the full view" do
     read = fn
+      :hostwatch ->
+        {:ok, false}
+
       :arp ->
         {:ok,
          ~s({"arp":{"arp-cache":[{"mac-address":"AA:BB:CC:00:11:22","ip-address":"192.0.2.5","interface":"igb0"}]}})}
@@ -216,6 +219,12 @@ defmodule GaoSense.Configd.ApplianceActionsTest do
     read = fn
       :shells ->
         {:ok, "# System\n/bin/sh\n/usr/local/bin/opnsense-shell\n/a/../b"}
+
+      :zone_table ->
+        {:ok, "CN\t+3114+12128\tAsia/Shanghai\n"}
+
+      key when key in [:tunables, :descriptions, :boot_tunables, :writable] ->
+        {:ok, ""}
 
       :zones ->
         {:ok,

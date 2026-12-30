@@ -1,6 +1,6 @@
 # os-gaosense
 
-Version 0.18.0 ships two independently supervised Elixir releases for an
+Version 0.19.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. All services are disabled on first install.
 
 | rc.d service | Runs as | Role |
@@ -117,8 +117,8 @@ persistent on your appliance before relying on them across reboots.
 
 ### Native import
 
-After upgrading to 0.18.0, refresh the snapshot. Twenty existing actions
-now have native read handlers. Fifteen more definitions have local previews. A catalog saved with their old classifications
+After upgrading to 0.19.0, refresh the snapshot. Twenty existing actions
+now have native read handlers. A catalog saved with their old classifications
 will fail validation until refreshed.
 
 Once the separate daemon is selected, run `/usr/local/sbin/gaosense-import`
@@ -771,6 +771,13 @@ operational history. Root can modify it. It excludes settings, offline
 candidate edits and actions outside GaoSense.
 
 ### Gateway trials
+
+The [network deployment order](../../../docs/network-order.md) is part
+of the reviewed change. For a dynamic delegation, configure the separate
+[WAN client](../../../docs/wan-prefix.md). Version 2 supports up to four
+LANs, bounded deprecation and optional [DNS, stateless DHCPv6 and RA
+coordination](../../../docs/wan-services.md). This requires local setup and
+never grants the web console access to the WAN client.
 
 **These are live runtime changes. Test only in a disposable lab with independent
 console access.** Reserve each address beforehand. Keep it outside

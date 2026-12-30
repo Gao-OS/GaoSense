@@ -46,10 +46,23 @@ defmodule GaoSense.Configd.SystemCatalog do
   end
 
   def invoke("system.list.timezones", [], read) do
-    with {:ok, data} <- read.(:zones) do
+    with {:ok, data} <- read.(:zones),
+         {:ok, index} <- read.(:zone_table) do
+      # Regional aliases live beside canonical zones. Use the installed IANA
+      # table for region IDs, then include all Etc entries, even symlinks.
+      canonical =
+        for line <- String.split(index, "\n"),
+            [_, _, zone | _] <- [String.split(line, "\t")],
+            not String.starts_with?(line, "#"),
+            into: MapSet.new(),
+            do: zone
+
+      true = MapSet.size(canonical) > 0
+
       entries =
         for "/usr/share/zoneinfo/" <> zone <- String.split(data, "\n", trim: true),
             hd(String.split(zone, "/", parts: 2)) in @zones,
+            MapSet.member?(canonical, zone) or String.starts_with?(zone, "Etc/"),
             Regex.match?(~r|\A[A-Za-z]+(?:/[a-zA-Z0-9+_-]+){1,3}\z|, zone),
             into: %{},
             do: {zone, zone}

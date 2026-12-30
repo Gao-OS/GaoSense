@@ -35,7 +35,7 @@ defmodule GaoSense.Configd.ApplianceRegistry do
          "parameters" => "--server %s %s",
          "type" => "script_output"
        }},
-      {"hostwatch.dump", :partial, :lookup,
+      {"hostwatch.dump", :native, :lookup,
        %{
          "command" => "/usr/local/opnsense/scripts/interfaces/list_hosts.py -n",
          "parameters" => "",
@@ -43,7 +43,7 @@ defmodule GaoSense.Configd.ApplianceRegistry do
          "errors" => "no",
          "cache_ttl" => "30"
        }},
-      {"hostwatch.dump_full", :partial, :lookup,
+      {"hostwatch.dump_full", :native, :lookup,
        %{
          "command" => "/usr/local/opnsense/scripts/interfaces/list_hosts.py -v -n",
          "parameters" => "",
@@ -88,7 +88,7 @@ defmodule GaoSense.Configd.ApplianceRegistry do
          "type" => "script_output",
          "cache_ttl" => "300"
        }},
-      {"system.list.timezones", :partial, :lookup,
+      {"system.list.timezones", :native, :lookup,
        %{
          "command" => "/usr/local/opnsense/scripts/system/get_timezones.php",
          "parameters" => "",
@@ -115,7 +115,7 @@ defmodule GaoSense.Configd.ApplianceRegistry do
          "type" => "script_output",
          "cache_ttl" => "-1"
        }},
-      {"system.sysctl.gather", :partial, :system,
+      {"system.sysctl.gather", :native, :system,
        %{
          "command" => "/usr/local/opnsense/scripts/system/sysctl.py",
          "parameters" => "--gather",

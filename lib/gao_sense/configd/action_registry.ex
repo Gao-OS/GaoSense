@@ -12,23 +12,23 @@ defmodule GaoSense.Configd.ActionRegistry do
     {"system.show.swapinfo", :native, :system, "/usr/local/opnsense/scripts/system/swapinfo.py",
      ""},
     {"system.show.vmstat_mem", :native, :system, "/usr/bin/vmstat", "-m -z --libxo json"},
-    {"system.sysctl.values", :partial, :system, "/usr/local/opnsense/scripts/system/sysctl.py",
+    {"system.sysctl.values", :native, :system, "/usr/local/opnsense/scripts/system/sysctl.py",
      "--values %s"},
     {"system.cpu.stream", :partial, :system, "/usr/local/opnsense/scripts/system/cpu.py",
      "--interval %s"},
     {"interface.show.protocol", :native, :interface, "/usr/bin/netstat -s --libxo json", ""},
     {"interface.show.traffic", :native, :interface,
      "/usr/local/opnsense/scripts/interfaces/traffic_stats.php", ""},
-    {"interface.address", :partial, :interface, "/usr/local/sbin/pluginctl -46", "%s"},
-    {"interface.list.ifconfig", :partial, :interface, "/usr/local/sbin/pluginctl -D", "%s"},
-    {"interface.list.stats", :partial, :interface, "/usr/local/sbin/pluginctl -I", "%s"},
-    {"interface.routes.list", :partial, :interface,
+    {"interface.address", :native, :interface, "/usr/local/sbin/pluginctl -46", "%s"},
+    {"interface.list.ifconfig", :native, :interface, "/usr/local/sbin/pluginctl -D", "%s"},
+    {"interface.list.stats", :native, :interface, "/usr/local/sbin/pluginctl -I", "%s"},
+    {"interface.routes.list", :native, :interface,
      "/usr/local/opnsense/scripts/routes/show_routes.py", "%s"},
-    {"interface.list.arp", :partial, :interface,
+    {"interface.list.arp", :native, :interface,
      "/usr/local/opnsense/scripts/interfaces/list_arp.py", "%s %s"},
-    {"interface.list.ndp", :partial, :interface,
+    {"interface.list.ndp", :native, :interface,
      "/usr/local/opnsense/scripts/interfaces/list_ndp.py", "%s"},
-    {"configd.actions", :partial, :inventory, "configd.actions", "%s"},
+    {"configd.actions", :native, :inventory, "configd.actions", "%s"},
     {"configd.lookup", :native, :inventory, "configd.lookup", "%s"},
     {"template.list", :partial, :templates, "template.list", ""},
     {"template.reload", :partial, :templates, "template.reload", "%s"}
@@ -224,7 +224,8 @@ defmodule GaoSense.Configd.ActionRegistry do
        do: :maintenance
 
   def trial_gate?(name), do: name in ~w(interface.bridge.configure interface.lagg.configure
-    interface.vip.configure radvd.configure interface.newipv6 filter.refresh_aliases)
+    interface.vip.configure radvd.configure interface.newipv6 filter.refresh_aliases
+    interface.loopback.configure plugins.configure.dns plugins.configure.dhcp)
 
   # Only these read handlers have a second reviewed definition in
   # stock 26.7. Compare all other fields exactly, including allowed_groups.

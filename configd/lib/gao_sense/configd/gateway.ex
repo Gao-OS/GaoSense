@@ -25,7 +25,8 @@ defmodule GaoSense.Configd.Gateway do
     NetworkConfig,
     PFAliasStore,
     PFAnchor,
-    PFCheckpoint
+    PFCheckpoint,
+    WanServices
   }
 
   @profiles ~w(profile_plan profile_publish profile_history profile_compare profile_restore
@@ -109,6 +110,11 @@ defmodule GaoSense.Configd.Gateway do
           do: Logger.error("Service rollback unconfirmed. Check the private deployment journal.")
       end
 
+      # No client lease survives a writer restart. A previous deployment
+      # must be withdrawn before a new exchange, even if renewal is blocked.
+      if state.wan && WanServices.sync(state.wan, [], []) != :ok,
+        do: Logger.error("WAN services need recovery. Check the boot-local journal.")
+
       if state.checkpoint, do: send(self(), :reconcile)
       if state.wan, do: Process.send_after(self(), :wan_tick, 5_000)
       if state.pd, do: Process.send_after(self(), :pd_tick, 5_000)
@@ -169,11 +175,18 @@ defmodule GaoSense.Configd.Gateway do
   end
 
   def handle_info(:wan_tick, s) do
+    cleanup = WanServices.expire(s.wan)
+
     next =
       if s.draining or s.wan_paused or s.record.pending != nil or not s.policy_ready or
            blocked?(s),
          do: s,
          else: elem(run_wan(s, :refresh), 1)
+
+    next =
+      if cleanup == :ok,
+        do: next,
+        else: %{next | wan_status: %{status: :error, reason: :recovery_required}}
 
     if s.wan, do: Process.send_after(self(), :wan_tick, 10_000)
     {:noreply, next}
@@ -204,9 +217,18 @@ defmodule GaoSense.Configd.Gateway do
     end
 
     {reply, summary, lease} =
-      case GaoSense.Configd.WanPrefix.run(s.wan, operation, s.wan_lease, authority) do
-        {:ok, report, lease} -> {{:ok, report}, report, lease}
-        {:error, reason} = error -> {error, %{status: :error, reason: reason}, s.wan_lease}
+      case GaoSense.Configd.WanPrefix.run_gateway(s.wan, operation, s.wan_lease, authority) do
+        {:ok, report, lease} ->
+          {{:ok, report}, report, lease}
+
+        {:revoked, reason} ->
+          {{:error, reason}, %{status: :error, reason: reason}, nil}
+
+        {:error, reason} = error ->
+          if reason in [:denied, :invalid_parameters] && s.wan,
+            do: WanServices.sync(s.wan, [], [])
+
+          {error, %{status: :error, reason: reason}, s.wan_lease}
       end
 
     {reply,
@@ -433,7 +455,12 @@ defmodule GaoSense.Configd.Gateway do
       # Even on a storage fault, leases have a bounded in-kernel expiry.
       {_, next} = run_wan(s, :drain)
       {_, next} = run_pd(next, :drain)
-      {:reply, {:ok, :draining}, %{next | draining: true}}
+
+      if next.wan && WanServices.sync(next.wan, [], []) != :ok do
+        {:reply, {:error, :recovery_required}, next}
+      else
+        {:reply, {:ok, :draining}, %{next | draining: true}}
+      end
     end
   end
 

@@ -423,6 +423,7 @@ for dev in gsb0 gsb1 gsl2 gsl3; do
     ifconfig "$spare" vnet "$gw"
     ifconfig "${spare%a}b" vnet "$lan"
     if [ "$dev" = gsb0 ]; then jexec "$lan" ifconfig "${spare%a}b" name peer1; fi
+    if [ "$dev" = gsb1 ]; then jexec "$lan" ifconfig "${spare%a}b" name peer2; fi
     jexec "$gw" ifconfig "$spare" name "$dev"
 done
 ports='<opt1><enable>1</enable><if>gsb0</if></opt1><opt2><enable>1</enable><if>gsb1</if></opt2>'
@@ -580,6 +581,9 @@ guard wan_drain
 jexec "$lan" ifconfig peer1 up
 jexec "$gw" ifconfig gsb0 up
 jexec "$gw" ifconfig gsb0 inet6 -accept_rtadv -no_dad -ifdisabled
+jexec "$lan" ifconfig peer2 up
+jexec "$gw" ifconfig gsb1 up
+jexec "$gw" ifconfig gsb1 inet6 -accept_rtadv -no_dad -ifdisabled
 if ! jexec "$gw" ifconfig gsl0 | grep -q 'inet6 fe80:'; then
     jexec "$gw" ifconfig gsl0 inet6 fe80::11 prefixlen 64 alias
 fi
@@ -589,13 +593,15 @@ fi
 sleep 3
 cat > "$xml" <<'XML'
 <opnsense><interfaces><wan><if>gsl0</if><enable/></wan>
-<lan><if>gsb0</if><enable/></lan></interfaces></opnsense>
+<lan><if>gsb0</if><enable/></lan>
+<opt1><if>gsb1</if><enable/></opt1></interfaces></opnsense>
 XML
 original_pd=$(sha256 -q "$xml")
 wan=/usr/local/etc/gaosense-wan-pd.json
 test ! -e "$wan"
 cat > "$wan" <<'JSON'
-{"version":1,"wan":"gsl0","lan":"gsb0","iaid":7,"aggregate":"2001:db8::/32","length":56,"subnet":19,
+{"version":2,"wan":"gsl0","iaid":7,"aggregate":"2001:db8::/32","length":56,
+ "lans":[{"lan":"gsb0","subnet":19},{"lan":"gsb1","subnet":20}],"grace":60,"services":false,
  "client":"00:03:00:01:02:00:00:00:00:01","server":"00:03:00:01:02:00:00:00:00:02"}
 JSON
 chmod 0600 "$wan"
@@ -615,18 +621,24 @@ done
 test -f "$root/peer-ready"
 guard wan_refresh
 jexec "$gw" ifconfig -L gsb0 | grep -E 'inet6 2001:db8:b:13::1 prefixlen 64 pltime [0-9]+ vltime [0-9]+'
+jexec "$gw" ifconfig -L gsb1 | grep -E 'inet6 2001:db8:b:14::1 prefixlen 64 pltime [0-9]+ vltime [0-9]+'
 # The watchdog must complete two renewals, first with a new /56, then
 # with the same prefix. The peer exits after the second reply.
 wait "$peer_pid"
 guard wan_status | grep -qF '"address":"2001:db8:c:13::1/64"'
 jexec "$gw" ifconfig -L gsb0 | grep -E 'inet6 2001:db8:c:13::1 prefixlen 64 pltime [0-9]+ vltime [0-9]+'
-if jexec "$gw" ifconfig gsb0 | grep -qF '2001:db8:b:13::1'; then exit 1; fi
+jexec "$gw" ifconfig -L gsb1 | grep -E 'inet6 2001:db8:c:14::1 prefixlen 64 pltime [0-9]+ vltime [0-9]+'
+# Both predecessors remain valid for existing flows, never preferred.
+jexec "$gw" ifconfig -L gsb0 | grep -E 'inet6 2001:db8:b:13::1 prefixlen 64 .*pltime 0 vltime [1-9][0-9]*'
+jexec "$gw" ifconfig -L gsb1 | grep -E 'inet6 2001:db8:b:14::1 prefixlen 64 .*pltime 0 vltime [1-9][0-9]*'
+guard wan_status | grep -qF '"deprecated":['
 guard wan_drain
 rm "$wan" "$root/peer-ready"
 guard wan_refresh | grep -qF '"status":"disabled"'
 if jexec "$gw" ifconfig gsb0 | grep -qF '2001:db8:'; then exit 1; fi
+if jexec "$gw" ifconfig gsb1 | grep -qF '2001:db8:'; then exit 1; fi
 test "$(sha256 -q "$xml")" = "$original_pd"
-echo "Verified WAN DHCPv6-PD exchange, live LAN renumbering, renewal and withdrawal"
+echo "Verified WAN DHCPv6-PD exchange, two LANs, renumbering, previous-prefix grace, renewal and withdrawal"
 # Check the non-publishing repair path against the native OPNsense model.
 cat > "$xml" <<'XML'
 <opnsense><interfaces/><OPNsense><Interfaces><loopbacks version="1.0.0">

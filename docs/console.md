@@ -146,7 +146,7 @@ The remote HTTPS monitor has no access to these controls. Follow the
 [local operator setup](../opnsense/sysutils/gaosense#gateway-bundles)
 before using a disposable appliance. Keep a separate recovery console open.
 
-Under **Network**, queue up to eight operations in the order they should run.
+Under **Network**, queue up to eight operations in your preferred order.
 **Deployment** separates current assignments from proposed changes. A trial
 can include a firewall draft and saved service profiles. Leave **Saved
 profiles** at **None** for a network-only change.
@@ -156,7 +156,7 @@ profiles** at **None** for a network-only change.
 | Bridge | Choose two distinct, unnumbered OPT ports and a name from `bridge0` to `bridge999`. |
 | Failover LAGG | Choose two unassigned, unnumbered physical ports and a name from `lagg0` to `lagg999`. Order the primary before the standby. |
 | IPv4 alias | Enter a `/32` host in the selected interface's static IPv4 subnet. Use one alias per interface in a deployment. |
-| IPv6 gateway | Choose a unique `GS_` name and a next hop on a directly connected `/64`. Queue a new gateway before its routes and delete its last route before removing the gateway. |
+| IPv6 gateway | Choose a unique `GS_` name and a next hop on a directly connected `/64`. Queue dependent routes in the same deployment. |
 | Static IPv6 route | Queue a canonical network from `/16` through `/124` and its gateway address. Overlapping destinations are rejected. |
 
 Static IPv6 addresses use individual trials. Enter a global unicast or
@@ -179,10 +179,16 @@ IP. Literal addresses and alias members do not imply interface ownership.
 
 Select a numbered change to focus its queue entry. **Next hops** groups
 routes and gateways by exact address. Choose **Reorder gateways and routes**
-to move a gateway addition before the first dependent route or a deletion
-after the last one. Review the new order before submitting. Opposing changes
-on the same next hop require manual resolution. With no queued gateway,
-verify the existing next hop on the appliance.
+to see the [execution order](network-order.md) early. Reviewing the deployment
+also sorts the queue, placing each gateway addition before its routes and
+each gateway deletion after its last route. Resolve opposing changes on
+the same next hop manually. With no queued gateway, verify the existing
+next hop on the appliance.
+
+Check **Execution order** and each step's prerequisites before approval.
+The queue numbers and downloaded JSON follow this order. The live console
+checks the watchdog's plan against the reviewed steps. Editing the queue
+invalidates the review and any pending approval.
 
 ![IPv6 route queued before its gateway and direct LAN references](images/topology.png)
 

@@ -7,6 +7,7 @@ defmodule GaoSense.Configd.GatewayBundle do
   alias GaoSense.Configd.{
     Actions,
     BundleJournal,
+    DeploymentOrder,
     Import,
     NetworkBatch,
     NetworkConfig,
@@ -78,14 +79,14 @@ defmodule GaoSense.Configd.GatewayBundle do
          %{"network" => network, "policy" => policy, "services" => names} = input
          when map_size(input) == 3 and is_list(network) and length(network) in 1..8 and
                 (is_map(policy) or is_nil(policy)) <- input,
-         true <- ProfileGroups.bundle?(names),
-         :ok <- authorize(s, network, policy),
+         {:ok, order} <- DeploymentOrder.plan(network, not is_nil(policy), names),
+         :ok <- authorize(s, order.network, policy),
          {:ok, xml} <- NetworkConfig.snapshot(s.source),
-         {:ok, ops, candidate} <- NetworkBatch.prepare(s.network, network, xml),
+         {:ok, ops, candidate} <- NetworkBatch.prepare(s.network, order.network, xml),
          true <- xml != candidate,
          true <- compatible?(s, ops, candidate),
          {:ok, pf} <- prepare_policy(s, policy, xml, candidate),
-         {:ok, plans} <- ProfileDeploy.bundle_prepare(s.profiles, names, xml, candidate),
+         {:ok, plans} <- ProfileDeploy.bundle_prepare(s.profiles, order.services, xml, candidate),
          {:ok, ^xml} <- NetworkConfig.snapshot(s.source) do
       refs = for p <- plans, do: [p.sub.name, digest(p.old), digest(p.new)]
 
@@ -102,7 +103,7 @@ defmodule GaoSense.Configd.GatewayBundle do
       sha =
         digest(
           :erlang.term_to_binary(
-            {:bundle_v1, s.record.revision, trial, Enum.map(plans, & &1.review)},
+            {:bundle_v2, s.record.revision, trial, order.steps, Enum.map(plans, & &1.review)},
             [:deterministic]
           )
         )
@@ -112,7 +113,8 @@ defmodule GaoSense.Configd.GatewayBundle do
 
       preview = %{
         sha256: sha,
-        network: network,
+        network: order.network,
+        steps: order.steps,
         policy: pf && pf["address"],
         profiles: profiles,
         revision: s.record.revision

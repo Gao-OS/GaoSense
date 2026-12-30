@@ -1,12 +1,16 @@
 # IPv6 service profiles
 
-GaoSense 0.18 can deploy Kea DHCPv6 and router advertisements individually
+GaoSense can deploy Kea DHCPv6 and router advertisements individually
 or [together with DNS and IPv6 routes](#joint-deployment). **Saving or
 restoring a private profile leaves the running service unchanged.** Each
 service needs its own root opt-in. An operator can then review all changes
 and approve the ordered group once. The [packet trial](../test/profiles)
 tests address and prefix leases and router advertisements in an isolated
 guest. The [Nano lab](opnsense-lab.md) exercises the FreeBSD deployment path.
+
+These profiles require static assignments. For changing upstream
+delegations, see [WAN services](wan-services.md). Drain that group before
+deploying a static service on the same gateway.
 
 ## Kea DHCPv6 and downstream prefix delegation
 

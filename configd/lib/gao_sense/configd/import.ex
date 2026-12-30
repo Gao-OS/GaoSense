@@ -57,11 +57,14 @@ defmodule GaoSense.Configd.Import do
   @doc "Validate both inputs before publishing one generation in a trusted, private directory."
   def publish(xml, directory, destination) do
     with {:ok, tree} <- Config.parse(xml),
+         {:ok, opts} <- Config.read_options(tree),
          {:ok, actions} <- inventory(directory),
          projection = %{
            imported_at: System.system_time(:millisecond),
            config:
-             Map.put(Config.summary(tree), :templates, GaoSense.Configd.Templates.inputs(tree)),
+             Config.summary(tree)
+             |> Map.put(:templates, GaoSense.Configd.Templates.inputs(tree))
+             |> Map.put(:read_options, opts),
            actions: Actions.summary(actions)
          },
          {:ok, bytes} <- encode(projection, xml),

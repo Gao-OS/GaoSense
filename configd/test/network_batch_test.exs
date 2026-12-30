@@ -130,6 +130,8 @@ defmodule GaoSense.Configd.NetworkBatchTest do
 
     remove = Enum.map(Enum.reverse(@inputs), &delete/1)
     assert {:ok, inverse, cleaned} = NetworkBatch.prepare(device(remove), remove, xml)
+    unordered = Enum.slide(remove, 2, 0)
+    assert {:ok, ^inverse, ^cleaned} = NetworkBatch.prepare(device(unordered), unordered, xml)
     refute cleaned =~ "GS_LAN"
     refute cleaned =~ "GaoSense"
     assert :ok = NetworkBatch.apply(device(remove), inverse)
@@ -299,7 +301,13 @@ defmodule GaoSense.Configd.NetworkBatchTest do
       assert @conflict = NetworkBatch.prepare(device(), [@gateway], edit)
     end
 
-    assert @conflict = NetworkBatch.prepare(device(), [@route, @gateway], @xml)
+    assert {:ok, [@gateway, _] = ops, _} =
+             NetworkBatch.prepare(device(), [@route, @gateway], @xml)
+
+    assert @invalid = NetworkBatch.validate(Enum.reverse(ops))
+    assert @invalid = NetworkBatch.rollback(device(), Enum.reverse(ops), 1)
+    assert @invalid = NetworkBatch.prepare(device(), [@route, delete(@gateway)], @xml)
+    refute_received _
   end
 
   test "missing model containers expand on demand and only unused owned entries can be removed" do

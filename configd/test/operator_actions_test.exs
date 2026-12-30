@@ -136,10 +136,11 @@ defmodule GaoSense.Configd.OperatorActionsTest do
                SystemInfo.read("system.status", [], probe, nil)
     end
 
-    assert {:ok, defaults} = SystemInfo.read("system.sysctl.defaults", [], nil, nil)
-    assert map_size(defaults) == 55
+    config = %{read_options: %{ipv6: true, share_forward: false}}
+    assert {:ok, defaults} = SystemInfo.invoke("system.sysctl.defaults", [], nil, config)
+    assert map_size(defaults) == 58
     assert defaults["net.inet.ip.forwarding"] == %{default: "1"}
-    refute Map.has_key?(defaults, "net.pf.share_forward")
+    assert defaults["net.pf.share_forward"] == %{default: "0"}
 
     assert {:error, :invalid_response} =
              SystemInfo.read("system.status", [], fn :disk -> {:ok, "{}"} end, nil)

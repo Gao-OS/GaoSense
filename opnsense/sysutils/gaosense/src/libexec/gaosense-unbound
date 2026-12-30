@@ -36,6 +36,12 @@ case "$1" in
     reload) control reload ;;
     forwards) control list_forwards ;;
     hosts) control list_local_data ;;
+    wan-add)
+        /usr/local/sbin/unbound-control -c "$conf" -s 127.0.0.1@953 local_data "$2 20 IN AAAA $3"
+        ;;
+    wan-remove)
+        /usr/local/sbin/unbound-control -c "$conf" -s 127.0.0.1@953 local_data_remove "$2"
+        ;;
     install)
         case "$2" in
             /usr/local/etc/unbound.opnsense.d/.stage-*) ;;

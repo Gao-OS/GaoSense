@@ -8,12 +8,25 @@ directory =
 # The seven legacy service entries remain catalog-only.
 {:ok, definitions} = Import.inventory(directory)
 7 = Enum.count(definitions, fn {name, _} -> String.starts_with?(name, "service.") end)
+# The stock files omit both plugin hooks. Missing or modified evidence
+# from any of the four required authorities must block WAN activation.
+true = GaoSense.Configd.WanServices.contracts?(definitions)
+
+for name <-
+      ~w(interface.newipv6 unbound.restart kea.start kea.restart radvd.configure radvd.start radvd.restart) do
+  false = GaoSense.Configd.WanServices.contracts?(Map.delete(definitions, name))
+  false = GaoSense.Configd.WanServices.contracts?(put_in(definitions[name].stock_267, false))
+end
+
+false =
+  GaoSense.Configd.WanServices.contracts?(Map.put(definitions, "plugins.configure.dns", nil))
+
 rows = Actions.summary(definitions)
 359 = length(rows)
 true = Enum.all?(rows, &ActionRegistry.valid?/1)
 
 counts = Enum.frequencies_by(rows, &ActionRegistry.support/1)
-%{native: 134, partial: 29, local: 174, catalog: 22} = counts
+%{native: 154, partial: 9, local: 174, catalog: 22} = counts
 IO.inspect(counts, label: "OPNsense 26.7 core release (359 actions)")
 
 # Every registered name present in stock core must match its reviewed contract.

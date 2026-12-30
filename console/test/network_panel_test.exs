@@ -109,8 +109,10 @@ defmodule GaoSenseWeb.NetworkPanelTest do
 
       refute jobs.assigns.command
       out_of_order = p |> queue(second) |> queue(first) |> section("deployment") |> submit(%{})
-      refute out_of_order.assigns.review
-      assert out_of_order.assigns.notice =~ "Add gateways before dependent routes"
+      assert out_of_order.assigns.review == deploy.assigns.review
+      assert out_of_order.assigns.bundle == deploy.assigns.bundle
+      assert out_of_order.assigns.notice =~ "Reordered the queue"
+      assert render(out_of_order) =~ "requires network/1"
     end
 
     for ip <- ~w(2001:db8::1 2001:db8:1::2 fe80::2 2001:db8::2/64 2001:DB8::2 ::1) do
@@ -620,10 +622,19 @@ defmodule GaoSenseWeb.NetworkPanelTest do
     assert vlan == %{"action" => "vlan-add", "target" => "igb0", "address" => "37"}
     assert gateway == %{"action" => "gateway-add", "target" => "GS_LAN", "address" => "192.0.2.2"}
     assert route["target"] == "203.0.113.0/24"
-    moved = event(bundle, "queue-row", %{"move" => "up", "index" => "2"})
+    move = %{"move" => "up", "index" => "2", "nonce" => bundle.assigns.gate.nonce}
+    moved = event(bundle, "queue-row", move)
     refute moved.assigns.review
-    assert render(submit(moved, %{})) =~ "Add gateways before dependent routes"
-    removed = event(moved, "queue-row", %{"move" => "remove", "index" => "1"})
+    reviewed = submit(moved, %{})
+    assert reviewed.assigns.review == bundle.assigns.review
+    assert render(reviewed) =~ "requires network/1, network/2, network/3"
+    assert render(reviewed) =~ "requires service/unbound"
+    assert render(reviewed) =~ "Activate Kea DHCPv4"
+    assert render(reviewed) =~ "Publish config.xml on confirmation"
+    remove = %{"move" => "remove", "index" => "1", "nonce" => moved.assigns.gate.nonce}
+    assert event(reviewed, "queue-row", remove) == reviewed
+    assert event(reviewed, "queue-row", move) == reviewed
+    removed = event(moved, "queue-row", remove)
     assert removed.assigns.bundle.queue == [vlan, gateway]
     assert removed.assigns.bundle.services == "unbound.kea"
     assert p.assigns.bundle.queue == []
@@ -645,7 +656,7 @@ defmodule GaoSenseWeb.NetworkPanelTest do
       |> queue("gateway-add")
       |> queue("route6-delete", %{"prefix" => "2001:db8:3::/64"})
       |> section("deployment")
-      |> submit(%{"policy" => "true", "services" => "unbound"})
+      |> event("change", %{"fields" => %{"policy" => "true", "services" => "unbound"}})
 
     html = render(draft)
     assert html =~ "Reorder gateways and routes"
@@ -665,9 +676,12 @@ defmodule GaoSenseWeb.NetworkPanelTest do
     assert bytes["services"] == ["unbound"]
 
     assert Enum.map(bytes["network"], & &1["action"]) ==
-             ~w(gateway-add route-add vlan-add route6-delete route-add route6-delete gateway6-delete)
+             ~w(vlan-add route6-delete gateway-add route-add route-add route6-delete gateway6-delete)
 
     assert Enum.sort(bytes["network"]) == Enum.sort(draft.assigns.bundle.queue)
+    auto = submit(draft, %{})
+    assert auto.assigns.review == reviewed.assigns.review
+    assert render(auto) =~ "requires network/2, network/6"
   end
 
   test "opposing gateway and route changes require manual resolution", %{panel: p} do

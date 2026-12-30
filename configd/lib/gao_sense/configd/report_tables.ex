@@ -14,7 +14,17 @@ defmodule GaoSense.Configd.ReportTables do
   FROM timeserie WHERE mtime >= datetime('now', '-1 hour')
     AND mtime <= datetime('now') ORDER BY mtime DESC, "if", direction LIMIT 2001
   """
+  @hosts "/var/db/hostwatch/hosts.db"
+  @host_columns "interface_name AS device, ether_address AS ether, ip_address AS address, protocol"
+  @host_source " FROM v_hosts WHERE protocol IN ('inet', 'inet6') ORDER BY last_seen DESC, interface_name, ip_address LIMIT 2001"
   @queries %{
+    hosts:
+      {@hosts, "SELECT " <> @host_columns <> @host_source, ~w(device ether address protocol)},
+    hosts_full:
+      {@hosts,
+       "SELECT " <>
+         @host_columns <> ", organization_name AS vendor, first_seen, last_seen" <> @host_source,
+       ~w(device ether address protocol vendor first_seen last_seen)},
     clients:
       {@clients,
        """
@@ -104,8 +114,11 @@ defmodule GaoSense.Configd.ReportTables do
     date |> DateTime.from_naive!("Etc/UTC") |> DateTime.to_unix()
   end
 
+  defp field("vendor", value) when value in ["", nil], do: nil
+
   defp field(key, value)
-       when key in ~w(source property value action device) and byte_size(value) in 1..256 do
+       when key in ~w(source property value action device ether protocol vendor first_seen last_seen) and
+              byte_size(value) in 1..256 do
     true = String.printable?(value) and not String.contains?(value, ["\n", "\r", "\t"])
     value
   end

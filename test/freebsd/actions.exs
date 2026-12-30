@@ -11,7 +11,7 @@ alias GaoSense.Configd.{ActionRegistry, Client, ReportGroups}
 137 = Enum.count(actions, & &1.parameterized)
 
 counts = Enum.frequencies_by(actions, &ActionRegistry.support/1)
-%{native: 140, partial: 29, local: 181, catalog: 16} = counts
+%{native: 160, partial: 9, local: 181, catalog: 16} = counts
 IO.inspect(counts, label: "Pinned 366-action baseline")
 
 for a <- actions do
@@ -50,9 +50,11 @@ checks =
        Enum.any?(devices, &(&1["mountpoint"] == "/" and &1["total_bytes"] > 0))
      end},
     {"system.status", [], &(&1["scope"] == "diskspace" and &1["mountpoint"] == "/")},
-    {"system.sysctl.defaults", [], &(&1["net.inet.ip.forwarding"]["default"] == "1")},
+    {"system.sysctl.defaults", [],
+     &(map_size(&1) == 58 and &1["net.inet.ip.forwarding"]["default"] == "1")},
     {"configd.environment", [], &(is_map(&1) and Map.keys(&1) -- ~w(LANG LC_CTYPE LC_ALL) == [])},
-    {"system.ha.options", [], &(&1["users"] == "Users and Groups")},
+    {"system.ha.options", [],
+     &(&1["users"] == "Users and Groups" and &1["syslog"] == "Netflow / Insight")},
     {"system.trust.ext_sources", [], &("lab" in &1)},
     {"syslog.list.applications", [], &Enum.any?(&1, fn app -> app["program"] == "filterlog" end)},
     {"ids.list.installablerulesets", [], &(&1["count"] == 1)},
@@ -138,7 +140,7 @@ checks =
      fn data ->
        Enum.any?(data["lo0"], &(&1["address"] == "127.0.0.1"))
      end},
-    {"interface.list.stats", ["lo0"], &match?([%{"rx" => _, "tx" => _}], &1)},
+    {"interface.list.stats", ["lo0"], &match?([%{"rx" => _, "tx" => _, "index" => _}], &1)},
     {"interface.show.traffic", [], &is_map(&1["interfaces"])},
     {"interface.routes.list", ["-n"], &Enum.any?(&1, fn row -> row["netif"] == "lo0" end)},
     {"interface.list.arp", ["json"], &is_list/1},
@@ -161,8 +163,10 @@ checks =
     {"system.list.shells", [], &(&1["/bin/sh"] == "/bin/sh")},
     {"system.list.locales", [], &(&1["zh_CN"] == "Chinese (Simplified)")},
     {"system.list.timezones", [], &(&1["Asia/Shanghai"] == "Asia/Shanghai")},
-    {"system.sysctl.gather", [], &(&1["kern.ostype"]["value"] == "FreeBSD")},
-    {"configd.actions", ["json"], &(length(&1) == 366)},
+    {"system.sysctl.gather", [],
+     &(&1["kern.ostype"]["value"] == "FreeBSD" and &1["hw.ncpu"]["type"] in ["r", "w", "t"])},
+    {"configd.actions", ["json"],
+     &(length(&1) == 366 and Enum.count(&1, fn row -> row["mode"] == "native" end) == 160)},
     {"configd.lookup", ["interface show interfaces"], &(&1 == "OK")},
     {"template.list", [], &(length(&1) == 3)},
     {"template.cleanup", ["OPNsense/Monit"], &(&1["removed"] == false)},

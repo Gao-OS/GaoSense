@@ -313,9 +313,42 @@ defmodule GaoSenseWeb.NativePanelTest do
     refute render_panel.(nil) =~ "gaosense-import"
   end
 
+  test "the read console distinguishes native tables from WAN transaction prerequisites", %{
+    socket: socket
+  } do
+    rows =
+      for name <-
+            ~w(interface.routes.list interface.list.arp plugins.configure.dns plugins.configure.dhcp interface.loopback.configure) do
+        %{options: opts, mode: mode} = GaoSense.Configd.ActionRegistry.lookup(name)
+
+        row = %{
+          name: name,
+          type: opts["type"],
+          parameterized: String.contains?(opts["parameters"], "%s"),
+          native: mode == :native
+        }
+
+        if mode == :native, do: row, else: Map.put(row, :support, "local")
+      end
+
+    {:ok, socket} =
+      NativePanel.update(
+        %{compat: %{@snapshot | actions: rows}, active: true, error: nil},
+        socket
+      )
+
+    html = render(socket)
+    assert html =~ "Read interface.routes.list"
+    assert html =~ "Read interface.list.arp"
+    assert length(Regex.scan(~r/Separate watchdog operation/, html)) == 3
+
+    for row <- Enum.drop(rows, 2),
+        do: assert(event(socket, "read", %{"name" => row.name}) == socket)
+  end
+
   test "support filters separate native, partial, CLI and reference actions", %{socket: socket} do
     partial = %{
-      name: "interface.routes.list",
+      name: "interface.show.top",
       type: "script_output",
       parameterized: true,
       native: false,
@@ -347,7 +380,7 @@ defmodule GaoSenseWeb.NativePanelTest do
     assert event(socket, "scope", %{"scope" => "local"}).assigns.rows == [local]
     assert event(socket, "scope", %{"scope" => "catalog"}).assigns.rows == [reference]
     html = render(socket)
-    assert html =~ "Read interface.routes.list"
+    assert html =~ "Read interface.show.top"
     assert html =~ "Read system.show.mbuf"
 
     for name <- [local.name, reference.name, template.name, "unknown"] do

@@ -4,7 +4,7 @@ defmodule GaoSense.Configd.ReportRegistry do
     [
       {"configd.environment", :partial, :catalog_read,
        %{"command" => "env | sort", "parameters" => "", "type" => "script_output"}},
-      {"system.ha.options", :partial, :catalog_read,
+      {"system.ha.options", :native, :catalog_read,
        %{
          "command" => "pluginctl -x",
          "parameters" => "",
@@ -18,7 +18,7 @@ defmodule GaoSense.Configd.ReportRegistry do
          "cache_ttl" => "60",
          "parameters" => ""
        }},
-      {"syslog.list.applications", :partial, :catalog_read,
+      {"syslog.list.applications", :native, :catalog_read,
        %{
          "command" => "/usr/local/opnsense/scripts/syslog/list_applications.php",
          "parameters" => "",

@@ -171,6 +171,33 @@ defmodule GaoSense.Configd.Config do
     }
   end
 
+  # Fixed policy inputs for native reads. No VIPs, plugin settings, or raw XML cross the import boundary.
+  def read_options(tree) do
+    {:ok,
+     %{
+       ipv6: not set?(tree, ~w(OPNsense Interfaces settings disableipv6)),
+       share_forward: set?(tree, ~w(system pf_share_forward)),
+       maintenance: set?(tree, ["virtualip_carp_maintenancemode"]),
+       carp_vips:
+         Enum.count(select(tree, ~w(virtualip vip)), &(field(&1, ["mode"], 16) == "carp"))
+     }}
+  rescue
+    MatchError -> {:error, :invalid_config}
+    CaseClauseError -> {:error, :invalid_config}
+  end
+
+  defp set?(tree, path) do
+    case select(tree, path) do
+      [] ->
+        false
+
+      [node] ->
+        value = text(node)
+        true = is_binary(value)
+        String.trim(value) not in ["", "0"]
+    end
+  end
+
   defp field(node, path, limit) do
     with [leaf] <- select(node, path),
          value when is_binary(value) <- text(leaf),

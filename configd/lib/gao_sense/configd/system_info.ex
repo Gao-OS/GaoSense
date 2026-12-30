@@ -11,7 +11,7 @@ defmodule GaoSense.Configd.SystemInfo do
            vm.stats.vm.v_inactive_count vm.stats.vm.v_wire_count)
   @filesystems ~w(cd9660 msdosfs tmpfs ufs zfs)
   # Literal numeric defaults shared by both pinned versions of system.inc.
-  # Omit the three settings that are computed from the running config.xml.
+  # Configuration-derived defaults are added from the validated import below.
   @defaults %{
     "debug.kassert.warn_only" => "1",
     "hw.ixl.enable_head_writeback" => "0",
@@ -69,6 +69,15 @@ defmodule GaoSense.Configd.SystemInfo do
     "vfs.zfs.txg.timeout" => "90",
     "vm.numa.disabled" => "1"
   }
+  @policy_oids ~w(net.inet6.ip6.rfc6204w3 net.pf.share_forward net.pf.share_forward6)
+  @tunables Enum.sort(Map.keys(@defaults) ++ @policy_oids)
+  @permitted @oids ++ @tunables
+
+  @doc false
+  def tunables, do: @tunables
+  @doc false
+  def permitted, do: @permitted
+
   @jobs %{
     "system.diag.disk" => :disk,
     "system.show.swapinfo" => :swap,
@@ -103,6 +112,17 @@ defmodule GaoSense.Configd.SystemInfo do
     _ -> {:error, :invalid_response}
   end
 
+  def invoke("system.sysctl.defaults", [], _, %{read_options: opts}) do
+    [v6, pf4, pf6] = @policy_oids
+    share = if opts.share_forward, do: "1", else: "0"
+
+    @defaults
+    |> Map.merge(%{v6 => if(opts.ipv6, do: "1", else: "0"), pf4 => share, pf6 => share})
+    |> defaults()
+  end
+
+  def invoke("system.sysctl.defaults", [], _, _), do: {:error, :unavailable}
+
   def invoke(name, args, _sample, _config), do: read(name, args, &Probe.run/1, &Process.sleep/1)
 
   @doc false
@@ -114,10 +134,6 @@ defmodule GaoSense.Configd.SystemInfo do
     end
   rescue
     _ -> {:error, :invalid_response}
-  end
-
-  def read("system.sysctl.defaults", [], _, _) do
-    {:ok, Map.new(@defaults, fn {key, value} -> {key, %{default: value}} end)}
   end
 
   # Match the disk space thresholds in OPNsense DiskSpaceStatus. Explicitly
@@ -144,8 +160,27 @@ defmodule GaoSense.Configd.SystemInfo do
   # Only return the existing allowlist. A whole-kernel dump can contain
   # environment strings, process arguments or device identifiers.
   def read("system.sysctl.gather", [], probe, _) do
-    with {:ok, fields} when map_size(fields) > 0 <- stats(probe) do
-      {:ok, Map.new(fields, fn {key, value} -> {key, %{name: key, value: value}} end)}
+    with {:ok, data} when map_size(data) > 0 <- stats(probe),
+         {:ok, knobs} <- fields(probe, :tunables, @tunables),
+         {:ok, descriptions} <- fields(probe, :descriptions, @permitted),
+         {:ok, boot} <- names(probe, :boot_tunables),
+         {:ok, writable} <- names(probe, :writable) do
+      values = Map.merge(data, knobs)
+
+      result =
+        Map.new(values, fn {key, value} ->
+          type =
+            cond do
+              key in writable -> "w"
+              key in boot -> "t"
+              true -> "r"
+            end
+
+          {key,
+           %{name: key, value: value, type: type, description: Map.get(descriptions, key, "")}}
+        end)
+
+      {:ok, result}
     else
       {:ok, _} -> {:error, :invalid_response}
       error -> error
@@ -156,10 +191,13 @@ defmodule GaoSense.Configd.SystemInfo do
       when is_binary(csv) and byte_size(csv) in 1..256 do
     keys = String.split(csv, ",")
 
-    if Enum.all?(keys, &(&1 in @oids)) and keys == Enum.uniq(keys) do
-      with {:ok, fields} <- stats(probe) do
-        if Enum.all?(keys, &is_map_key(fields, &1)),
-          do: {:ok, Map.take(fields, keys)},
+    if Enum.all?(keys, &(&1 in @permitted)) and keys == Enum.uniq(keys) do
+      with {:ok, data} <- selected(probe, keys, :system_stats, @oids),
+           {:ok, knobs} <- selected(probe, keys, :tunables, @tunables) do
+        values = Map.merge(data, knobs)
+
+        if Enum.all?(keys, &is_map_key(values, &1)),
+          do: {:ok, Map.take(values, keys)},
           else: {:error, :invalid_response}
       end
     else
@@ -173,15 +211,41 @@ defmodule GaoSense.Configd.SystemInfo do
 
   def read(_, _, _, _), do: {:error, :invalid_parameters}
 
-  defp stats(probe) do
-    with {:ok, bytes} <- probe.(:system_stats) do
+  defp defaults(values),
+    do: {:ok, Map.new(values, fn {key, value} -> {key, %{default: value}} end)}
+
+  defp stats(probe), do: fields(probe, :system_stats, @oids)
+
+  defp selected(probe, keys, source, allowed) do
+    if Enum.any?(keys, &(&1 in allowed)), do: fields(probe, source, allowed), else: {:ok, %{}}
+  end
+
+  defp names(probe, key) do
+    with {:ok, bytes} <- probe.(key) do
+      names = String.split(bytes, "\n", trim: true)
+
+      if Enum.all?(names, &(&1 in @permitted)),
+        do: {:ok, names},
+        else: {:error, :invalid_response}
+    end
+  end
+
+  defp fields(probe, source, allowed) do
+    with {:ok, bytes} <- probe.(source) do
       fields =
         bytes
         |> String.split("\n", trim: true)
         |> Enum.reduce(%{}, fn line, acc ->
           [key, value] = String.split(line, ": ", parts: 2)
-          true = key in @oids and not Map.has_key?(acc, key)
-          Map.put(acc, key, label(String.trim(value)))
+          true = key in allowed and not Map.has_key?(acc, key)
+          value = String.trim(value)
+          if source == :tunables, do: true = Regex.match?(~r/\A-?[0-9]{1,20}\z/, value)
+
+          Map.put(
+            acc,
+            key,
+            if(source == :descriptions and value == "", do: "", else: label(value))
+          )
         end)
 
       {:ok, fields}

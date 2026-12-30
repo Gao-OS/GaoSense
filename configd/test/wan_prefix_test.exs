@@ -150,6 +150,10 @@ defmodule GaoSense.Configd.WanPrefixTest do
         mono: &clock/0,
         audit: nil,
         profiles: nil,
+        services: fn env, active, retired ->
+          send(self(), {:services, env.services_enabled, active, retired})
+          Process.get(if(env.services_enabled, do: :service_result, else: :drain_result), :ok)
+        end,
         request: fn "em0", _, cfg, lease, now ->
           WanDHCP6.exchange(cfg, lease, now, &answer(&1, cfg, Process.get(:reply)))
         end
@@ -181,7 +185,7 @@ defmodule GaoSense.Configd.WanPrefixTest do
 
   defp run("/sbin/ifconfig", [
          "-n",
-         "em1",
+         dev,
          "inet6",
          ip,
          "prefixlen",
@@ -193,6 +197,7 @@ defmodule GaoSense.Configd.WanPrefixTest do
          "alias"
        ]) do
     send(self(), {:install, ip})
+    Process.put({:dev, ip}, dev)
 
     Process.put(
       :live,
@@ -206,7 +211,8 @@ defmodule GaoSense.Configd.WanPrefixTest do
     {:ok, ""}
   end
 
-  defp run("/sbin/ifconfig", ["em1", "inet6", ip, "-alias"]) do
+  defp run("/sbin/ifconfig", [dev, "inet6", ip, "-alias"]) do
+    assert Process.get({:dev, ip}, "em1") == dev
     send(self(), {:remove, ip})
     Process.put(:live, Map.delete(Process.get(:live), ip))
     {:ok, ""}
@@ -215,11 +221,21 @@ defmodule GaoSense.Configd.WanPrefixTest do
   defp run("/sbin/ifconfig", args) do
     assert args in [~w(-L -f inet:cidr -a), ~w(-f inet:cidr -a)]
 
-    dynamic =
-      for {ip, {p, v}} <- Process.get(:live), v > clock(), into: "" do
-        flags = if Process.get(:duplicate) == ip, do: "duplicated ", else: ""
+    dynamic = fn dev ->
+      for {ip, {p, v}} <- Process.get(:live),
+          v > clock(),
+          Process.get({:dev, ip}, "em1") == dev,
+          into: "" do
+        flags =
+          cond do
+            Process.get(:duplicate) == ip -> "duplicated "
+            p <= clock() -> "deprecated "
+            true -> ""
+          end
+
         "\tinet6 #{ip} prefixlen 64 #{flags}pltime #{max(0, p - clock())} vltime #{v - clock()}\n"
       end
+    end
 
     {:ok,
      """
@@ -228,10 +244,377 @@ defmodule GaoSense.Configd.WanPrefixTest do
      \tinet6 fe80::1%em0 prefixlen 64 scopeid 0x1
      em1: flags=8843<UP,BROADCAST> metric 0 mtu 1500
      \tether #{@mac}
-     """ <> dynamic <> Process.get(:extra, "")}
+     """ <>
+       dynamic.("em1") <>
+       Process.get(:extra, "") <>
+       """
+       em2: flags=8843<UP,BROADCAST> metric 0 mtu 1500
+       \tether 02:00:00:00:00:03
+       """ <>
+       dynamic.("em2") <>
+       """
+       em3: flags=8843<UP,BROADCAST> metric 0 mtu 1500
+       \tether 02:00:00:00:00:04
+       """ <>
+       dynamic.("em3") <>
+       """
+       em4: flags=8843<UP,BROADCAST> metric 0 mtu 1500
+       \tether 02:00:00:00:00:05
+       """ <> dynamic.("em4")}
   end
 
-  defp refresh(s, lease \\ nil), do: WanPrefix.run(s, :refresh, lease, fn -> {:ok, @xml} end)
+  defp refresh(s, lease \\ nil),
+    do: WanPrefix.run(s, :refresh, lease, fn -> {:ok, Process.get(:xml, @xml)} end)
+
+  @ip2 "2001:db8:2:14::1"
+  @new2 "2001:db8:3:14::1"
+  @multi @cfg
+         |> Map.drop(["lan", "subnet"])
+         |> Map.merge(%{
+           "version" => 2,
+           "grace" => 55,
+           "services" => true,
+           "lans" => [%{"lan" => "em1", "subnet" => 19}, %{"lan" => "em2", "subnet" => 20}]
+         })
+
+  defp multi(s, updates \\ %{}) do
+    Process.put(
+      :xml,
+      String.replace(@xml, "</interfaces>", "<opt1><if>em2</if><enable/></opt1></interfaces>")
+    )
+
+    :ok = PrivateFiles.replace(s.config, JSON.encode!(Map.merge(@multi, updates)))
+  end
+
+  defp renew(prefix) do
+    Process.put(:clock, clock() + 20)
+    Process.put(:reply, prefix)
+  end
+
+  test "v2 requires one to four distinct LANs with distinct in-range subnet numbers" do
+    for count <- 1..4 do
+      lans = for n <- 1..count, do: %{"lan" => "em#{n}", "subnet" => n}
+
+      assert {:ok, %{lans: targets, version: 2, grace: 55, services: true}} =
+               WanDHCP6.config(JSON.encode!(%{@multi | "lans" => lans}))
+
+      assert length(targets) == count
+    end
+
+    [one, two] = @multi["lans"]
+
+    for invalid <- [
+          %{"services" => 1},
+          %{"grace" => -1},
+          %{"grace" => 301},
+          %{"grace" => 0.2},
+          %{"version" => 3},
+          %{"lan" => "em3"},
+          %{"lans" => []},
+          %{"lans" => [one, %{two | "lan" => "em1"}]},
+          %{"lans" => [one, %{two | "subnet" => 19}]},
+          %{"lans" => [%{one | "lan" => "em0"}]},
+          %{"lans" => [%{one | "subnet" => 256}]},
+          %{"lans" => [Map.put(one, "extra", true)]},
+          %{"lans" => for(n <- 1..5, do: %{"lan" => "em#{n}", "subnet" => n})}
+        ] do
+      assert {:error, :invalid_parameters} =
+               WanDHCP6.config(JSON.encode!(Map.merge(@multi, invalid)))
+    end
+  end
+
+  test "four LANs and two generations fit the bounded journal through another rotation", %{s: s} do
+    lans = for n <- 1..4, do: %{"lan" => "em#{n}", "subnet" => n}
+    multi(s, %{"lans" => lans})
+    more = "<opt2><if>em3</if><enable/></opt2><opt3><if>em4</if><enable/></opt3>"
+    Process.put(:xml, String.replace(Process.get(:xml), "</interfaces>", more <> "</interfaces>"))
+    {:ok, %{lans: [_, _, _, _]}, first} = refresh(s)
+    renew(prefix(@b))
+    {:ok, %{deprecated: [_, _, _, _]}, second} = refresh(s, first)
+    renew(prefix(0x20010DB8000400000000000000000000))
+    assert {:ok, %{deprecated: [_, _, _, _]}, _} = refresh(s, second)
+    assert [2, "ready", rows, [], []] = JSON.decode!(File.read!(s.file))
+    assert length(rows) == 8
+    assert byte_size(File.read!(s.file)) < 4096
+    assert map_size(Process.get(:live)) == 8
+    assert {:ok, _, nil} = WanPrefix.run(s, :drain, nil, nil)
+    assert Process.get(:live) == %{}
+  end
+
+  test "every downstream assignment and physical interface must remain distinct", %{s: s} do
+    multi(s)
+    xml = Process.get(:xml)
+
+    for invalid <- [
+          @xml,
+          String.replace(xml, "opt1", "lan"),
+          String.replace(xml, "em2", "em1"),
+          String.replace(xml, "<opt1>", "<opt1><ipaddrv6>track6</ipaddrv6>")
+        ] do
+      Process.put(:xml, invalid)
+      assert {:error, :wan_conflict} = refresh(s)
+    end
+
+    Process.put(:xml, xml)
+
+    runner = fn path, args ->
+      {:ok, output} = run(path, args)
+      {:ok, String.replace(output, "02:00:00:00:00:03", @mac)}
+    end
+
+    assert {:error, :wan_conflict} = refresh(%{s | run: runner})
+    refute_received {:install, _}
+    refute_received {:sent, _}
+  end
+
+  test "services see all new LANs after DAD and before deprecation, with no sliding grace", %{
+    s: s
+  } do
+    multi(s)
+    {:ok, %{lans: [%{device: "em1"}, %{device: "em2"}], deprecated: []}, lease} = refresh(s)
+    assert_received {:services, true, [_, _], []}
+    old = Process.get(:live)
+    renew(prefix(@b))
+
+    hook = fn env, active, retired ->
+      assert env.current?.()
+      assert Enum.map(active, & &1["address"]) == [@new, @new2]
+      assert Enum.map(retired, & &1["address"]) == [@ip, @ip2]
+      assert Map.take(Process.get(:live), [@ip, @ip2]) == old
+      assert map_size(Process.get(:live)) == 4
+      :ok
+    end
+
+    assert {:ok, %{services: true, deprecated: [one, two]}, next} =
+             refresh(%{s | services: hook}, lease)
+
+    assert one.kernel_expires == clock() + 55
+    assert two.preferred_until == clock()
+    assert Process.get(:live)[@ip] == {clock(), clock() + 55}
+    Process.put(:clock, clock() + 10)
+    assert {:ok, %{deprecated: [^one, ^two]}, ^next} = refresh(s, next)
+    Process.put(:clock, clock() + 46)
+    assert {:ok, %{deprecated: []}, _} = refresh(s, next)
+    assert {:ok, rows} = GaoSense.Configd.WanAddress.entries(s)
+    assert Enum.map(rows, & &1["address"]) == [@new, @new2]
+  end
+
+  test "grace respects old validity and a third generation removes the oldest aliases", %{s: s} do
+    multi(s, %{"grace" => 300, "services" => false})
+    {:ok, _, first} = refresh(s)
+    renew(prefix(@b))
+    {:ok, %{deprecated: [one, two]}, second} = refresh(s, first)
+    assert one.kernel_expires == first.expires and two.kernel_expires == first.expires
+    renew(prefix(0x20010DB8000400000000000000000000))
+    assert {:ok, %{deprecated: [_, _]}, _} = refresh(s, second)
+    assert_received {:remove, @ip}
+    assert_received {:remove, @ip2}
+    assert map_size(Process.get(:live)) == 4
+    refute_received {:services, true, _, _}
+    assert {:ok, %{status: :paused}, nil} = WanPrefix.run(s, :drain, nil, nil)
+    assert Process.get(:live) == %{}
+  end
+
+  test "failure on the last LAN and rejected service activation undo all new aliases", %{s: s} do
+    multi(s)
+    {:ok, _, lease} = refresh(s)
+    assert_received {:services, true, _, _}
+    old = Process.get(:live)
+    renew(prefix(@b))
+    Process.put(:duplicate, @new2)
+    assert {:error, :unconfirmed} = refresh(s, lease)
+    assert Process.get(:live) == old
+    refute_received {:services, _, _, _}
+
+    Process.delete(:duplicate)
+    Process.put(:service_result, {:error, :denied})
+    assert {:error, :denied} = refresh(s, lease)
+    assert Process.get(:live) == old
+    assert_received {:services, true, [_, _], [_, _]}
+    refute_received {:remove, @ip}
+    refute_received {:remove, @ip2}
+
+    Process.delete(:service_result)
+    assert {:ok, %{deprecated: [_, _]}, _} = refresh(s, lease)
+  end
+
+  test "uncertain service publication is drained before compensating interrupted LAN updates", %{
+    s: s
+  } do
+    multi(s)
+    {:ok, _, lease} = refresh(s)
+    renew(prefix(@b))
+    Process.put(:service_result, {:error, :recovery_required})
+    Process.put(:drain_result, {:error, :recovery_required})
+    assert {:error, :recovery_required} = refresh(s, lease)
+    assert [2, "serving", [_, _], [_, _], []] = JSON.decode!(File.read!(s.file))
+    assert map_size(Process.get(:live)) == 4
+    refute_received {:remove, _}
+
+    Process.delete(:drain_result)
+    Process.delete(:service_result)
+    assert {:ok, _, _} = refresh(s)
+    assert_received {:remove, @new}
+    assert_received {:remove, @new2}
+    assert [2, "ready", [_, _, _, _], [], []] = JSON.decode!(File.read!(s.file))
+  end
+
+  test "revocation removes all old aliases despite failed service shutdown or replacement DAD", %{
+    s: s
+  } do
+    multi(s)
+    {:ok, _, first} = refresh(s)
+    renew(prefix(@a, 0, 0) <> prefix(@b))
+    Process.put(:drain_result, {:error, :unconfirmed})
+    assert {:error, :unconfirmed} = refresh(s, first)
+    assert_received {:services, false, [], []}
+    assert Process.get(:live) == %{}
+
+    Process.delete(:drain_result)
+    Process.put(:duplicate, @new2)
+    assert {:error, :unconfirmed} = refresh(s, first)
+    assert Process.get(:live) == %{}
+    Process.delete(:duplicate)
+    {:ok, %{deprecated: []}, second} = refresh(s, first)
+    renew(prefix(@b, 0, 0))
+    assert {:ok, %{status: :withdrawn}, nil} = refresh(s, second)
+    assert Process.get(:live) == %{}
+  end
+
+  test "in-flight aliases are reserved against conflicting downstream delegation", %{s: s} do
+    multi(s)
+    {:ok, _, _} = refresh(s)
+    [2, "ready", before, [], []] = JSON.decode!(File.read!(s.file))
+    extra = %{List.last(before) | "address" => @new2}
+    :ok = PrivateFiles.replace(s.file, JSON.encode!([2, "staging", before, [extra], []]))
+    store = %{name: "kea6", wan_journal: s.file, uid: s.uid}
+
+    pool = fn ip ->
+      JSON.encode!(%{
+        "Dhcp6" => %{"subnet6" => [%{"pd-pools" => [%{"prefix" => ip, "prefix-len" => 64}]}]}
+      })
+    end
+
+    refute GaoSense.Configd.ProfileDeploy.pool_clear?(store, pool.("2001:db8:3:14::"))
+    refute GaoSense.Configd.ProfileDeploy.pool_clear?(store, pool.("2001:db8:2:13::"))
+    assert GaoSense.Configd.ProfileDeploy.pool_clear?(store, pool.("2001:db8:4:13::"))
+    assert {:ok, _, _} = refresh(s)
+    assert [2, "ready", ^before, [], []] = JSON.decode!(File.read!(s.file))
+
+    for invalid <- [
+          [2, "ready", [Map.delete(extra, "preferred")], [], []],
+          [2, "ready", [extra, extra], [], []],
+          [2, "ready", [Map.put(extra, "expires", 0)], [], []]
+        ] do
+      :ok = PrivateFiles.replace(s.file, JSON.encode!(invalid))
+      assert {:error, :storage} = GaoSense.Configd.WanAddress.entries(s)
+      refute GaoSense.Configd.ProfileDeploy.pool_clear?(store, pool.("2001:db8:4:13::"))
+    end
+  end
+
+  test "a partial renewal rollback keeps the earlier of each distinct lifetime", %{s: s} do
+    multi(s)
+    {:ok, _, lease} = refresh(s)
+    renew(prefix(@a, 32, 180))
+    Process.put(:service_result, {:error, :wan_conflict})
+    assert {:error, :wan_conflict} = refresh(s, lease)
+    assert_received {:services, false, [], []}
+
+    for ip <- [@ip, @ip2] do
+      assert Process.get(:live)[ip] == {clock() + 32, lease.expires}
+    end
+
+    Process.delete(:service_result)
+    Process.put(:reply, prefix(@a))
+    assert {:ok, %{deprecated: []}, _} = refresh(s, lease)
+  end
+
+  test "a lost deprecation acknowledgement resumes publication without extending grace", %{s: s} do
+    multi(s)
+    {:ok, _, lease} = refresh(s)
+    renew(prefix(@b))
+
+    uncertain = fn path, args ->
+      result = run(path, args)
+
+      if match?(["-n", "em1", "inet6", @ip, "prefixlen", "64", "pltime", "0" | _], args),
+        do: {:error, :timeout},
+        else: result
+    end
+
+    assert {:error, :unconfirmed} = refresh(%{s | run: uncertain}, lease)
+    assert [2, "published", [_, _], [_, _], [_, _]] = JSON.decode!(File.read!(s.file))
+    deadline = clock() + 55
+    Process.put(:clock, clock() + 5)
+    assert {:ok, %{deprecated: [a, b]}, _} = refresh(s)
+    assert a.kernel_expires == deadline and b.kernel_expires == deadline
+    assert map_size(Process.get(:live)) == 4
+  end
+
+  test "authority loss after DAD rolls back every newly installed alias", %{s: s} do
+    multi(s)
+
+    authorize = fn ->
+      if map_size(Process.get(:live)) == 2, do: {:error, :denied}, else: {:ok, Process.get(:xml)}
+    end
+
+    assert {:error, :wan_conflict} = WanPrefix.run_gateway(s, :refresh, nil, authorize)
+    assert Process.get(:live) == %{}
+    refute_received {:services, _, _, _}
+  end
+
+  test "the gateway must forget a revoked binding if a replacement is no longer authorized", %{
+    s: s
+  } do
+    multi(s)
+    {:ok, _, lease} = refresh(s)
+    renew(prefix(@a, 0, 0) <> prefix(@b))
+
+    authorize = fn ->
+      if Process.put(:authorized, true), do: {:error, :denied}, else: {:ok, Process.get(:xml)}
+    end
+
+    assert {:revoked, :wan_conflict} = WanPrefix.run_gateway(s, :refresh, lease, authorize)
+    assert Process.get(:live) == %{}
+    refute_received {:install, @new}
+  end
+
+  test "a partial withdrawal drains all other owned LANs and persists the failed one", %{s: s} do
+    multi(s)
+    {:ok, _, lease} = refresh(s)
+    renew(prefix(@a, 0, 0))
+
+    runner = fn
+      "/sbin/ifconfig", ["em1", "inet6", @ip, "-alias"] -> {:error, :timeout}
+      path, args -> run(path, args)
+    end
+
+    assert {:revoked, :wan_conflict} =
+             WanPrefix.run_gateway(%{s | run: runner}, :refresh, lease, fn ->
+               {:ok, Process.get(:xml)}
+             end)
+
+    assert Map.keys(Process.get(:live)) == [@ip]
+    assert [2, "draining", [_, _]] = JSON.decode!(File.read!(s.file))
+    offline = %{s | request: fn _, _, _, _, _ -> {:error, :no_binding} end}
+    assert {:error, :no_binding} = refresh(offline)
+    assert Process.get(:live) == %{}
+    Process.put(:reply, prefix(@b))
+    assert {:ok, %{deprecated: []}, _} = refresh(s)
+    assert_received {:remove, @ip}
+    assert Enum.sort(Map.keys(Process.get(:live))) == [@new, @new2]
+  end
+
+  test "returning to version 1 stops managed services on the retained single LAN", %{s: s} do
+    multi(s, %{"lans" => Enum.take(@multi["lans"], 1)})
+    {:ok, _, lease} = refresh(s)
+    assert_received {:services, true, [_], []}
+    :ok = PrivateFiles.replace(s.config, JSON.encode!(@cfg))
+    assert {:ok, %{device: "em1"} = report, _} = refresh(s, lease)
+    refute Map.has_key?(report, :lans)
+    assert_received {:services, false, [], []}
+    assert Map.keys(Process.get(:live)) == [@ip]
+  end
 
   test "renewal, restart, renumbering and withdrawal use only verified owned addresses", %{s: s} do
     assert {:ok, %{status: :bound, kernel_expires: 1_800_000_120}, first} = refresh(s)

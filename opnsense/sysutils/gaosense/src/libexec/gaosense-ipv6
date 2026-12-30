@@ -11,6 +11,8 @@ pidfile="/var/run/gaosense-$gs_service.pid"
 start_cmd=gaosense_ipv6_start
 stop_cmd=gaosense_ipv6_stop
 gs_requested=${1:-}
+gs_source=${2:-}
+gs_deadline=${3:-}
 
 # Startup outside an in-flight watchdog transaction accepts only a
 # committed profile which still reproduces from the current XML.
@@ -45,10 +47,21 @@ gaosense_ipv6_start()
     for dir in "$root" "$root/$gs_service"; do
         [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(/usr/bin/stat -f '%u:%Lp' "$dir")" = 0:700 ] || exit 1
     done
-    gaosense_ipv6_file "$active" || exit 1
-    if [ "$gs_requested" != onestart ] || ! gaosense_ipv6_file "$root/transaction.json"; then
+    run=/var/run/gaosense-gateway
+    if [ "$gs_source" = wan ]; then
+        [ "$gs_requested" = onestart ] || exit 1
+        [ ! -e "$active" ] && [ ! -L "$active" ] || exit 1
+        for dir in "$run" "$run/wan-services" "$run/wan-services/$gs_service"; do
+            [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(/usr/bin/stat -f '%u:%Lp' "$dir")" = 0:700 ] || exit 1
+        done
+        gaosense_ipv6_file "$run/wan-services.json" || exit 1
+        active="$run/wan-services/$gs_service/active.conf"
+    elif [ -e "$run/wan-services.json" ] || [ -L "$run/wan-services.json" ]; then
+        exit 1
+    elif [ "$gs_requested" != onestart ] || ! gaosense_ipv6_file "$root/transaction.json"; then
         gaosense_ipv6_check || exit 1
     fi
+    gaosense_ipv6_file "$active" || exit 1
     if /bin/pgrep -x "$gs_exec" >/dev/null; then exit 1; else [ "$?" -eq 1 ] || exit 1; fi
     case "$gs_service" in
         kea6)
@@ -70,6 +83,15 @@ gaosense_ipv6_start()
             set -- /usr/local/sbin/radvd -n -p /var/run/gaosense-radvd-service.pid -C "$active" -m syslog
             ;;
     esac
+    if [ "$gs_source" = wan ]; then
+        case "$gs_deadline" in
+            ''|*[!0-9]*|0*) exit 1 ;;
+        esac
+        [ "${#gs_deadline}" -le 10 ] || exit 1
+        ttl=$((gs_deadline - $(/bin/date +%s)))
+        [ "$ttl" -gt 0 ] && [ "$ttl" -le 300 ] || exit 1
+        set -- /bin/timeout --foreground -k 2 "$ttl" "$@"
+    fi
     exec /usr/bin/env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin \
         /usr/sbin/daemon -cf -S -T "gaosense-$gs_service" -P "$pidfile" \
         -p "/var/run/gaosense-$gs_service-child.pid" "$@"

@@ -243,7 +243,7 @@ defmodule GaoSense.Configd.OperatorRegistry do
          "parameters" => "%s",
          "type" => "script_output"
        }},
-      {"system.sysctl.defaults", :partial, :system,
+      {"system.sysctl.defaults", :native, :system,
        %{
          "command" => "/usr/local/opnsense/scripts/system/sysctl_defaults.php",
          "type" => "script_output",

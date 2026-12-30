@@ -67,8 +67,8 @@ defmodule GaoSense.Configd.InspectionTest do
     alias GaoSense.Configd.ActionRegistry
 
     for {name, field, value, mode} <- [
-          {"interface.list.assign-opts", "cache_ttl", "30", :partial},
-          {"interface.routes.list", "parameters", "%s %s", :partial},
+          {"interface.list.assign-opts", "cache_ttl", "30", :native},
+          {"interface.routes.list", "parameters", "%s %s", :native},
           {"system.diag.disk", "command", "/bin/df -ahT --libxo json", :native}
         ] do
       %{options: opts, source: file} = ActionRegistry.lookup(name)

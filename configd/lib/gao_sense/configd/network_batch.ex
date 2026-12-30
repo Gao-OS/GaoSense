@@ -9,7 +9,7 @@ defmodule GaoSense.Configd.NetworkBatch do
   the caller can then compensate that prefix without touching later targets.
   """
 
-  alias GaoSense.Configd.{NetworkAdapter, NetworkXML}
+  alias GaoSense.Configd.{DeploymentOrder, NetworkAdapter, NetworkXML}
   alias NetworkAdapter.IPv6
   import Kernel, except: [apply: 2, apply: 3]
 
@@ -23,7 +23,8 @@ defmodule GaoSense.Configd.NetworkBatch do
 
   def prepare(adapter, inputs, xml) do
     with :ok <- check(inputs, &NetworkAdapter.valid_member?/1),
-         {:ok, ops} <- capture(bind(adapter, inputs), inputs),
+         {:ok, ordered} <- DeploymentOrder.network(inputs),
+         {:ok, ops} <- capture(bind(adapter, ordered), ordered),
          {:ok, next} <- edit(xml, ops) do
       {:ok, ops, next}
     end
@@ -51,7 +52,16 @@ defmodule GaoSense.Configd.NetworkBatch do
     with :ok <- validate(ops), do: NetworkXML.edit_batch(xml, ops)
   end
 
-  def validate(ops), do: check(ops, &valid_op?/1)
+  # Journal progress counts positions in the approved plan. Never sort a
+  # persisted array on recovery, even when only the prefix was attempted.
+  def validate(ops) do
+    with :ok <- check(ops, &valid_op?/1),
+         true <- Enum.all?(DeploymentOrder.dependencies(ops), &(&1.state == :ordered)) do
+      :ok
+    else
+      _ -> @invalid
+    end
+  end
 
   defp valid_op?(%{"action" => action} = op)
        when action in @vlans or action in @routes or

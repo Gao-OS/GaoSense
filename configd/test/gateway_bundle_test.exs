@@ -281,6 +281,50 @@ defmodule GaoSense.Configd.GatewayBundleTest do
     refute File.read!(ctx.path) =~ "2001:db8:6::53"
   end
 
+  test "unordered IPv6 and service requests approve and compensate the actual plan", ctx do
+    original = setup6(ctx)
+    pid = start(ctx)
+    sha = plan(pid, original)
+    unordered = input(%{network: [@route6, @gateway6], services: ~w(radvd kea6 unbound)})
+
+    assert {:ok, %{network: [@gateway6, @route6], profiles: profiles, steps: steps, sha256: ^sha}} =
+             Gateway.request(pid, ["bundle_plan", "0", unordered])
+
+    assert Enum.map(profiles, & &1.service) == @group
+
+    assert Enum.map(steps, & &1["id"]) ==
+             ~w(network/1 network/2 firewall service/unbound service/kea6 service/radvd publish)
+
+    assert Enum.at(steps, 1)["requires"] == ["network/1"]
+    assert Enum.at(steps, 2)["requires"] == ~w(network/1 network/2)
+    assert List.last(steps)["requires"] == ["service/radvd"]
+    refute_received {:apply, _}
+    assert {:ok, %{id: id}} = Gateway.request(pid, ["bundle_trial", "0", sha, unordered])
+    assert {:ok, :cancelled} = Gateway.request(pid, ["cancel", id])
+
+    assert Enum.map(1..5, fn _ ->
+             assert_received {:apply, name}
+             name
+           end) == ~w(route6-add firewall unbound kea6 radvd)
+
+    assert Enum.map(1..5, fn _ ->
+             assert_received {:undo, name}
+             name
+           end) == ~w(radvd kea6 unbound firewall route6-add)
+
+    assert File.read!(ctx.xml) == @xml6
+  end
+
+  test "an approval cannot move an independent network step or supply its own edges", ctx do
+    pid = start(ctx)
+    sha = plan(pid, input())
+    other = input(%{network: Enum.slide(@network, 0, -1)})
+    assert plan(pid, other) != sha
+    assert {:error, :stale_preview} = Gateway.request(pid, ["bundle_trial", "0", sha, other])
+    assert {:error, _} = Gateway.request(pid, ["bundle_plan", "0", input(%{steps: []})])
+    refute_received {:apply, _}
+  end
+
   test "a later network-only route cannot cover active PD space before any leases exist", ctx do
     setup6(ctx)
     pid = start(ctx)
@@ -302,7 +346,7 @@ defmodule GaoSense.Configd.GatewayBundleTest do
     pid = start(ctx)
 
     for bad <- [
-          input(%{services: ~w(unbound radvd kea6)}),
+          input(%{services: ~w(kea6 radvd kea6)}),
           input(%{services: ~w(unbound kea6)}),
           input(%{services: ~w(radvd)}),
           input(%{services: @group, network: [%{@gateway6 | "address" => "2001:db8:6::122"}]}),

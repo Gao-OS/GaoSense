@@ -10,6 +10,18 @@ defmodule GaoSense.Configd.Interfaces.Tables do
     _ -> {:error, :invalid_response}
   end
 
+  def multipath(rows) do
+    key = &{&1.proto, &1.destination}
+    groups = Enum.group_by(rows, key)
+
+    for row <- Enum.uniq_by(rows, key) do
+      case Map.fetch!(groups, key.(row)) do
+        [only] -> only
+        paths -> %{destination: row.destination, proto: row.proto, _children: paths}
+      end
+    end
+  end
+
   defp project(:ifstats, %{"statistics" => %{"interface" => rows}}) when is_list(rows) do
     # Only AF_LINK rows represent device totals. IPv4 and IPv6 address
     # rows can repeat those counters and must never be summed.
@@ -19,6 +31,10 @@ defmodule GaoSense.Configd.Interfaces.Tables do
 
         %{
           name: field(row["name"]),
+          index: String.to_integer(binary_part(link, 6, byte_size(link) - 7)),
+          mtu: optional_counter(row["mtu"]),
+          tx_drops:
+            optional_counter(row["dropped-output-packets"] || row["dropped-queue-packets"]),
           rx: counter(row["received-bytes"]),
           tx: counter(row["sent-bytes"]),
           rx_packets: counter(row["received-packets"]),
@@ -54,8 +70,9 @@ defmodule GaoSense.Configd.Interfaces.Tables do
   defp project(:arp, %{"arp" => arp}) do
     for row <- entries(arp, "arp-cache"), not flag(row, "incomplete") do
       %{
-        ip: field(row["ip-address"]),
-        mac: field(row["mac-address"]),
+        ip: address(row["ip-address"], 4),
+        mac: mac(row["mac-address"]),
+        type: if(row["type"], do: field(row["type"])),
         intf: field(row["interface"]),
         permanent: flag(row, "permanent"),
         expired: flag(row, "expired"),
@@ -68,8 +85,9 @@ defmodule GaoSense.Configd.Interfaces.Tables do
     for row <- entries(ndp, "neighbor-cache"),
         row["mac-address"] != "(incomplete)" and row["neighbor-state"] != "I" do
       %{
-        ip: field(row["address"]),
-        mac: field(row["mac-address"]),
+        ip: address(row["address"], 8),
+        mac: mac(row["mac-address"]),
+        state: if(row["neighbor-state"], do: field(row["neighbor-state"])),
         intf: field(row["interface"]),
         permanent: flag(row, "permanent")
       }
@@ -102,6 +120,23 @@ defmodule GaoSense.Configd.Interfaces.Tables do
   defp field(value) when is_binary(value) and byte_size(value) in 1..256 do
     true = String.printable?(value) and not String.contains?(value, ["\n", "\r", "\t"])
     value
+  end
+
+  defp address(raw, size) do
+    [value | zone] = String.split(field(raw), "%")
+
+    true =
+      zone == [] or
+        (size == 8 and length(zone) == 1 and Regex.match?(~r/\A[\w.-]{1,64}\z/, hd(zone)))
+
+    {:ok, ip} = :inet.parse_strict_address(String.to_charlist(value))
+    true = tuple_size(ip) == size
+    raw
+  end
+
+  defp mac(raw) do
+    true = Regex.match?(~r/\A[0-9a-f]{2}(?::[0-9a-f]{2}){5}\z/i, raw)
+    raw
   end
 
   defp counter(n) when is_integer(n) and n >= 0, do: n

@@ -26,6 +26,8 @@ dnsmasq --test --conf-file=/dnsmasq
 kea-dhcp4 -t /kea
 kea-dhcp6 -t /kea6
 radvd -c -C /radvd
+kea-dhcp6 -t /wan-kea6
+radvd -c -C /wan-radvd
 
 cat >/report <<'END'
 #!/bin/sh
@@ -103,6 +105,11 @@ kill "$dns" "$unb"
 wait "$dns"
 wait "$unb"
 
+# The second address was only for Dnsmasq. Give Kea a single raw DHCP
+# socket on this interface and let pending multicast traffic settle.
+ip addr del 192.168.1.2/24 dev vtnet0
+ip -6 addr del 2001:db8:1::2/64 dev vtnet0
+sleep 2
 kea-dhcp4 -c /kea &
 kea=$!
 sleep 2
@@ -111,7 +118,7 @@ kill "$kea"
 wait "$kea"
 # Check real RA flags, prefix and RDNSS on the receiving end of the veth.
 sleep 3
-echo 1 >/proc/sys/net/ipv6/conf/vtnet0/forwarding
+echo 1 >/proc/sys/net/ipv6/conf/all/forwarding
 check-ra &
 observer=$!
 sleep 1
@@ -137,4 +144,73 @@ echo "Kea DHCPv6 delegated prefix and lifetime passed: $(cat /tmp/pd)"
 kill "$kea6" "$ra"
 wait "$kea6"
 wait "$ra"
+
+# Change the delegated prefix on the same LAN. Serve a short-lived
+# gateway mapping and stateless DHCPv6 while the old prefix expires.
+read -r owner address </wan-dns
+[ "$owner $address" = "gw-vtnet0.pd.home.arpa. 2001:db8:41::1" ]
+ip -6 addr add "$address/64" dev vtnet0
+ip -6 addr add 2001:db8:31::1/64 dev vtnet0
+cat >/wan-unbound.conf <<END
+server:
+    username: ""
+    chroot: ""
+    directory: "/tmp"
+    pidfile: "/run/wan-unbound.pid"
+    use-syslog: no
+    interface: $address
+    access-control: 2001:db8::/32 allow
+    module-config: "iterator"
+    local-zone: "pd.home.arpa." static
+remote-control:
+    control-enable: yes
+    control-interface: /run/unbound.ctl
+    control-use-cert: no
+END
+control() {
+    unbound-control -c /wan-unbound.conf "$@"
+}
+unbound-checkconf /wan-unbound.conf
+sleep 3
+unbound -d -c /wan-unbound.conf &
+unb=$!
+sleep 1
+control local_data "$owner 20 IN AAAA $address"
+control list_local_data >/tmp/records
+awk -v n="$owner" -v a="$address" '$1==n && $2==20 && $3=="IN" && $4=="AAAA" && $5==a {hit++} END {exit hit!=1}' /tmp/records
+nslookup -type=AAAA -retry=2 -timeout=2 "$owner" "$address" >/tmp/answer
+cat /tmp/answer
+grep -Fxq "Address: $address" /tmp/answer
+
+rm /tmp/check-ra.ready
+check-ra wan &
+observer=$!
+sleep 1
+[ -f /tmp/check-ra.ready ]
+radvd -n -m stderr -C /wan-radvd -p /run/radvd.pid &
+ra=$!
+# Debian Kea confines control sockets to /run/kea.
+chmod 750 /run/kea
+sed 's|/var/run/kea/|/run/kea/|g' /wan-kea6 >/wan-kea6.debian
+kea-dhcp6 -c /wan-kea6.debian &
+kea6=$!
+sleep 3
+wait "$observer"
+# BusyBox may skip the lease callback after a stateless exchange.
+# Match the request and reply on the guest client interface itself.
+check-ra dhcp6 &
+observer=$!
+sleep 1
+[ -f /tmp/check-dhcp6.ready ]
+udhcpc6 -i veth0 -l -r no -q -t 3 -T 2 -n -O 23 -s /bin/true
+wait "$observer"
+kill "$kea6" "$ra"
+wait "$kea6"
+wait "$ra"
+control local_data_remove "$owner"
+control list_local_data >/tmp/records
+if grep -Fq "$owner" /tmp/records; then exit 1; fi
+control stop
+wait "$unb"
+echo 'WAN Unbound AAAA add, query and removal passed'
 echo 'GaoSense profile packet trial passed'

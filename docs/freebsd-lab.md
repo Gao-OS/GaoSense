@@ -29,8 +29,10 @@ exercise TCP only. No Phoenix service or TLS negotiation is involved.
 The [native plugin check](../test/freebsd/gateway_checks.sh) runs a
 [DHCPv6 responder](../test/freebsd/wan_peer.exs) on the opposite end of an
 isolated epair. It checks the multicast Solicit and Request, two Renew
-exchanges, installation and replacement of a finite /64, withdrawal and
-an unchanged XML digest. The [managed PF test](../test/freebsd/pf_preview.sh)
+exchanges, installation and replacement of two finite /64s, deprecation
+and withdrawal on both ports and an unchanged XML digest. The separate
+[packet lab](../test/profiles) exercises dynamic DNS and DHCPv6 replies
+and observes router advertisements on a guest link. The [managed PF test](../test/freebsd/pf_preview.sh)
 saves a separate alias library and checks that a linked port changes
 only during its approved trial and returns to the original on cancellation.
 

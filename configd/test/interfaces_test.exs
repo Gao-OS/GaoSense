@@ -45,7 +45,10 @@ defmodule GaoSense.Configd.InterfacesTest do
   end
 
   defp response(key, data) do
-    fn ^key -> {:ok, JSON.encode!(data)} end
+    fn
+      ^key -> {:ok, JSON.encode!(data)}
+      :oui -> {:error, :unavailable}
+    end
   end
 
   test "interface details preserve all addresses, family, subnet and administrative state" do
@@ -105,7 +108,7 @@ defmodule GaoSense.Configd.InterfacesTest do
         }
       })
 
-    assert {:ok, [%{name: "igb0", rx: 10, tx: 20, tx_errors: 2, rx_drops: 4} = row]} =
+    assert {:ok, [%{name: "igb0", index: 1, rx: 10, tx: 20, tx_errors: 2, rx_drops: 4} = row]} =
              invoke("list.stats", ["wan"], read)
 
     assert {:ok, %{time: time, interfaces: traffic}} = invoke("show.traffic", [], read)
@@ -160,6 +163,11 @@ defmodule GaoSense.Configd.InterfacesTest do
               %{proto: "ipv4", destination: "default", gateway: "192.0.2.2"},
               %{proto: "ipv6", destination: "default", gateway: "fe80::1%igb0"}
             ]} = invoke("routes.list", ["-n"], read)
+
+    assert {:ok, [%{proto: "ipv4", _children: [_, _]}, %{proto: "ipv6", gateway: "fe80::1%igb0"}]} =
+             invoke("routes.list", [], read)
+
+    assert {:ok, [_, _, _]} = invoke("routes.list", ["-n", "json"], read)
   end
 
   test "ARP and NDP include only complete neighbors and never consult DNS or DHCP" do
@@ -219,7 +227,7 @@ defmodule GaoSense.Configd.InterfacesTest do
 
   test "unsupported parameters never reach a probe" do
     for {action, bad} <- [
-          {"list.arp", ["json", "-r"]},
+          {"list.arp", ["json", "-rr"]},
           {"list.ndp", ["-d"]},
           {"routes.list", ["host"]},
           {"list.stats", ["-n"]},

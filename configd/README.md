@@ -21,33 +21,33 @@ kernel data or legacy output compatibility.
 | --- | --- |
 | `system.overview` | Independent of import. CPU usage over 200 ms, CPU count, memory totals, FreeBSD release and uptime |
 | `system.status` | Disk-space severity for the root mount only. Uses the OPNsense warning and critical thresholds. Other alert providers stay with OPNsense. |
-| `system.sysctl.defaults` | 55 literal numeric defaults shared by the pinned snapshots. Omits three settings dependent on live XML. |
+| `system.sysctl.defaults` | 58 defaults including IPv6 and shared forwarding flags from the validated import. |
 | `openssh.query` | Five lists from the local SSH client, covering key exchange, MACs, ciphers, keys and key signatures |
 | `system.diag.disk`, `system.show.swapinfo`, `system.show.vmstat_mem` | Mounted filesystem usage, swap devices and allocator or zone data from fixed FreeBSD probes |
 | `system.cpu.stream` | No argument or `1`. Returns one CPU sample over one second. No open stream. |
-| `system.sysctl.values`, `system.sysctl.gather` | Select a comma-separated subset of the 11 [permitted fields](lib/gao_sense/configd/system_info.ex), or gather all 11 with no arguments |
-| `system.list.shells`, `system.list.locales`, `system.list.timezones` | Login shells, 26.7 locale IDs with English display names, or installed regional time zones |
+| `system.sysctl.values`, `system.sysctl.gather` | Select a comma-separated subset of 69 [permitted fields](lib/gao_sense/configd/system_info.ex), or gather installed fields with descriptions and access modes |
+| `system.list.shells`, `system.list.locales`, `system.list.timezones` | Login shells, 26.7 locale IDs with English display names, or installed regional time zones plus Etc entries |
 | `system.openssl.version`, `system.ssl.ciphers`, `system.ssl.ciphers-keyval`, `system.tls.groups` | Installed OpenSSL version, cipher IDs, properties and locally installed RFC labels, cipher names with optional `TLSv1.3` or `pre-TLSv1.3` selection, or the seven core groups plus local EC curves |
 | `interface.show.interfaces`, `interface.show.memory`, `system.show.mbuf` | Sampled RX/TX bytes per link and network buffer counts |
-| `interface.address`, `interface.list.ifconfig`, `interface.list.stats` | Optional kernel interface name or imported logical ID. Address defaults to configured assignments. |
-| `interface.routes.list`, `interface.list.arp`, `interface.list.ndp` | Local numeric tables. Optional `-n` for routes or `json` for neighbors. No reverse lookups. |
+| `interface.address`, `interface.list.ifconfig`, `interface.list.stats` | Optional kernel interface name or imported logical ID. Address defaults to configured assignments. Includes flags, primary addresses, peer and broadcast metadata, link index and counters. |
+| `interface.routes.list`, `interface.list.arp`, `interface.list.ndp` | Group multipath routes by family and destination. Pass `-n` or `json` for flat routes. Neighbors include local vendor data. ARP `-r` resolves static hosts only. |
 | `interface.show.traffic`, `interface.show.protocol` | Current counters for enabled, mapped interfaces and numeric protocol statistics |
-| `interface.list.assign-opts`, `interface.list.media-opts` | Local MAC, carrier and administrative state for hardware candidates, or kernel media options. The candidate list omits plugin-specific eligibility. |
+| `interface.list.assign-opts`, `interface.list.media-opts` | Local hardware and virtual candidates, current assignments and carrier state excluding LAGG members, or kernel media options. |
 | `interface.list.wlan-adapters`, `interface.wlan.regdomain` | Wireless adapter names or regulatory data selected by `country` or `domain` |
-| `interface.show.netisr`, `interface.show.carp` | Network queues and dispatch counters, or CARP module presence and kernel settings |
+| `interface.show.netisr`, `interface.show.carp` | Network queues and dispatch counters, or CARP module presence, demotion, imported VIP count and maintenance state |
 | `interface.stream.traffic` | One interval of deltas for enabled assignments, including counter reset detection. Accepts no argument or `1`. |
-| `interface.show.sockets`, `interface.dump.sockstat` | Protocol counts limited to visible kernel sockets or descriptors. Peer addresses, ports and processes are omitted. |
-| `interface.settings.gen_duid` | Preview DUIDs for a local MAC or an IPv4 neighbor already in the ARP table. No client file is installed. |
+| `interface.show.sockets`, `interface.dump.sockstat` | Per-row protocol, state and queue telemetry for visible kernel sockets or descriptors. Peer addresses, ports and processes are omitted. |
+| `interface.settings.gen_duid` | Generate four DUID forms using an unambiguous ARP match or a local MAC on a miss. No client file is installed. |
 | `services.list` | Independent of import. Discover installed programs from the fixed registry. Operations describe capabilities, subject to definition checks. |
-| `*.status` for eight [registered names](../docs/action-migration.md#native-140) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
+| `*.status` for eight [registered names](../docs/action-migration.md#native-160) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
 | `captiveportal.status`, `ipsec.status`, `netflow.aggregate.status`, `radvd.status`, `unbound.status` | Check the service PID and kernel process name. Missing processes under restricted visibility return unknown. The listener never opens Unbound's control channel. |
 | `ntpd.status`, `health.fetch NAME`, `ids.list.alertlogs` | Numeric NTP peer view, an hour of RRD averages for one exact report name, or file sizes and timestamps for Suricata alert logs. No alert contents. |
 | `firmware.local`, `firmware.health` | Local package metadata, or installed core version comparison and package locks. No update or integrity scan. |
 | `firmware.status`, `firmware.log.show`, `firmware.running` | Recognized event types only from the progress or retained log, or observed descriptor count. Under restricted visibility, no visible descriptor means an unknown busy flag (`null`). |
 | `interface.show.top [LIST]` | Rank up to 20 mapped interfaces by combined RX/TX byte deltas over one second. Optional comma-separated logical IDs or device names. No packet inspection or host rankings. |
 | `configd.environment` | Recognized locale values only (`LANG`, `LC_ALL`, `LC_CTYPE`) |
-| `system.ha.options`, `system.trust.ext_sources` | Nine core sync options shared by both baselines, or local certificate source IDs. No plugin evaluation or access to external locations. |
-| `syslog.list.applications` | Facilities and literal program names in the installed local Syslog templates |
+| `system.ha.options`, `system.trust.ext_sources` | 32 core sync options plus OpenDNS when installed, or local certificate source IDs. No plugin evaluation or access to external locations. |
+| `syslog.list.applications` | Core plugin facilities and additional literal programs from installed Syslog templates |
 | `ids.list.installablerulesets` | Installable rule filenames, property names and source manifests in the installed IDS metadata. No download. |
 | `firmware.product`, `firmware.changelog.current`, `firmware.changelog.latest`, `firmware.changelog.list`, `firmware.changelog.date VERSION` | Public product and release metadata. Also available via the local CLI. |
 | `firmware.changelog.text VERSION`, `firmware.changelog.html VERSION` | Indexed installed release documents returned as data only. Escape HTML if displaying the result. |
@@ -59,12 +59,15 @@ kernel data or legacy output compatibility.
 | [Passive reports](lib/gao_sense/configd/passive.ex) | Twenty local reads also run under Configd. Kea uses readable memfile CSVs, never the control socket. Dnsmasq returns only expiry and address. Job, NAT, PF, IDS, portal and NetFlow summaries require access under the daemon UID. A private or missing source returns unavailable. Keep the original permissions. |
 | `health.list`, `system.list.nameservers` | Installed RRD names and topics or numeric resolver addresses from resolv.conf. No report data, gateway mapping or search domains. |
 | `zfs.snapshot.supported`, `system.sensors` | Root filesystem ZFS support or sorted temperature sensor names. Also available through the operator CLI. |
-| `configd.lookup`, `configd.actions` | Look up a dotted or space-separated name, or list the sanitized catalog with no argument or `json` |
+| `configd.lookup`, `configd.actions` | Look up a dotted or space-separated name, or list the sanitized catalog including labels and support mode with no argument or `json` |
 | `dnsmasq.list.dhcp_options`, `dnsmasq.list.dhcp_options6`, `kea.list.dhcp_options`, `kea.list.dhcp_options6` | Installed IANA DHCP option catalogs for IPv4 and IPv6. Dnsmasq also merges its own help output. |
-| `hostwatch.dump`, `hostwatch.dump_full` | Current passive ARP/NDP neighbors. The full view also adds vendor names. No archived discovery data. |
+| `hostwatch.dump`, `hostwatch.dump_full` | Read-only Hostwatch discovery or current ARP/NDP neighbors when disabled. Full rows include vendor and discovery timestamps when available. |
 | `filter.list.diverts`, `filter.geoip.stats` | Divert targets or GeoIP counts with optional timestamp and CSV basenames |
 | `interface.capture.macinfo`, `interface.list.macdb` | Local neighbor and vendor lookup, or the sorted MAC vendor index in pages of 100. Pass `next` as a decimal offset and restart if `sha256` changes between pages. |
 | `template.list`, `template.reload`, `template.cleanup` | List supported namespaces, stage an EEx preview or remove one private preview. |
+
+See [native read contracts](../docs/native-reads.md) for the import upgrade,
+source selection and visibility limits.
 
 The [registry](../lib/gao_sense/configd/action_registry.ex) fixes the set
 of handlers at compilation. OPNsense command strings are comparison data
@@ -286,6 +289,8 @@ handles 15 of these operations. Only `system.clear.log` accepts an argument.
 These 15 [local impact reviews](lib/gao_sense/configd/impact_review.ex)
 are included. Each argument is a single string. The session results exclude
 client identities. They do not issue changes, grant access or terminate sessions.
+The root watchdog also checks the two `plugins.configure` contracts
+before deploying [dynamic WAN services](../docs/wan-services.md).
 
 | Action | Input and impact |
 | --- | --- |

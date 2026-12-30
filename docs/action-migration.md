@@ -4,10 +4,10 @@
 
 | Topic | Native | Partial | Local CLI | Catalog only | Total |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **Total** | 140 | 29 | 181 | 16 | 366 |
+| **Total** | 160 | 9 | 181 | 16 | 366 |
 | auth | 0 | 0 | 6 | 0 | 6 |
 | captiveportal | 3 | 0 | 6 | 1 | 10 |
-| configd | 1 | 2 | 0 | 0 | 3 |
+| configd | 2 | 1 | 0 | 0 | 3 |
 | cron | 0 | 0 | 1 | 0 | 1 |
 | dhcrelay | 0 | 0 | 1 | 0 | 1 |
 | dns | 0 | 0 | 2 | 0 | 2 |
@@ -15,9 +15,9 @@
 | filter | 21 | 0 | 12 | 2 | 35 |
 | firmware | 20 | 0 | 19 | 4 | 43 |
 | health | 2 | 0 | 1 | 0 | 3 |
-| hostwatch | 1 | 2 | 3 | 0 | 6 |
+| hostwatch | 3 | 0 | 3 | 0 | 6 |
 | ids | 7 | 0 | 7 | 0 | 14 |
-| interface | 16 | 13 | 39 | 2 | 70 |
+| interface | 27 | 2 | 39 | 2 | 70 |
 | ipfw | 0 | 0 | 2 | 0 | 2 |
 | ipsec | 8 | 0 | 8 | 0 | 16 |
 | kea | 5 | 0 | 4 | 0 | 9 |
@@ -29,8 +29,8 @@
 | plugins | 0 | 0 | 2 | 0 | 2 |
 | radvd | 1 | 0 | 4 | 0 | 5 |
 | shaper | 1 | 0 | 1 | 0 | 2 |
-| syslog | 2 | 1 | 6 | 0 | 9 |
-| system | 16 | 8 | 10 | 4 | 38 |
+| syslog | 3 | 0 | 6 | 0 | 9 |
+| system | 21 | 3 | 10 | 4 | 38 |
 | template | 0 | 3 | 0 | 0 | 3 |
 | unbound | 13 | 0 | 8 | 0 | 21 |
 | webgui | 0 | 0 | 1 | 0 | 1 |
@@ -44,16 +44,17 @@
   Missing or private data is unavailable. The ordinary listener never opens Kea control sockets.
   A private Kea data directory, an ongoing lease file cleanup or multiple providers can prevent the
   offline read. Leave its permissions unchanged. Use the operator command for a live query.
-  Of the 140 native handlers, 89 use ordinary local sources, including three offline firmware
+  Of the 160 native handlers, 109 use ordinary local sources, including three offline firmware
   checks against the last package plan and a local license lookup. The other 51 require a recent report.
   Their original CLI reads still work independently. The complete MAC vendor index uses
   deterministic pages with a file digest. TLS catalogs include cipher properties, installed
   RFC labels and the stock group list. GeoIP reports include source filenames and a timestamp when present.
+  [Native read contracts](native-reads.md) cover the pinned HA and Syslog catalogs, configuration-derived
+  defaults, typed sysctl metadata, passive discovery, interface state and redacted sockets.
 - **Partial** supports a subset of the arguments, output or effects. Template reload and cleanup affect private previews.
-  Hostwatch uses current ARP and NDP entries.
-  System alerts cover root disk space. Sysctl defaults exclude values derived from configuration.
+  System alerts cover root disk space. CPU streaming returns one interval.
   Traffic ranks interfaces over one interval. Environment reads expose locale settings only.
-  HA, trust and Syslog catalogs use core options, source IDs and literal program names.
+  Trust source discovery exposes source IDs only.
 - **Local CLI** requires matching definitions and privileged execution. Includes firewall, interface and DNS reads,
   gateway trials and service operations. The dedicated edit socket can also request selected service operations.
   Kea lease reads return address metadata only. DNS queries use the system resolver for A and AAAA records.
@@ -63,7 +64,8 @@
   Bridge, LAGG, VIP and RA also gate selected live operations through the watchdog.
   Loopback supports [runtime repair](../opnsense/sysutils/gaosense#review-and-repair-a-missing-resource)
   of one missing unassigned device. Alias refresh and new IPv6 events also gate
-  managed PF and WAN changes. The seven overlaps count once each.
+  managed PF and WAN changes. DNS and DHCP configuration definitions gate the WAN service transaction.
+  Each of these 9 definitions counts once.
   The [maintenance tools](../configd#maintenance-previews) add 112 previews covering packages, storage, PF, ARP, VPN, SSH, accounts, data retention and DHCP.
   Local change previews also cover DNS, link events, pending assignments, diagnostic jobs, NetFlow,
   alias refreshes, shaping, CARP, HA synchronization, Unbound, Web GUI restart and trust stores.
@@ -151,8 +153,8 @@ WireGuard restart, IDS update, IDS reload and portal session restriction changes
 The two-argument route deletion definition has its own strict match and the same watchdog constraints.
 
 Of 366 baseline definitions, 350 have a handler. The 181 local entries include 43 service operations,
-4 reads, 127 CLI previews and 7 gateway operations. 6 preview definitions also check live operations.
-These cover bridge, LAGG, VIP, router advertisements, WAN prefix changes and managed alias updates.
+4 reads, 127 CLI previews and 7 gateway operations. 9 preview definitions also check live operations.
+These cover bridge, LAGG, VIP, router advertisements, loopback repair, WAN prefix changes, managed alias updates and WAN DNS and DHCP service changes.
 Each name appears once. Separate GaoSense operations such as system overview, service discovery,
 configuration trials and offline XML edits contribute zero to these totals.
 
@@ -160,17 +162,17 @@ See the [execution contract](../configd#migration-boundary) and [operator guide]
 Regenerate from `configd/` with `mix run --no-start ../test/action_report.exs --write /path/to/core/src/opnsense/service/conf/actions.d`.
 CI verifies this report against the pinned checkout.
 
-## Native (140)
+## Native (160)
 
 - **captiveportal** `captiveportal.fetch_template`, `captiveportal.list_clients`, `captiveportal.status`
-- **configd** `configd.lookup`
+- **configd** `configd.actions`, `configd.lookup`
 - **dnsmasq** `dnsmasq.list.dhcp_options`, `dnsmasq.list.dhcp_options6`, `dnsmasq.list.leases`, `dnsmasq.status`
 - **filter** `filter.diag.info`, `filter.diag.state_size`, `filter.diag.table_size`, `filter.diag.top`, `filter.find_table_references`, `filter.geoip.stats`, `filter.list.automatic_destination_nat`, `filter.list.automatic_source_nat`, `filter.list.diverts`, `filter.list.legacy_outbound_nat`, `filter.list.legacy_rules`, `filter.list.non_mvc_rules`, `filter.list.osfp`, `filter.list.pfsync`, `filter.list.rule_ids`, `filter.list.states`, `filter.list.table`, `filter.list.tables`, `filter.read.log`, `filter.rule.stats`, `filter.stream.log`
 - **firmware** `firmware.changelog.current`, `firmware.changelog.date`, `firmware.changelog.html`, `firmware.changelog.latest`, `firmware.changelog.list`, `firmware.changelog.text`, `firmware.check`, `firmware.connection`, `firmware.details`, `firmware.health`, `firmware.license`, `firmware.local`, `firmware.log.show`, `firmware.plugin`, `firmware.probe`, `firmware.product`, `firmware.remote`, `firmware.running`, `firmware.status`, `firmware.tiers`
 - **health** `health.fetch`, `health.list`
-- **hostwatch** `hostwatch.status`
+- **hostwatch** `hostwatch.dump`, `hostwatch.dump_full`, `hostwatch.status`
 - **ids** `ids.list.alertlogs`, `ids.list.installablerulesets`, `ids.list.rulemetadata`, `ids.list.rules`, `ids.query.alerts`, `ids.query.rules`, `ids.status`
-- **interface** `interface.capture.list`, `interface.capture.macinfo`, `interface.gateways.list`, `interface.gateways.status`, `interface.list.macdb`, `interface.list.media-opts`, `interface.list.wlan-adapters`, `interface.ping.list`, `interface.ping.view`, `interface.show.bpf`, `interface.show.interfaces`, `interface.show.memory`, `interface.show.netisr`, `interface.show.protocol`, `interface.show.traffic`, `interface.wlan.regdomain`
+- **interface** `interface.address`, `interface.capture.list`, `interface.capture.macinfo`, `interface.dump.sockstat`, `interface.gateways.list`, `interface.gateways.status`, `interface.list.arp`, `interface.list.assign-opts`, `interface.list.ifconfig`, `interface.list.macdb`, `interface.list.media-opts`, `interface.list.ndp`, `interface.list.stats`, `interface.list.wlan-adapters`, `interface.ping.list`, `interface.ping.view`, `interface.routes.list`, `interface.settings.gen_duid`, `interface.show.bpf`, `interface.show.carp`, `interface.show.interfaces`, `interface.show.memory`, `interface.show.netisr`, `interface.show.protocol`, `interface.show.sockets`, `interface.show.traffic`, `interface.wlan.regdomain`
 - **ipsec** `ipsec.get.swanctl`, `ipsec.list.leases`, `ipsec.list.legacy_vti`, `ipsec.list.pools`, `ipsec.list.sad`, `ipsec.list.spd`, `ipsec.list.status`, `ipsec.status`
 - **kea** `kea.list.dhcp_options`, `kea.list.dhcp_options6`, `kea.list.leases4`, `kea.list.leases6`, `kea.status`
 - **monit** `monit.check`, `monit.fetch`, `monit.status`
@@ -180,19 +182,17 @@ CI verifies this report against the pinned checkout.
 - **openvpn** `openvpn.connections`
 - **radvd** `radvd.status`
 - **shaper** `shaper.stats`
-- **syslog** `syslog.stats`, `syslog.status`
-- **system** `system.diag.activity`, `system.diag.disk`, `system.diag.log`, `system.diag.log_live`, `system.diag.log_stream`, `system.list.locales`, `system.list.nameservers`, `system.list.shells`, `system.openssl.version`, `system.sensors`, `system.show.mbuf`, `system.show.swapinfo`, `system.show.vmstat_mem`, `system.ssl.ciphers`, `system.ssl.ciphers-keyval`, `system.tls.groups`
+- **syslog** `syslog.list.applications`, `syslog.stats`, `syslog.status`
+- **system** `system.diag.activity`, `system.diag.disk`, `system.diag.log`, `system.diag.log_live`, `system.diag.log_stream`, `system.ha.options`, `system.list.locales`, `system.list.nameservers`, `system.list.shells`, `system.list.timezones`, `system.openssl.version`, `system.sensors`, `system.show.mbuf`, `system.show.swapinfo`, `system.show.vmstat_mem`, `system.ssl.ciphers`, `system.ssl.ciphers-keyval`, `system.sysctl.defaults`, `system.sysctl.gather`, `system.sysctl.values`, `system.tls.groups`
 - **unbound** `unbound.check`, `unbound.dumpcache`, `unbound.dumpinfra`, `unbound.listinsecure`, `unbound.listlocaldata`, `unbound.listlocalzones`, `unbound.qstats.clients`, `unbound.qstats.details`, `unbound.qstats.query`, `unbound.qstats.rolling`, `unbound.qstats.totals`, `unbound.stats`, `unbound.status`
 - **wireguard** `wireguard.show`, `wireguard.showconf`, `wireguard.showhandshake`
 - **zfs** `zfs.snapshot.list`, `zfs.snapshot.supported`
 
-## Partial (29)
+## Partial (9)
 
-- **configd** `configd.actions`, `configd.environment`
-- **hostwatch** `hostwatch.dump`, `hostwatch.dump_full`
-- **interface** `interface.address`, `interface.dump.sockstat`, `interface.list.arp`, `interface.list.assign-opts`, `interface.list.ifconfig`, `interface.list.ndp`, `interface.list.stats`, `interface.routes.list`, `interface.settings.gen_duid`, `interface.show.carp`, `interface.show.sockets`, `interface.show.top`, `interface.stream.traffic`
-- **syslog** `syslog.list.applications`
-- **system** `system.cpu.stream`, `system.ha.options`, `system.list.timezones`, `system.status`, `system.sysctl.defaults`, `system.sysctl.gather`, `system.sysctl.values`, `system.trust.ext_sources`
+- **configd** `configd.environment`
+- **interface** `interface.show.top`, `interface.stream.traffic`
+- **system** `system.cpu.stream`, `system.status`, `system.trust.ext_sources`
 - **template** `template.cleanup`, `template.list`, `template.reload`
 
 ## Local CLI (181)

@@ -60,3 +60,22 @@ for {name, params} <- [
   {:ok, %{content: content}} = ServiceProfile.render(name, JSON.encode!(params), xml)
   File.write!(Path.join(dir, name), content)
 end
+
+# Runtime plan just after a WAN prefix change. The previous LAN prefix
+# can still carry existing connections during the retirement interval.
+at = 1_800_000_000
+
+active = %{
+  "dev" => "vtnet0",
+  "mac" => "02:00:00:00:00:01",
+  "address" => "2001:db8:41::1",
+  "preferred" => at + 210,
+  "expires" => at + 300
+}
+
+retired = %{active | "address" => "2001:db8:31::1", "preferred" => at, "expires" => at + 180}
+wan = GaoSense.Configd.WanServicePlan.render([at, [active], [retired]])
+File.write!(Path.join(dir, "wan-kea6"), wan["kea6"])
+File.write!(Path.join(dir, "wan-radvd"), wan["radvd"])
+[{owner, ip}] = Map.to_list(wan["unbound"])
+File.write!(Path.join(dir, "wan-dns"), "#{owner} #{ip}\n")

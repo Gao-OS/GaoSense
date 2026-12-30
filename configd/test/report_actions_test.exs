@@ -78,6 +78,9 @@ defmodule GaoSense.Configd.ReportActionsTest do
       {:locale, "LC_ALL"} ->
         nil
 
+      :opendns ->
+        false
+
       :trust_sources ->
         [
           {"corp.conf", "[location]\nbase=/private\npattern=private\n"},
@@ -101,8 +104,12 @@ defmodule GaoSense.Configd.ReportActionsTest do
 
     assert {:ok, ["corp"]} = CatalogRead.invoke("system.trust.ext_sources", [], read)
 
-    assert {:ok, [%{facility: "pf", program: "filterlog"}]} =
-             CatalogRead.invoke("syslog.list.applications", [], read)
+    assert {:ok, programs} = CatalogRead.invoke("syslog.list.applications", [], read)
+
+    assert [%{facility: "filter", program: "filterlog"}] =
+             Enum.filter(programs, &(&1.program == "filterlog"))
+
+    assert %{facility: "kea", program: "kea-dhcp-ddns"} in programs
 
     assert {:ok, product} = CatalogRead.invoke("firmware.product", [], read)
     assert product == %{"product_version" => "26.7.1_2"}

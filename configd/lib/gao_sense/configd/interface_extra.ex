@@ -45,16 +45,24 @@ defmodule GaoSense.Configd.InterfaceExtra do
     _ -> {:error, :invalid_response}
   end
 
-  defp dispatch(name, [], sample, _, read, _) when is_map_key(@sources, name) do
+  defp dispatch("interface.dump.sockstat", [], sample, _, read, _) do
+    with {:ok, data} <- read.(:sockstat),
+         {:ok, queues} <- read.(:listen_queues) do
+      {:ok, Counters.sockets(:sockstat, data, sample.visibility, queues)}
+    end
+  end
+
+  defp dispatch(name, [], sample, config, read, _) when is_map_key(@sources, name) do
     key = Map.fetch!(@sources, name)
 
     with {:ok, data} <- read.(key) do
       value =
         case key do
-          :media when name == "interface.list.assign-opts" -> hardware(data)
+          :media when name == "interface.list.assign-opts" -> assignments(data, config)
           :media -> media(data)
           :wlan -> adapters(data)
-          :carp -> carp(data)
+          :carp -> carp(data, config)
+          :sockets -> Counters.sockets(:sockets, data, sample.visibility, nil)
           key -> Counters.parse(key, data, sample.visibility)
         end
 
@@ -96,7 +104,7 @@ defmodule GaoSense.Configd.InterfaceExtra do
     end
   end
 
-  # Preview only. No client DUID or dhcp6c state files are read or installed.
+  # Generation is a pure read contract. No dhcp6c state is installed.
   defp dispatch("interface.settings.gen_duid", [], _, config, read, _) do
     with {:ok, data} <- read.(:media) do
       devices = hardware(data)
@@ -108,10 +116,11 @@ defmodule GaoSense.Configd.InterfaceExtra do
 
   defp dispatch("interface.settings.gen_duid", [ip], sample, config, read, _) do
     with {:ok, _} <- :inet.parse_ipv4strict_address(String.to_charlist(ip)),
-         {:ok, entries} <- Interfaces.invoke("interface.list.arp", [], sample, config, read) do
+         {:ok, entries} <- Interfaces.numeric_neighbors(:arp, read) do
       # Duplicate addresses on separate interfaces are ambiguous.
       case Enum.uniq(for %{ip: ^ip, mac: mac} <- entries, do: mac) do
         [mac] -> duid(mac)
+        [] -> dispatch("interface.settings.gen_duid", [], sample, config, read, nil)
         _ -> {:error, :unavailable}
       end
     else
@@ -160,6 +169,53 @@ defmodule GaoSense.Configd.InterfaceExtra do
     rows
   end
 
+  # Runtime virtual interfaces can lack link-layer addresses. Members of a
+  # link aggregation are reserved even when visible as ordinary Ethernet NICs.
+  defp assignments(data, config) do
+    devices = hardware(data)
+
+    excluded =
+      for [_, member] <- Regex.scan(~r/^\tlaggport:\s+([a-zA-Z0-9_.-]{1,63})\s/m, data),
+          do: member
+
+    assigned = Map.new(config.interfaces, &{&1.device, &1.id})
+
+    for [_, name, flags, lines] <- blocks(data),
+        name not in excluded,
+        name != "lo0",
+        group = category(name, lines),
+        group != "hardware" or Map.has_key?(devices, name),
+        into: %{} do
+      observed =
+        Map.get(devices, name, %{
+          mac: nil,
+          status: "unknown",
+          up: Regex.match?(~r/(?:<|,)UP(?:,|>)/, flags)
+        })
+
+      {name, Map.merge(observed, %{group: group, assigned: assigned[name]})}
+    end
+  end
+
+  defp category(name, lines) do
+    cond do
+      String.contains?(lines, "\tvlan: ") ->
+        "vlan"
+
+      String.contains?(lines, "\tlaggproto ") ->
+        "lagg"
+
+      true ->
+        case Regex.run(
+               ~r/\A(bridge|lagg|vlan|gif|gre|vxlan|lo|tun|tap|wg|pppoe|wlan|ovpns|ovpnc|ipsec|vtnet_vlan)\d+\z/,
+               name
+             ) do
+          [_, type] -> type
+          _ -> "hardware"
+        end
+    end
+  end
+
   defp hardware(data) do
     for [_, name, flags, lines] <- blocks(data),
         [_, mac] <- Regex.scan(~r/^\tether (\S+)/m, lines),
@@ -194,6 +250,28 @@ defmodule GaoSense.Configd.InterfaceExtra do
       true = Regex.match?(~r/\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}\z/, name)
       {name, name}
     end)
+  end
+
+  defp carp(data, config) do
+    state = carp(data)
+
+    case config do
+      %{read_options: %{maintenance: maintenance, carp_vips: count}} ->
+        status =
+          cond do
+            not state.available -> :unavailable
+            not maintenance and state.demotion != 0 -> :demoted
+            count == 0 -> :unconfigured
+            maintenance -> :maintenance
+            not state.allow -> :disabled
+            true -> :enabled
+          end
+
+        Map.merge(state, %{maintenance: maintenance, carp_vips: count, status: status})
+
+      _ ->
+        state
+    end
   end
 
   defp carp(data) do

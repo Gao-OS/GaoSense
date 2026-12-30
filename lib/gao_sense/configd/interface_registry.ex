@@ -6,15 +6,15 @@ defmodule GaoSense.Configd.InterfaceRegistry do
   @wlan ~S[sysctl -n net.wlan.devices | jq -R 'split(" ") | map({key: ., value: .}) | from_entries']
 
   @actions [
-    {"list.assign-opts", :partial, @scripts <> "list_assign_options.php", ""},
+    {"list.assign-opts", :native, @scripts <> "list_assign_options.php", ""},
     {"list.media-opts", :native, @scripts <> "list_mediaopts.php", ""},
     {"list.wlan-adapters", :native, @wlan, ""},
     {"wlan.regdomain", :native, @scripts <> "list_regdomain.py", "%s"},
-    {"settings.gen_duid", :partial, @scripts <> "gen_duid.php", "%s"},
+    {"settings.gen_duid", :native, @scripts <> "gen_duid.php", "%s"},
     {"stream.traffic", :partial, @scripts <> "traffic_stats.php", "%s"},
-    {"show.carp", :partial, @scripts <> "carp_global_status.php", ""},
-    {"show.sockets", :partial, "/usr/bin/netstat -a -n -W -R -x --libxo json", ""},
-    {"dump.sockstat", :partial, @scripts <> "list_sockstat.py", ""},
+    {"show.carp", :native, @scripts <> "carp_global_status.php", ""},
+    {"show.sockets", :native, "/usr/bin/netstat -a -n -W -R -x --libxo json", ""},
+    {"dump.sockstat", :native, @scripts <> "list_sockstat.py", ""},
     {"show.bpf", :native, "/usr/bin/netstat -B --libxo json", ""},
     {"show.netisr", :native, "/usr/bin/netstat -Q --libxo json", ""}
   ]

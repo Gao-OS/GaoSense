@@ -18,6 +18,8 @@ defmodule GaoSenseWeb.NativePanel do
     "interface.wlan.regdomain" => ["country"],
     "system.cpu.stream" => ["1"],
     "configd.lookup" => ["interface.show.interfaces"],
+    "interface.list.arp" => ["json"],
+    "interface.list.ndp" => ["json"],
     "configd.actions" => ["json"]
   }
 
@@ -195,6 +197,12 @@ defmodule GaoSenseWeb.NativePanel do
         %{handler: :published} ->
           "Report unavailable. Ask the operator to publish a fresh #{ReportGroups.group(name)} report for this import or check the sampler."
 
+        _ when name in ["hostwatch.dump", "hostwatch.dump_full"] ->
+          "Discovery unavailable. Check Hostwatch status and the existing read permissions."
+
+        _ when name == "system.sysctl.defaults" ->
+          "Configuration inputs unavailable. Re-import the appliance configuration."
+
         %{handler: :firmware_cache} ->
           "Local firmware cache unavailable. This read cannot refresh it."
 
@@ -232,6 +240,15 @@ defmodule GaoSenseWeb.NativePanel do
             group = ReportGroups.group(action.name)
             limit = if ReportGroups.age_limit(group) == 300, do: "5 min", else: "30 s"
             "Published · #{group} · #{limit}"
+
+          _ when action.name in ["hostwatch.dump", "hostwatch.dump_full"] ->
+            "Local discovery · Passive neighbors when disabled"
+
+          _ when action.name in ["system.sysctl.defaults", "interface.show.carp"] ->
+            "Uses imported settings"
+
+          _ when action.name in ["interface.show.sockets", "interface.dump.sockstat"] ->
+            "Visible queues · Endpoints omitted"
 
           %{handler: :firmware_cache} ->
             "Local firmware cache"

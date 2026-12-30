@@ -462,6 +462,7 @@ defmodule GaoSenseWeb.EditTrialTest do
       "sha256" => @digest,
       "revision" => 7,
       "network" => queue,
+      "steps" => NetworkBundle.steps(p.assigns.bundle),
       "policy" => String.duplicate("3", 64),
       "profiles" => [
         %{"service" => "unbound", "previous" => "", "content" => "resolver-configuration"},
@@ -536,6 +537,9 @@ defmodule GaoSenseWeb.EditTrialTest do
           %{good | "revision" => 8},
           %{good | "sha256" => "raw"},
           %{good | "network" => []},
+          Map.delete(good, "steps"),
+          %{good | "steps" => Enum.reverse(good["steps"])},
+          put_in(good, ["steps", Access.at(1), "requires"], []),
           %{good | "policy" => nil},
           %{good | "profiles" => [second, first]},
           %{good | "profiles" => [first]},

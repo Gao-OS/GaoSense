@@ -55,8 +55,11 @@ All screenshots use sample data.
 
 ## OPNsense compatibility
 
-Version 0.18.0 adds a [WAN DHCPv6-PD client](docs/wan-prefix.md)
-that assigns and renumbers one LAN /64 under a bounded kernel lifetime.
+Version 0.19.0 can assign a distinct /64 to each of up to four LANs
+from one [WAN delegation](docs/wan-prefix.md). On renumbering it can
+deprecate old prefixes and coordinate [Unbound, stateless DHCPv6 and
+router advertisements](docs/wan-services.md). The console and gateway
+derive a shared [execution order](docs/network-order.md) for bundled changes.
 Separately, a static IPv6 segment can use a single trial for an
 [IPv6 route, Unbound, Kea6 and radvd](docs/service-ipv6.md). A deployed
 Kea6 service can also install [downstream routes](docs/delegated-prefixes.md).
@@ -133,23 +136,24 @@ anchor across reboot. These features are disabled by default. The
 [OPNsense 26.7 boot lab](docs/opnsense-lab.md).
 Search and filter the imported actions, then read supported results in the console.
 Rerun `gaosense-import` after upgrading to refresh the classification of existing definitions.
+See the [20 new native read contracts](docs/native-reads.md) for the data sources and limits.
 
 | [Pinned baseline](docs/action-migration.md) | Count | Scope |
 | --- | ---: | --- |
-| Native | 140 | Includes 51 [operator-published reports](opnsense/sysutils/gaosense#operator-published-reports) and three firmware cache reads. Also covers lease, IDS, NetFlow and PF data, firmware metadata, NTP and RRD reads, IDS rulesets, SSH algorithm inventory, diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
-| Partial | 29 | Socket counts, restricted arguments, single samples, catalog projection and EEx previews |
+| Native | 160 | Includes 51 [operator-published reports](opnsense/sysutils/gaosense#operator-published-reports) and three firmware cache reads. Also covers lease, IDS, NetFlow and PF data, firmware metadata, NTP and RRD reads, IDS rulesets, SSH algorithm inventory, diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
+| Partial | 9 | Restricted arguments, samples and EEx previews |
 | Local CLI | 181 | 43 service operations, 4 local reads, 127 previews and 7 gateway operations |
 | Catalog only | 16 | Browse definitions without execution |
 
 350 of 366 baseline actions have handlers (95.6%). The 127 local previews
-show impact without applying changes. Seven also gate selected live operations
+show impact without applying changes. Nine also gate selected live operations
 through the watchdog. Coverage includes partial implementations and previews. Local CLI counts privileged
 operations, including the subset also available through Web approvals.
 CI checks all 366 definitions and the [migration report](docs/action-migration.md).
 A [separate check](test/release_actions.exs) compares the [26.7 core tag](https://github.com/opnsense/core/tree/821598263289e177b40971600f06f5a91d9faef3/src/opnsense/service/conf/actions.d).
 Its inventory includes 352 entries in `actions.d` and seven in the parent
 `actions_service.conf`. Of those 359 definitions, 337 match handlers
-(134 native, 29 partial, 174 local). Thirteen registered names are absent from that release.
+(154 native, 9 partial, 174 local). Thirteen registered names are absent from that release.
 Installed plugins and updates can change the on-device totals. The boot lab
 prints aggregate counts from the installed files.
 The [local operator tools](opnsense/sysutils/gaosense#local-operator-commands)

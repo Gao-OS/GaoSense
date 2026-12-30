@@ -350,8 +350,8 @@ defmodule GaoSenseWeb.NetworkPanel do
 
   def handle_event(
         "queue-row",
-        %{"move" => move, "index" => i},
-        %{assigns: %{section: "deployment"} = a} = socket
+        %{"move" => move, "index" => i, "nonce" => nonce},
+        %{assigns: %{section: "deployment", gate: %{nonce: nonce}} = a} = socket
       )
       when move in ~w(up down remove) and is_binary(i) and byte_size(i) == 1 do
     {:noreply, socket |> assign(:bundle, NetworkBundle.move(a.bundle, move, i)) |> reset()}
@@ -680,8 +680,10 @@ defmodule GaoSenseWeb.NetworkPanel do
 
   defp submit(%{assigns: %{section: "deployment"} = a} = socket) do
     with {:ok, _revision} <- Plan.revision(a.fields["revision"]),
-         {:ok, bytes} <- NetworkBundle.export(a.bundle, a.plan, a.context) do
-      assign(socket, review: bytes)
+         {:ok, bundle} <- NetworkBundle.reorder(a.bundle),
+         {:ok, bytes} <- NetworkBundle.export(bundle, a.plan, a.context) do
+      notice = if bundle != a.bundle, do: "Reordered the queue to satisfy gateway dependencies."
+      assign(socket, bundle: bundle, review: bytes, notice: notice)
     else
       {:error, text} -> assign(socket, notice: text)
     end
@@ -883,6 +885,7 @@ defmodule GaoSenseWeb.NetworkPanel do
               :if={@section == "deployment"}
               operations={@operations}
               rows={@bundle.queue}
+              nonce={@gate.nonce}
               target={@myself}
             />
             <form
@@ -1124,6 +1127,7 @@ defmodule GaoSenseWeb.NetworkPanel do
           <.deployment
             :if={@section == "deployment"}
             queue={@bundle.queue}
+            steps={if @review, do: NetworkBundle.steps(@bundle)}
             policy={if @bundle.include_policy, do: @plan}
             interfaces={@context.assignments}
             gate={@gate}
@@ -1363,6 +1367,7 @@ defmodule GaoSenseWeb.NetworkPanel do
             type="button"
             phx-click="queue-row"
             phx-target={@target}
+            phx-value-nonce={@nonce}
             phx-value-index={i}
             phx-value-move={move}
             aria-label={"#{String.capitalize(move)} operation #{i+1}"}
@@ -1373,6 +1378,20 @@ defmodule GaoSenseWeb.NetworkPanel do
       <button type="button" phx-click="section" phx-value-section="network" phx-target={@target}>+ Add network operation</button>
     </div>
     """
+  end
+
+  defp step_title("network/" <> position, rows) do
+    row = Enum.at(rows, String.to_integer(position) - 1)
+    {_, label} = List.keyfind(@operations, row["action"], 0)
+    label <> " · " <> row["target"]
+  end
+
+  defp step_title("firewall", _), do: "Load firewall policy"
+  defp step_title("publish", _), do: "Publish config.xml on confirmation"
+
+  defp step_title("service/" <> name, _) do
+    {_, label} = List.keyfind(NetworkBundle.choices(), name, 0)
+    "Activate " <> label
   end
 
   defp deployment(assigns) do
@@ -1404,13 +1423,22 @@ defmodule GaoSenseWeb.NetworkPanel do
           &(&1["action"] in ~w(route-add route-delete gateway-add gateway-delete route6-add route6-delete gateway6-add gateway6-delete))
         )
       }>
-        Queue new gateways before their routes. Remove dependent routes before deleting a gateway.
+        Review places each gateway before its new routes and removes dependent routes before deleting the gateway.
       </p>
       <p :if={Enum.any?(@queue, &(&1["action"] in ~w(bridge-add bridge-delete lagg-add lagg-delete)))}>
         Check port membership and failover order. A reload can bring the new device up.
       </p>
       <div :if={@review} class="plan-steps" id="deployment-review">
-        <h3>Network and policy · revision {@revision}</h3>
+        <h3>Execution order · revision {@revision}</h3>
+        <ol id="deployment-order">
+          <li :for={step <- @steps}>
+            <strong>{step_title(step["id"], @queue)}</strong> <code>{step["id"]}</code>
+            <span :if={step["requires"] != []}> · requires {Enum.join(step["requires"], ", ")}</span>
+          </li>
+        </ol>
+        <p>
+          Network numbers match the queue. Rollback restores attempted changes in reverse order.
+        </p>
         <pre id="bundle-json">{@review}</pre>
         <div class="plan-buttons">
           <button type="button" data-save-plan data-copy="bundle-json">Download bundle.json</button>
@@ -1476,7 +1504,7 @@ defmodule GaoSenseWeb.NetworkPanel do
         />
       </div>
       <p :if={!@route}>
-        Use an on-link gateway with a GS_ name. Queue it before adding a route or after removing its final route.
+        Use an on-link gateway with a GS_ name. Deployment review sorts its dependent routes automatically.
       </p>
       <p :if={@route and @v6}>
         Use a canonical /16–/124 prefix and a gateway on a directly connected /64. Review both in Deployment.

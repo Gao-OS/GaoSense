@@ -5,14 +5,22 @@ alias GaoSense.Configd.{ActionRegistry, Client}
 {:error, :invalid_parameters} = Client.invoke("interface.wlan.regdomain", ["/etc/regdomain.xml"])
 {:error, :invalid_parameters} = Client.invoke("interface.settings.gen_duid", ["-a"])
 
-sockets = fn %{"total" => total, "protocols" => protocols, "visibility" => visibility} ->
-  visibility == "restricted" and Enum.sum(Map.values(protocols)) == total
+sockets = fn %{
+               "total" => total,
+               "protocols" => protocols,
+               "visibility" => visibility,
+               "entries" => entries
+             } ->
+  visibility == "restricted" and length(entries) == total and
+    Enum.sum(Map.values(protocols)) == total
 end
 
 checks = [
   {"interface.list.assign-opts", [],
    fn data ->
-     Enum.any?(data, fn {_, row} -> is_boolean(row["up"]) and byte_size(row["mac"]) == 17 end)
+     Enum.any?(data, fn {_, row} ->
+       is_boolean(row["up"]) and is_binary(row["mac"]) and byte_size(row["mac"]) == 17
+     end)
    end},
   {"interface.list.media-opts", [],
    fn data ->
@@ -28,7 +36,7 @@ checks = [
    end},
   {"interface.show.top", [], &(&1["scope"] == "interfaces" and is_list(&1["ranked"]))},
   {"interface.stream.traffic", ["1"], &(is_map(&1["interfaces"]) and &1["elapsed_ms"] >= 1000)},
-  {"interface.show.carp", [], &is_boolean(&1["available"])},
+  {"interface.show.carp", [], &(is_boolean(&1["available"]) and is_integer(&1["carp_vips"]))},
   {"interface.show.sockets", [], sockets},
   {"interface.dump.sockstat", [], sockets},
   {"interface.show.netisr", [], &match?(%{"protocols" => [_ | _], "work" => [_ | _]}, &1)}

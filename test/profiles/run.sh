@@ -20,10 +20,10 @@ fi
 xzcat "$prefix/usr/lib/modules/$version/kernel/drivers/net/veth.ko.xz" > "$guest/veth.ko"
 cp "$prefix/usr/bin/busybox" "$guest/bin/"
 ln -s busybox "$guest/bin/sh"
-cp "$prefix"/usr/sbin/{unbound,unbound-checkconf,dnsmasq,kea-dhcp4,kea-dhcp6,radvd} "$guest/bin/"
+cp "$prefix"/usr/sbin/{unbound,unbound-checkconf,unbound-control,dnsmasq,kea-dhcp4,kea-dhcp6,radvd} "$guest/bin/"
 cp "$prefix/usr/sbin/kea-lfc" "$guest/usr/sbin/"
 cp -L /lib64/ld-linux-x86-64.so.2 "$guest/lib64/"
-ldd "$guest"/bin/{unbound,unbound-checkconf,dnsmasq,kea-dhcp4,kea-dhcp6,radvd} "$guest/usr/sbin/kea-lfc" |
+ldd "$guest"/bin/{unbound,unbound-checkconf,unbound-control,dnsmasq,kea-dhcp4,kea-dhcp6,radvd} "$guest/usr/sbin/kea-lfc" |
   tee "$root/libraries" | awk '/=> \// {print $3}' | sort -u |
   while read -r lib; do cp -L "$lib" "$guest/lib/"; done
 if grep -F 'not found' "$root/libraries"; then exit 1; fi
@@ -31,10 +31,10 @@ if grep -F 'not found' "$root/libraries"; then exit 1; fi
 cc -O2 -static -Wall -Wextra -Werror "$here/check-ra.c" -o "$guest/bin/check-ra"
 cp "$here/init.sh" "$guest/init"
 chmod 755 "$guest/init"
-(cd "$guest" && find . | cpio -o -H newc --owner=0:0 > "$root/initramfs")
-timeout 90 qemu-system-x86_64 -accel tcg -cpu max -m 384M -display none \
+(cd "$guest" && find . | cpio -o -H newc --owner=0:0 | gzip -1 > "$root/initramfs")
+timeout 90 qemu-system-x86_64 -accel tcg,tb-size=12 -cpu max -m "${PROFILE_MEMORY:-384M}" -display none \
   -no-reboot -nodefaults -nic none -serial stdio -L "$prefix/usr/share/qemu" \
   -bios "$prefix/usr/share/seabios/bios-256k.bin" -kernel "$prefix/boot/vmlinuz-$version" \
-  -initrd "$root/initramfs" -append "console=ttyS0 quiet panic=1" |
+  -initrd "$root/initramfs" -append "console=ttyS0 quiet panic=1 rootfstype=ramfs" |
   tr -d '\r' | tee "$root/serial.log"
 grep -qx 'GaoSense profile packet trial passed' "$root/serial.log"

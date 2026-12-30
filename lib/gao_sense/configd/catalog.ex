@@ -40,7 +40,8 @@ defmodule GaoSense.Configd.Catalog do
            domain: optional(domain, 253),
            sections: count,
            interfaces: Enum.map(interfaces, &interface/1)
-         }),
+         })
+         |> read_options(raw),
        actions: rows
      }}
   rescue
@@ -48,6 +49,26 @@ defmodule GaoSense.Configd.Catalog do
   end
 
   def decode(_), do: {:error, :invalid_import}
+
+  defp read_options(config, %{
+         "read_options" => %{
+           "ipv6" => v6,
+           "share_forward" => share,
+           "maintenance" => maintenance,
+           "carp_vips" => count
+         }
+       })
+       when is_boolean(v6) and is_boolean(share) and is_boolean(maintenance) and
+              count in 0..100_000,
+       do:
+         Map.put(config, :read_options, %{
+           ipv6: v6,
+           share_forward: share,
+           maintenance: maintenance,
+           carp_vips: count
+         })
+
+  defp read_options(config, raw) when not is_map_key(raw, "read_options"), do: config
 
   defp template_fields(%{"templates" => %{"dnsmasq" => d, "monit" => m, "netflow" => n}}, config)
        when is_boolean(d) and is_boolean(m) and is_boolean(n),

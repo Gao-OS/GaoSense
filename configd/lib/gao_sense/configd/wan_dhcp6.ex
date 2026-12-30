@@ -10,38 +10,62 @@ defmodule GaoSense.Configd.WanDHCP6 do
   def config(bytes) do
     {:ok,
      %{
-       "version" => 1,
        "wan" => wan,
-       "lan" => lan,
        "client" => client,
        "server" => server,
        "iaid" => id,
        "aggregate" => pool,
-       "length" => width,
-       "subnet" => subnet
+       "length" => width
      } = m} = PFPlan.decode(bytes)
 
-    true = map_size(m) == 9 and wan != lan and id in 0..0xFFFFFFFF
-    true = Enum.all?([wan, lan], &Regex.match?(~r/\A[a-z][a-z0-9]{0,14}\z/, &1))
     {lo, hi, lo, bits} = IPv6.network(pool)
     true = bits in 32..64 and width in 48..64 and width >= bits
-    true = is_integer(subnet) and subnet >= 0 and subnet < 1 <<< (64 - width)
     true = lo >>> 125 == 1 or lo >>> 121 == 126
-    true = client != server
+    true = client != server and id in 0..0xFFFFFFFF
+
+    {lans, grace, services} = downstream(m)
+
+    targets =
+      Enum.map(lans, fn %{"lan" => dev, "subnet" => n} = target ->
+        true = map_size(target) == 2 and is_integer(n) and n >= 0 and n < 1 <<< (64 - width)
+        %{lan: dev, subnet: n}
+      end)
+
+    names = [wan | Enum.map(targets, & &1.lan)]
+    true = Enum.all?(names, &Regex.match?(~r/\A[a-z][a-z0-9]{0,14}\z/, &1))
+    true = length(names) == length(Enum.uniq(names))
+    true = length(targets) == length(Enum.uniq_by(targets, & &1.subnet))
 
     {:ok,
      %{
        wan: wan,
-       lan: lan,
+       lans: targets,
+       grace: grace,
+       services: services,
+       version: m["version"],
        iaid: id,
        client: duid(client),
        server: duid(server),
        range: lo..hi,
-       width: width,
-       subnet: subnet
+       width: width
      }}
   rescue
     _ -> {:error, :invalid_parameters}
+  end
+
+  defp downstream(%{"version" => 1, "lan" => lan, "subnet" => n} = m)
+       when map_size(m) == 9,
+       do: {[%{"lan" => lan, "subnet" => n}], 0, false}
+
+  defp downstream(%{"version" => 2, "lans" => lans, "grace" => grace, "services" => services} = m)
+       when map_size(m) == 10 and is_list(lans) and length(lans) in 1..4 and
+              grace in 0..300 and is_boolean(services),
+       do: {lans, grace, services}
+
+  def address(prefix, subnet) do
+    ip = prefix + (subnet <<< 64) + 1
+    words = for <<(word::16 <- <<ip::128>>)>>, do: word
+    words |> List.to_tuple() |> :inet.ntoa() |> to_string()
   end
 
   defp duid(text) do
@@ -137,9 +161,7 @@ defmodule GaoSense.Configd.WanDHCP6 do
         renew = if t1 == 0, do: div(p, 2), else: t1
         rebind = if t2 == 0, do: div(4 * p, 5), else: t2
         true = renew > 0 and renew <= rebind and rebind < v
-        ip = n + (cfg.subnet <<< 64) + 1
-        words = for <<(word::16 <- <<ip::128>>)>>, do: word
-        address = words |> List.to_tuple() |> :inet.ntoa() |> to_string()
+        address = address(n, hd(cfg.lans).subnet)
 
         {:ok,
          %{

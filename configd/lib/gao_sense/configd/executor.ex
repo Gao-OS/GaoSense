@@ -87,8 +87,26 @@ defmodule GaoSense.Configd.Executor do
     metric_reply(if(found, do: "OK", else: "ERR"), catalog.imported_at)
   end
 
-  defp dispatch(:inventory, "configd.actions", args, catalog, _) when args in [[], ["json"]],
-    do: metric_reply(catalog.actions, catalog.imported_at)
+  defp dispatch(:inventory, "configd.actions", args, catalog, _)
+       when args in [[], ["json"], ["JSON"]] do
+    # Generate display names from validated identifiers. Imported messages,
+    # descriptions and executable strings never cross the socket.
+    rows =
+      Enum.map(catalog.actions, fn row ->
+        command = String.replace(row.name, ".", " ")
+        description = command |> String.replace(["_", "-"], " ") |> String.capitalize()
+
+        Map.merge(row, %{
+          action: command,
+          description: description,
+          mode: ActionRegistry.support(row)
+        })
+      end)
+
+    if byte_size(JSON.encode!(rows)) <= 524_288,
+      do: metric_reply(rows, catalog.imported_at),
+      else: {:error, :too_large}
+  end
 
   defp dispatch(:templates, name, args, catalog, dir),
     do: fresh(Templates.invoke(name, args, catalog.config, dir))

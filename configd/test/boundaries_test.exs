@@ -89,7 +89,7 @@ defmodule GaoSense.Configd.BoundariesTest do
     end
   end
 
-  test "a partial read loses support if its TTL or options differ from the registered definition",
+  test "a native neighbor read loses support if its TTL or options differ from the registered definition",
        %{tmp_dir: dir} do
     path = Path.join(dir, "compatibility.json")
     file = Path.join(dir, "actions_interface.conf")
@@ -103,7 +103,7 @@ defmodule GaoSense.Configd.BoundariesTest do
     """
 
     File.write!(file, definition)
-    assert {:ok, %{actions: [%{support: "partial"}]}} = Import.publish("<opnsense/>", dir, path)
+    assert {:ok, %{actions: [%{native: true}]}} = Import.publish("<opnsense/>", dir, path)
 
     for modified <- [
           String.replace(definition, "cache_ttl:30", "cache_ttl:60"),

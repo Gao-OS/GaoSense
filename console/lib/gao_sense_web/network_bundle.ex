@@ -3,6 +3,7 @@ defmodule GaoSenseWeb.NetworkBundle do
   Compose the typed network queue, optional portable PF plan and profile
   names for one gateway review. Only the watchdog reads live service files.
   """
+  alias GaoSense.Configd.DeploymentOrder
   alias GaoSenseWeb.{NetworkIPv6, NetworkPlan, ServicePlan}
 
   @services [
@@ -33,7 +34,6 @@ defmodule GaoSenseWeb.NetworkBundle do
   @links ~w(bridge-add bridge-delete lagg-add lagg-delete)
   @vips ~w(vip-add vip-delete)
   @gateways ~w(gateway-add gateway-delete gateway6-add gateway6-delete)
-  @routes ~w(route-add route-delete route6-add route6-delete)
   @queue_only @links ++ @vips ++ @gateways ++ ~w(route6-add route6-delete)
 
   def queue_only?(op), do: op in @queue_only
@@ -169,64 +169,28 @@ defmodule GaoSenseWeb.NetworkBundle do
     item(ctx, action, fields) == {:ok, row}
   end
 
-  # Pair exact, already validated next hops. Unpaired routes still need
-  # gateway-side checks against the installed configuration.
-  def dependencies(rows) do
-    indexed = Enum.with_index(rows)
+  defdelegate dependencies(rows), to: DeploymentOrder
 
-    for {%{"action" => op, "address" => ip}, route} <- indexed,
-        op in @routes,
-        {%{"action" => action, "address" => hop}, gateway} <- indexed,
-        action in @gateways and hop == ip do
-      state =
-        cond do
-          String.replace_prefix(op, "route", "gateway") != action -> :incompatible
-          String.ends_with?(op, "-add") == gateway < route -> :ordered
-          true -> :reversed
-        end
+  def reorder(%{queue: []} = bundle), do: {:ok, bundle}
 
-      %{route: route, gateway: gateway, state: state}
+  def reorder(bundle) do
+    case order(bundle) do
+      {:ok, order} -> {:ok, %{bundle | queue: order.network}}
+      _ -> {:error, "Resolve conflicting gateway, route or service changes before review."}
     end
   end
 
-  defp order(rows) do
-    if Enum.all?(dependencies(rows), &(&1.state == :ordered)),
-      do: :ok,
-      else:
-        {:error, "Add gateways before dependent routes. Delete dependent routes before gateways."}
+  defp order(bundle) do
+    DeploymentOrder.plan(
+      bundle.queue,
+      bundle.include_policy,
+      String.split(bundle.services, ".", trim: true)
+    )
   end
 
-  # Only move a gateway past its own dependants. Preserve all non-gateway
-  # rows in their original relative order, even for interleaved families.
-  def reorder(%{queue: rows} = bundle) do
-    edges = dependencies(rows)
-
-    if Enum.any?(edges, &(&1.state == :incompatible)) do
-      :error
-    else
-      queue =
-        for index <- Enum.uniq_by(edges, & &1.gateway), reduce: rows do
-          queue ->
-            gateway = Enum.at(rows, index.gateway)
-            current = Enum.find_index(queue, &(&1 == gateway))
-
-            routes =
-              for {r, i} <- Enum.with_index(queue),
-                  r["action"] in @routes and r["address"] == gateway["address"],
-                  do: i
-
-            positions = [current | routes]
-
-            target =
-              if String.ends_with?(gateway["action"], "-add"),
-                do: Enum.min(positions),
-                else: Enum.max(positions)
-
-            Enum.slide(queue, current, target)
-        end
-
-      {:ok, %{bundle | queue: queue}}
-    end
+  def steps(bundle) do
+    {:ok, order} = order(bundle)
+    order.steps
   end
 
   def export(%{queue: []}, _, _),
@@ -234,12 +198,13 @@ defmodule GaoSenseWeb.NetworkBundle do
 
   def export(bundle, plan, context) do
     with true <- Enum.all?(bundle.queue, &validate(&1, context)),
-         :ok <- order(bundle.queue),
+         {:ok, %{network: rows, services: names}} <- order(bundle),
+         true <- rows == bundle.queue,
          {:ok, policy} <- policy(bundle, plan, context),
          data = %{
-           "network" => bundle.queue,
+           "network" => rows,
            "policy" => policy,
-           "services" => String.split(bundle.services, ".", trim: true)
+           "services" => names
          },
          json when byte_size(json) <= 65_536 <- Jason.encode!(data, pretty: true) do
       {:ok, json}
@@ -270,11 +235,15 @@ defmodule GaoSenseWeb.NetworkBundle do
         "sha256" => digest,
         "network" => rows,
         "policy" => policy,
+        "steps" => steps,
         "profiles" => profiles
       })
       when is_integer(revision) and is_list(profiles) do
     %{"network" => ^rows, "policy" => source, "services" => names} = JSON.decode!(bytes)
-    true = GaoSense.Configd.ProfileGroups.bundle?(names)
+
+    {:ok, %{network: ^rows, services: ^names, steps: ^steps}} =
+      DeploymentOrder.plan(rows, not is_nil(source), names)
+
     true = rev == Integer.to_string(revision) and digest?(digest)
     true = if is_nil(source), do: is_nil(policy), else: digest?(policy)
 
