@@ -599,7 +599,13 @@ cat > "$wan" <<'JSON'
  "client":"00:03:00:01:02:00:00:00:00:01","server":"00:03:00:01:02:00:00:00:00:02"}
 JSON
 chmod 0600 "$wan"
-jexec "$lan" /bin/timeout 100 /usr/local/bin/elixir --erl '+S 2:2' -e "$(cat test/freebsd/wan_peer.exs)" &
+# The package lab removes the global Elixir and Erlang installations.
+# Run the peer with the shipped release, just like the PD route checks.
+jexec "$lan" /usr/bin/env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin HOME=/nonexistent \
+    LANG=C.UTF-8 ERL_FLAGS='+S 2:2 +fnu' RELEASE_DISTRIBUTION=none \
+    RELEASE_COOKIE="$(openssl rand -hex 32)" RELEASE_TMP="$root" \
+    /bin/timeout -k 2 100 /usr/local/libexec/gaosense-configd/bin/gao_sense_configd \
+    eval "$(cat test/freebsd/wan_peer.exs)" &
 peer_pid=$!
 for n in $(jot 20); do
     if [ -f "$root/peer-ready" ]; then break; fi
