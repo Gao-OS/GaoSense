@@ -1,6 +1,13 @@
 # Sourced only after guest.sh verifies the disposable Nano VM and test CD.
 # No routed interfaces or physical links. Keep the production XML intact
 # outside this independent, discarded image.
+wan_client_idle() {
+    if pgrep -x dhcp6c >/dev/null; then return 1; fi
+    listeners=$(sockstat -6 -l -P udp -p 546) || return 1
+    if printf '%s\n' "$listeners" | grep -q 'udp6'; then return 1; fi
+    return 0
+}
+
 wan_setup() {
     step "Installing the package on a separate Nano disk"
     ASSUME_ALWAYS_YES=yes pkg add "$media/gaosense.pkg"
@@ -13,7 +20,17 @@ wan_setup() {
     empty_anchor
     step "Preparing only the three private IPv6 hubs"
     /usr/local/etc/rc.d/dnsmasq stop
+    # On this fresh Nano disk the original WAN is vtnet0 or vtnet1.
+    # The factory rtsold hook can start dhcp6c after RATIMEOUT, even if
+    # no RA arrived. Stop both paths before claiming the client socket.
+    if pgrep -x rtsold >/dev/null; then pkill -TERM -x rtsold; fi
+    if [ -f /var/etc/dhcp6c.conf ]; then
+        step "Retiring stock DHCPv6 startup on this disposable disk"
+        touch /tmp/rtsold.vtnet0.done /tmp/rtsold.vtnet1.done
+        mv /var/etc/dhcp6c.conf /root/gs-stock-dhcp6c.conf
+    fi
     if pgrep -x dhcp6c >/dev/null; then pkill -TERM -x dhcp6c; fi
+    wait_for wan_client_idle
     if pgrep -x radvd >/dev/null; then /usr/local/sbin/pluginctl -s radvd stop; fi
     for port in 4 5 6; do
         dev=vtnet$port
@@ -66,6 +83,7 @@ PY
         ifconfig "$dev" | grep -F 'inet6 fe80:' | grep -Ev 'tentative|duplicated|detached|deprecated' >/dev/null
     done
     if pgrep -x kea-dhcp6 >/dev/null || pgrep -x radvd >/dev/null; then exit 1; fi
+    wan_client_idle
     if sockstat -6 -l -P udp -p 547 | grep -q 'udp6'; then exit 1; fi
     test ! -e "$cfg"
     cat > "$cfg" <<'JSON'
@@ -201,6 +219,13 @@ dynamic_wan() (
     read -r ack
     test "$ack" = GS-UPSTREAM
     if ! gaosense-gateway wan_refresh >/dev/null; then
+        wan_client_idle || step "UDP 546 or stock client in use"
+        if ! pfctl -a gaosense -sr | grep -q vtnet4; then step "Missing WAN PF rules"; fi
+        if [ "$(sha256 -q "$xml")" != "$before" ]; then step "Guest XML changed"; fi
+        for dev in vtnet4 vtnet5 vtnet6; do
+            n=$(ifconfig "$dev" | awk '$1=="inet6" && $2 ~ /^fe80:/ {n++} END {print n+0}')
+            step "$dev has $n link local addresses"
+        done
         if gaosense-gateway audit | grep -qF 'wan.services'; then step "WAN deployment attempted"; fi
         if [ -s "$runtime/wan-services.json" ]; then step "Service journal retained"; fi
         if [ -s "$runtime/wan.json" ]; then step "Alias journal retained"; fi

@@ -636,6 +636,21 @@ defmodule GaoSense.Configd.WanPrefixTest do
     refute File.read!(s.file) =~ @cfg["client"]
   end
 
+  test "occupied client port is distinguishable without extending a lease", %{s: s} do
+    busy = %{s | request: fn _, _, _, _, _ -> {:error, :eaddrinuse} end}
+    assert {:error, :wan_port_in_use} = refresh(busy)
+    assert Process.get(:live) == %{}
+    refute File.exists?(s.file)
+
+    assert {:ok, _, lease} = refresh(s)
+    active = Process.get(:live)
+    journal = File.read!(s.file)
+    Process.put(:clock, clock() + 20)
+    assert {:error, :wan_port_in_use} = refresh(busy, lease)
+    assert Process.get(:live) == active
+    assert File.read!(s.file) == journal
+  end
+
   test "failed DAD rolls back only the new alias and cannot prolong the old lease", %{s: s} do
     {:ok, _, lease} = refresh(s)
     before = Process.get(:live)

@@ -82,6 +82,11 @@ defmodule GaoSense.Configd.WanPrefix do
             install(writer, xml, next)
           end)
         else
+          # Another requesting router can acquire UDP/546 between exchanges.
+          # Do not disturb it or renew an alias without a new server reply.
+          {:error, :eaddrinuse} ->
+            {:error, :wan_port_in_use}
+
           {:error, reason} when reason in [:no_binding, :invalid_parameters, :denied] ->
             {:error, reason}
 

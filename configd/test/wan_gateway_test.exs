@@ -521,4 +521,66 @@ defmodule GaoSense.Configd.WanGatewayTest do
       assert [1, "error", "invalid_request"] = call.("step-up", args)
     end
   end
+
+  # Reuse the deterministic clock and peripheral adapters, with real journals
+  # and supervised gateway processes. Use GAOSENSE_WAN_CYCLES for an extended run.
+  @cycles String.to_integer(System.get_env("GAOSENSE_WAN_CYCLES", "3"))
+  @tag timeout: max(60_000, @cycles * 10_000)
+  test "repeated renumbering and writer recovery retain bounded state", %{
+    pid: first,
+    host: h,
+    opts: opts,
+    run: dir
+  } do
+    assert @cycles in 1..10_000
+    started = System.monotonic_time(:millisecond)
+
+    pid =
+      Enum.reduce(1..@cycles, first, fn i, pid ->
+        now = @initial.now + i * 60
+        set(h, now: now, offer: 11, packets: [])
+        assert {:ok, %{status: :bound, deprecated: []}} = Gateway.request(pid, ["wan_refresh"])
+        set(h, now: now + 30, offer: 12)
+
+        assert {:ok, %{status: :bound, deprecated: [_, _]}} =
+                 Gateway.request(pid, ["wan_refresh"])
+
+        assert read(h).packets == [1, 3, 5]
+        assert map_size(read(h).processes) == 2
+        assert map_size(read(h).records) == 2
+        assert map_size(read(h).addresses) == 4
+
+        if @cycles > 3 and (rem(i, 10) == 0 or i in [1, @cycles]) do
+          :erlang.garbage_collect(pid)
+          metrics = Process.info(pid, [:memory, :message_queue_len])
+          elapsed = System.monotonic_time(:millisecond) - started
+
+          IO.inspect({i, elapsed, metrics, :erlang.system_info(:port_count)},
+            label: "WAN cycles, ms, writer, ports"
+          )
+        end
+
+        pid =
+          if rem(i, 10) == 0 or i == @cycles do
+            set(h, offer: :offline)
+            kill(pid)
+            boot(opts)
+          else
+            assert {:ok, %{status: :paused}} = Gateway.request(pid, ["wan_drain"])
+            pid
+          end
+
+        s = read(h)
+        assert [s.addresses, s.records, s.processes] == [%{}, %{}, %{}]
+        assert File.read!(opts[:source].path) == @xml
+        assert File.read!(opts[:wan].file) == "[1,[]]"
+        refute File.exists?(Path.join(dir, "wan-services.json"))
+        assert length(File.ls!(opts[:audit].dir)) <= 256
+
+        pid
+      end)
+
+    assert Process.alive?(pid)
+    assert {:ok, %{pending: nil, recovery_required: false}} = Gateway.request(pid, ["status"])
+  end
 end

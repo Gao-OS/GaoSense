@@ -188,7 +188,8 @@ transcript, XML, credential or backup is uploaded.
 A separate job uses a fresh Nano disk and the same package. Three private
 QEMU streams connect a [DHCPv6 server and two clients](../test/opnsense/wan.py)
 to vtnet4, vtnet5 and vtnet6. The [guest](../test/opnsense/wan.sh) assigns
-the ports only on this disk, permits local DHCPv6 and ICMPv6 and enables
+the ports only on this disk. It stops the stock WAN client and its delayed
+RA fallback, verifies UDP/546 is free, permits DHCPv6 and ICMPv6 and enables
 the private service instances. The upstream delegates a /56, then returns
 a different /56 at renewal. On **each** LAN check both generations of
 kernel addresses, Unbound AAAA answers, autonomous prefixes, RDNSS and

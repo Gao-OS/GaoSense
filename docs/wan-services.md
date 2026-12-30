@@ -102,3 +102,20 @@ Use `gaosense-gateway wan_drain` before changing port assignments,
 removing grants, updating the plugin or switching to a static deployment.
 Check that the records, listeners and aliases have gone. Follow the
 [WAN shutdown procedure](wan-prefix.md#lease-and-address-lifecycle).
+
+## Repeating the recovery test
+
+From `configd`, run
+`GAOSENSE_WAN_CYCLES=360 mix test test/wan_gateway_test.exs --max-cases 1`.
+The normal suite runs three cycles. Each cycle advances the simulated lease
+clock by one minute. It acquires a prefix, renumbers two LANs and verifies
+cleanup. Every tenth cycle and the last cycle kill the gateway writer and
+leave the upstream offline through restart. The test checks the unchanged
+XML, cleared address and service journals, bounded audit retention and the
+absence of live service state after cleanup.
+
+The gateway, template rendering and journal I/O run in the test VM. DHCP
+traffic, daemon processes and kernel operations use test adapters. Extended
+runs log elapsed time, gateway memory and mailbox samples, and the number
+of BEAM ports. For real DNS and LAN packets, operating system RSS and file
+descriptors, use the [Nano lab](opnsense-lab.md#dynamic-ipv6-and-restart-checks).

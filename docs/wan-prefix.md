@@ -102,6 +102,12 @@ ifconfig -L igb1 inet6
 gaosense-gateway audit
 ~~~
 
+If the local status reports `wan_port_in_use`, check
+`sockstat -6 -l -P udp -p 546` and the stock WAN DHCPv6 configuration.
+An RA hook can also start the stock client after a delay. The gateway
+leaves the other client alone and will not extend existing lifetimes
+without a reply from the configured upstream.
+
 ## Web approval
 
 With [web approvals](console.md#dynamic-ipv6) enabled, use **Manage →
