@@ -92,7 +92,10 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    expire and verify the previous answer. Reject late confirmation, then
    run a new trial and confirm it. Check the revision, undo state and
    unchanged XML. Deploy Unbound and standalone Kea together. Inject a failed Kea start with a changed lease
-   lifetime. Require automatic restoration, query the same host for A and
+   lifetime. Require automatic restoration. Trial a second reservation
+   through the separately authorized Web socket and require an offer of
+   `192.168.1.43` to the new client without requesting a lease. Cancel,
+   verify the previous runtime file and XML, query the same host for A and
    AAAA records and check the DHCP reservation, lease lifetime and domain
    (option 15) in the ACK.
 9. Use the root CLI to combine four network operations, the managed PF

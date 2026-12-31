@@ -93,14 +93,16 @@ defmodule GaoSense.Configd.Uplink do
          {:ok, actual} <- owned(ctx),
          true <- valid.(),
          {:ok, sha} <- install(ctx, actual, parent, rule, report.status, valid, last) do
-      report =
-        Map.put(report, :checked_at, System.system_time(:second))
+      # Only a verified selection contributes to the public switch record.
+      checked = System.system_time(:second)
+      decisions = UplinkPolicy.decisions(cfg, next, last, checked)
+      history = %{key: key, at: now, sha: sha, body: rule, decisions: decisions}
 
       %{
         s
         | installed: true,
-          history: Map.merge(next, %{key: key, at: now, sha: sha, body: rule}),
-          report: report
+          history: Map.merge(next, history),
+          report: Map.merge(report, %{checked_at: checked, decisions: decisions})
       }
     else
       {:error, :invalid_hooks} -> revoked(s)

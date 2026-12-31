@@ -2,7 +2,7 @@ defmodule GaoSense.Configd.OperatorRegistry do
   @moduledoc "Read signatures only. Imported commands and parameters are never executed."
   def definitions do
     [
-      {"auth.list.groups", :local, :filter,
+      {"auth.list.groups", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/auth/list_group_members.php",
          "parameters" => "",

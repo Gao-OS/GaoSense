@@ -209,7 +209,6 @@ defmodule GaoSense.Configd.ActionRegistry do
   defp local_handler(h) when h in [:keygen, :transform, :offline], do: h
   defp local_handler(:gateway), do: :gateway
   defp local_handler(:network_preview), do: :network
-  defp local_handler(h) when h in [:report, :filter, :interface_extra, :dnsbl], do: :reads
 
   defp local_handler(h)
        when h in [

@@ -27,7 +27,7 @@ rows = Actions.summary(definitions)
 true = Enum.all?(rows, &ActionRegistry.valid?/1)
 
 counts = Enum.frequencies_by(rows, &ActionRegistry.support/1)
-%{native: 160, partial: 3, local: 189, catalog: 7} = counts
+%{native: 165, partial: 3, local: 184, catalog: 7} = counts
 IO.inspect(counts, label: "OPNsense 26.7 core release (359 actions)")
 
 # Every registered name present in stock core must match its reviewed contract.

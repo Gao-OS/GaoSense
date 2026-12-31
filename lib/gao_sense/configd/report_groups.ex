@@ -17,6 +17,10 @@ defmodule GaoSense.Configd.ReportGroups do
       ~w(unbound.qstats.clients unbound.qstats.details unbound.qstats.query unbound.qstats.rolling unbound.qstats.totals),
     "gateways" => ~w(interface.gateways.status),
     "traffic" => ~w(interface.show.top),
+    "membership" => ~w(auth.list.groups),
+    "capture" => ~w(interface.capture.view),
+    "dns" => ~w(dns.query),
+    "dnsbl" => ~w(unbound.domain.test),
     "bpf" => ~w(interface.show.bpf),
     "ipsec" => ~w(ipsec.list.status ipsec.list.sad),
     "pools" => ~w(ipsec.list.pools ipsec.list.leases),
@@ -38,6 +42,9 @@ defmodule GaoSense.Configd.ReportGroups do
   def live?(name),
     do: Map.get(@by_action, name) in ~w(pf policy unbound states fingerprints internal)
 
+  # Only a local operator may select a job, domain or interface list.
+  # Neither a sampler marker nor a socket argument may select these inputs.
+  def manual?(group), do: group in ~w(traffic capture dns dnsbl)
   def groups, do: @groups
   def group(name), do: Map.fetch!(@by_action, name)
   def age_limit("policy"), do: 300

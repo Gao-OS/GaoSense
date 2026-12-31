@@ -1,6 +1,6 @@
 defmodule GaoSenseWeb.PolicyTrace do
   @moduledoc """
-  One hypothetical first packet evaluated against a validated portable draft.
+  Evaluate hypothetical first packets against a validated portable draft.
   No DNS, route lookup, sockets, client-supplied rules or filter state.
   Missing netmasks cannot be inferred from interface address strings.
   """
@@ -83,16 +83,13 @@ defmodule GaoSenseWeb.PolicyTrace do
   def invalidate(trace), do: %{trace | steps: nil, error: nil}
 
   def input(trace, fields, event, plan, interfaces) do
-    if is_map(fields) and map_size(fields) <= length(@fields) and
-         Enum.all?(fields, fn {k, v} ->
-           k in @fields and is_binary(v) and byte_size(v) <= 45 and String.valid?(v)
-         end) do
+    if bounded?(fields) do
       trace = %{invalidate(trace) | fields: Map.merge(trace.fields, fields)}
 
       if event == "packet-test" do
-        case check(plan, interfaces, fields) do
-          {:ok, steps} -> %{trace | steps: steps}
-          {:error, error} -> %{trace | error: error}
+        case run(plan, interfaces, [fields]) do
+          {:ok, [steps]} -> %{trace | steps: steps}
+          {:error, _, error} -> %{trace | error: error}
         end
       else
         trace
@@ -102,23 +99,49 @@ defmodule GaoSenseWeb.PolicyTrace do
     end
   end
 
-  # Validate each submission independently of the fields shown previously.
-  defp check(plan, interfaces, fields) do
-    ids = Enum.map(interfaces, & &1.id)
+  defp bounded?(fields) do
+    is_map(fields) and map_size(fields) <= length(@fields) and
+      Enum.all?(fields, fn {k, v} ->
+        k in @fields and is_binary(v) and byte_size(v) <= 45 and String.valid?(v)
+      end)
+  end
 
-    with true <- fields["ingress"] in ids and fields["egress"] in ["" | ids],
-         {:ok, _} <- NetworkPlan.export(plan, interfaces),
-         {:ok, packet} <- packet(fields) do
+  # Validate the draft and resolve its aliases just once per run. Each
+  # packet starts independently, even after an unresolved earlier case.
+  @max_packets 16
+  def limit, do: @max_packets
+
+  def run(plan, interfaces, cases) when length(cases) in 1..@max_packets do
+    with {:ok, _} <- NetworkPlan.export(plan, interfaces) do
+      rules = Map.new(~w(forwards rules nat), &{&1, PolicyOrder.entries(plan, &1)})
       addresses = Map.new(interfaces, &{&1.id <> "ip", snapshot(&1.addresses)})
-      {redirect, translated} = forward(plan, packet, fields["ingress"], addresses)
-      filter = filter(plan, translated, fields["ingress"], addresses)
-      nat = nat(plan, translated, filter, fields["egress"], addresses)
-      {:ok, [redirect, filter, nat]}
+      ids = Enum.map(interfaces, & &1.id)
+
+      cases
+      |> Enum.with_index(1)
+      |> Enum.reduce_while({:ok, []}, fn {fields, n}, {:ok, checked} ->
+        with true <-
+               bounded?(fields) and fields["ingress"] in ids and fields["egress"] in ["" | ids],
+             {:ok, packet} <- packet(fields) do
+          {redirect, translated} = forward(rules, packet, fields["ingress"], addresses)
+          filter = filter(rules, translated, fields["ingress"], addresses)
+          nat = nat(rules, translated, filter, fields["egress"], addresses)
+          {:cont, {:ok, [[redirect, filter, nat] | checked]}}
+        else
+          {:error, error} -> {:halt, {:error, n, error}}
+          _ -> {:halt, {:error, n, "Check the packet fields and select active interfaces."}}
+        end
+      end)
+      |> case do
+        {:ok, checked} -> {:ok, Enum.reverse(checked)}
+        error -> error
+      end
     else
-      {:error, error} when is_binary(error) -> {:error, error}
-      _ -> {:error, "Check the draft and select active interfaces."}
+      _ -> {:error, nil, "Check the draft and select active interfaces."}
     end
   end
+
+  def run(_, _, _), do: {:error, nil, "Use 1 to #{@max_packets} packets."}
 
   defp packet(fields) do
     with {family, src} <- ip(fields["source"]),
@@ -168,9 +191,7 @@ defmodule GaoSenseWeb.PolicyTrace do
   defp snapshot(_), do: []
 
   defp first(plan, kind, packet, id, addresses) do
-    plan
-    |> PolicyOrder.entries(kind)
-    |> Enum.find_value(fn {r, i} ->
+    Enum.find_value(plan[kind], fn {r, i} ->
       if r.interface == id and r.family == packet.family and r.protocol in ["any", packet.proto] and
            member?(r.ports, packet.port) and member?(r.source_ports, packet.sport) do
         src = endpoint(r.source, packet.src, packet.family, addresses)
@@ -220,7 +241,9 @@ defmodule GaoSenseWeb.PolicyTrace do
         {"inet", n} = ip(target)
         port = packet.port + offset
 
-        {step("forwards", i, :redirect, "Port #{packet.port} → #{target}:#{port}"),
+        result = step("forwards", i, :redirect, "Port #{packet.port} → #{target}:#{port}")
+
+        {Map.put(result, :translation, %{"target" => target, "port" => port}),
          %{packet | dst: n, port: port}}
     end
   end
@@ -257,8 +280,12 @@ defmodule GaoSenseWeb.PolicyTrace do
           end
 
         case nat_target(target, addresses[target]) do
-          nil -> step("nat", i, :unknown, "Cannot select one primary IPv4 address for #{target}.")
-          ip -> step("nat", i, :translate, "Source → #{ip}#{port}")
+          nil ->
+            step("nat", i, :unknown, "Cannot select one primary IPv4 address for #{target}.")
+
+          ip ->
+            step("nat", i, :translate, "Source → #{ip}#{port}")
+            |> Map.put(:translation, %{"target" => ip, "port_mode" => mode})
         end
     end
   end

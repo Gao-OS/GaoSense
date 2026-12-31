@@ -124,10 +124,13 @@ HTML or scripts. Review it as untrusted content.
 
 ## Offline action reports
 
-These five **local-only** handlers work with existing results. No URL,
+These five handlers work with existing results. No URL,
 target, path or command is accepted. They never fetch advisories, contact
-a peer, start an audit or send diagnostic packets. The native socket and
-edit listener cannot import or retrieve these reports.
+a peer, start an audit or send diagnostic packets. The native socket can
+read the completed audit count when the Configd user can already read the
+root-owned, single-link progress file. A partial last line, multiple jobs,
+unsafe permissions or a file over 2 MiB makes the count unavailable.
+No socket can import data or retrieve the four operator imports.
 
 | Action | Required stock result | Retained summary | Lifetime |
 | --- | --- | --- | --- |
@@ -152,8 +155,29 @@ XML digest, a reversed clock or expiry blocks reads. Remove the specific
 file to withdraw the result immediately. The age measures time since
 import in seconds. It cannot verify when the source data was collected.
 The presence or absence of a response body alone cannot establish service
-availability. All five actions count as offline reports in the migration
-table.
+availability. The migration table counts the audit once as a native passive
+read and the other four as local offline reports.
+
+## Operator-selected reports
+
+After importing the gateway configuration, root may share one result with
+both service accounts for 30 seconds. These commands publish distinct groups.
+They replace only the prior sample in the same group. Check the sample time
+and selected job or domain on **Monitor → OPNsense snapshot** before use.
+
+| Local command | Socket action | Shared fields |
+| --- | --- | --- |
+| `gaosense-filter publish-capture UUID` | `interface.capture.view` | The selected job ID, device names, packet count, captured bytes and wire bytes from up to eight existing classic pcap files. No packet content. |
+| `gaosense-filter publish-dns DOMAIN` | `dns.query` | The selected domain and its A and AAAA answers. This command **performs DNS lookups** through the system resolver. |
+| `gaosense-filter publish-dnsbl DOMAIN` | `unbound.domain.test` | The normalized domain, loopback client, verdict and matching suffix from local Unbound data. This check sends no DNS request. |
+| `gaosense-filter publish membership` | `auth.list.groups` | Numeric GIDs and distinct resolved member counts from XML. Unresolved UIDs are excluded. Only the root CLI can list member names. |
+
+The ordinary socket takes **no arguments** for these actions. It cannot
+start a query, choose a job, read a capture or request a new sample. Only
+`membership` can also use the optional sampler. None has a Live button.
+The files remain in `/var/run/gaosense-reports-GROUP.json` until replacement
+or removal. Failed publication leaves the preceding sample available until
+expiry. Remove the corresponding file to withdraw it immediately.
 
 ## External certificate inventory
 

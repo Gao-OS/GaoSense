@@ -1,5 +1,5 @@
 defmodule GaoSense.Configd.OfflineRegistry do
-  @moduledoc "Stock action signatures for local-only historical evidence."
+  @moduledoc "Stock action signatures for historical evidence."
   @scripts "/usr/local/opnsense/scripts/"
   @cached %{
     "firmware.feed" => 1800,
@@ -11,7 +11,7 @@ defmodule GaoSense.Configd.OfflineRegistry do
 
   def definitions do
     [
-      {"firmware.audit", :local, :offline,
+      {"firmware.audit", :native, :passive,
        %{
          "command" => "/usr/sbin/daemon -f " <> @scripts <> "firmware/launcher.sh security",
          "type" => "script",

@@ -661,6 +661,31 @@ template_trials() (
     test "$(sha256 -q "$xml")" = "$before"
     step "Verified NXDOMAIN and rollback for single and full DNS blocklist trials"
 )
+reservation_trial() (
+    step "Checking the Kea reservation grant"
+    grant=/var/run/gaosense-gateway/enable-template-web
+    reservations=/var/run/gaosense-gateway/enable-kea-reservations
+    for file in "$grant" "$reservations"; do
+        test ! -e "$file" && test ! -L "$file" || exit 1
+    done
+    before=$(sha256 -q "$root/kea/active.conf")
+    original=$(sha256 -q "$xml")
+    printf '%s\n' template-web-v1 > "$grant"
+    cat "$operator" "$secret" | client _gaosense reservations-disabled
+    printf '%s\n' kea-reservations-v1 > "$reservations"
+    ticket=$(cat "$operator" "$secret" | client _gaosense reservations-start)
+    test "${#ticket}" = 48
+    grep -qF '192.168.1.43' "$root/kea/active.conf"
+    step "Check Kea reservation offer on $nic"
+    read -r reply
+    test "$reply" = GS-OFFER
+    { cat "$operator" "$secret"; printf '%s' "$ticket"; } | client _gaosense reservations-cancel
+    rm "$grant" "$reservations"
+    test "$(sha256 -q "$root/kea/active.conf")" = "$before"
+    test "$(sha256 -q "$xml")" = "$original"
+    test ! -e "$root/transaction.json"
+    step "Verified Kea reservation trial and rollback"
+)
 deploy_kea() {
     step "Preparing independent DHCPv4 on the disposable LAN"
     root=/usr/local/etc/gaosense-services
@@ -750,6 +775,7 @@ FAIL
     review=$(gaosense-gateway profile_compare kea 1)
     sha=$(printf '%s\n' "$review" | sed -n 's/.*"sha256":"\([a-f0-9]*\)".*/\1/p')
     gaosense-gateway profile_restore kea 1 "$sha" > /dev/null
+    reservation_trial
     rm "$root/kea/enable-live" "$root/unbound/enable-live"
     check_dual_dns 192.168.1.12
     /usr/local/etc/rc.d/gaosense_kea onestatus

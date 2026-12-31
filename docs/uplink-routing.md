@@ -122,6 +122,44 @@ seconds between samples resets the counters. There is no promise of
 uninterrupted sessions. The watchdog leaves existing PF states, the system
 routing table, DHCPv6 delegation and the ordinary policy anchor unchanged.
 
+### Reading a path change
+
+Open **Rule paths** in the IPv4 panel to find a version 2 rule in grant
+order. Each row shows its group and the links eligible for new connections,
+or **Blocked**. The group details below show the active tier, weights
+and explanation. A group can still be ready while it uses a
+backup tier or a reduced pool. The snapshot describes a verified policy
+selection. It cannot identify the member PF will use for a specific packet.
+
+The local `uplink_status` command and the WAN overview include one
+`decisions` entry per group in grant order. Version 1 uses a single entry,
+with link 1 for primary and link 2 for backup. The `tiers` array follows
+link order. A null tier means the link is outside this group. The console
+checks each reason against link health, membership and the active pool.
+Older snapshots without decisions still show the selected paths.
+
+| Reason | Observation |
+| --- | --- |
+| `qualifying` | The group is blocked while a healthy link accumulates good samples. |
+| `ineligible` | No link is up and a degraded link cannot enter service. |
+| `unverified` | No link is up or degraded and some samples are unknown. |
+| `outage` | All members are down. |
+| `holding` | A selected link is down or unknown, within the three-sample grace period. |
+| `degraded` | A degraded member remains selected. |
+| `fallback` | The selected tier is below the first preference. |
+| `reduced` | Only part of the preferred tier is active. |
+| `preferred` | Every preferred member is selected and healthy. |
+
+The first verified sample starts each count at zero. The initial activation,
+a change in selected members, a block and a restoration each increment
+`changes` once per affected group. A change in health alone leaves the count
+unchanged. The record retains only the previous link numbers (`[]` means
+blocked) and the UTC time of the last change. Both are null until the first
+change. Counts stop at 2,147,483,647. A failed check, a new grant or link
+identity, a sampling gap over 20 seconds or writer restart clears history.
+If the wall clock moves behind a recorded change, the record resets without
+affecting link selection. Check the private audit log for earlier switches.
+
 ## Withdrawal and recovery
 
 Remove the grant. Wait for `disabled` and verify the anchor is empty before
@@ -144,6 +182,8 @@ It starts with a version 1 grant, then loads three rules with opposing
 preferences and a weighted pool. Six independent payloads must arrive
 exactly once, four on the first receiver and two on the second. The test
 repeats this after killing the writer and recovering from its journal.
+It checks that a single loss produces three different group decisions,
+that a total outage is reported and that writer restart resets history.
 
 The default run makes eight failover and failback cycles. It checks both
 receivers are listening during a dual outage, withdraws the grant and

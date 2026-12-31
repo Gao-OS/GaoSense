@@ -172,6 +172,12 @@ Select **Withdraw Unbound overrides**, then **Review removal**. Check
 every deletion before choosing **Withdraw for 60s**. Verify client DNS
 before confirming. The saved draft remains available for a later trial.
 
+For an established Kea IPv4 service, save **Static bindings** separately
+from pool and DNS edits. With the [reservation grant](templates.md#editing-kea-ipv4-reservations),
+select **Edit Kea IPv4 reservations**. Review added, edited and removed
+bindings. Check the affected clients after Kea restarts. A conflicting
+active lease blocks the change.
+
 ### Managed DNS blocks
 
 Start with a deployed Unbound profile. In **Manage → DNS & DHCP**, keep its

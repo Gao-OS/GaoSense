@@ -116,6 +116,10 @@ defmodule GaoSenseWeb.ServiceEditor do
           />
         </label>
       <% end %>
+      <p :if={@profile == "kea"}>
+        Once Kea is running, save static binding changes separately from other edits.
+        Apply them under Service trials → Edit Kea IPv4 reservations.
+      </p>
       <.group
         :for={name <- ServiceDraft.groups(@profile)}
         name={name}

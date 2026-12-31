@@ -119,7 +119,7 @@ defmodule GaoSenseWeb.WanPanel do
       <div class="plan-head">
         <h2>IPv4 policy routing</h2>
         <.dm_badge
-          variant={if @path.status in ~w(primary backup ready), do: "success", else: "warning"}
+          variant={routing_variant(@path)}
           soft
           pill
         >
@@ -127,6 +127,9 @@ defmodule GaoSenseWeb.WanPanel do
         </.dm_badge>
       </div>
       <p>Checked {timestamp(@path.checked_at)}</p>
+      <p :if={@path[:decision] || (@path[:groups] && hd(@path.groups).decision)}>
+        Changes include the initial activation. Counts reset when monitoring restarts or sampling is interrupted.
+      </p>
       <%= cond do %>
         <% @path.status == "error" -> %>
           <p>Cannot verify the active rules. Check the local watchdog and PF anchor.</p>
@@ -144,6 +147,15 @@ defmodule GaoSenseWeb.WanPanel do
               </dd>
             </div>
           </dl>
+          <details class="wan-address" id="uplink-rules">
+            <summary>Rule paths · {length(@path.paths)} rules</summary>
+            <dl>
+              <div :for={{rule, group, links} <- @path.paths} id={"uplink-rule-#{rule}"}>
+                <dt>Rule {rule} · Group {group}</dt>
+                <dd>{path_label(links)}</dd>
+              </div>
+            </dl>
+          </details>
           <section
             :for={{g, i} <- Enum.with_index(@path.groups, 1)}
             id={"uplink-group-#{i}"}
@@ -164,6 +176,7 @@ defmodule GaoSenseWeb.WanPanel do
               </div>
             </dl>
             <p :if={g.active == []}>No eligible link. New matching connections are blocked.</p>
+            <.decision :if={g.decision} value={g.decision} />
           </section>
         <% true -> %>
           <dl>
@@ -174,6 +187,7 @@ defmodule GaoSenseWeb.WanPanel do
               <dt>Backup monitor</dt><dd>{String.capitalize(@path.backup)}</dd>
             </div>
           </dl>
+          <.decision :if={@path.decision} value={@path.decision} legacy={true} />
           <p>
             Only new connections matching the approved rule use this selection. IPv6 delegation runs independently.
           </p>
@@ -181,6 +195,66 @@ defmodule GaoSenseWeb.WanPanel do
     </section>
     """
   end
+
+  attr(:value, :map, required: true)
+  attr(:legacy, :boolean, default: false)
+
+  defp decision(assigns) do
+    ~H"""
+    <p>{reason(@value.reason)}</p>
+    <dl>
+      <div>
+        <dt>Selection changes</dt>
+        <dd>{@value.changes}</dd>
+      </div>
+      <div :if={@value.previous}>
+        <dt>Previous path</dt>
+        <dd>{if @legacy, do: legacy_label(@value.previous), else: path_label(@value.previous)}</dd>
+      </div>
+      <div :if={@value.changed_at}>
+        <dt>Last change</dt>
+        <dd>{timestamp(@value.changed_at)}</dd>
+      </div>
+    </dl>
+    """
+  end
+
+  defp routing_variant(%{status: "ready", groups: groups}) do
+    if Enum.all?(groups, &(is_nil(&1.decision) or &1.decision.reason == "preferred")),
+      do: "success",
+      else: "warning"
+  end
+
+  defp routing_variant(%{status: "primary", decision: nil}), do: "success"
+  defp routing_variant(%{decision: %{reason: "preferred"}}), do: "success"
+  defp routing_variant(_), do: "warning"
+
+  defp path_label([]), do: "Blocked"
+  defp path_label([link]), do: "Link #{link}"
+  defp path_label(links), do: "Links " <> Enum.join(links, ", ")
+  defp legacy_label([]), do: "Blocked"
+  defp legacy_label([1]), do: "Primary"
+  defp legacy_label([2]), do: "Backup"
+
+  defp reason("qualifying"), do: "Waiting for two consecutive good samples."
+  defp reason("ineligible"), do: "Degraded links cannot enter service."
+
+  defp reason("unverified"),
+    do: "Some monitors have no valid sample. No healthy link is available."
+
+  defp reason("outage"), do: "All links in this group are down."
+
+  defp reason("holding"),
+    do: "A selected link is down or unknown. Removal requires three consecutive bad samples."
+
+  defp reason("degraded"), do: "A degraded link remains in service."
+
+  defp reason("fallback"),
+    do:
+      "Using a backup tier. A returning preferred link needs six good samples while a path remains active."
+
+  defp reason("reduced"), do: "Only part of the preferred pool is active."
+  defp reason("preferred"), do: "All preferred links are healthy and selected."
 
   defp address(assigns) do
     ~H"""

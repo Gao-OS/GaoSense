@@ -372,6 +372,88 @@ defmodule GaoSense.Configd.UplinkTest do
     ]
   }
 
+  test "the legacy path tracks only verified transitions and resets after a gap", %{s: s, h: h} do
+    first = tick(s, h)
+
+    assert [%{reason: "qualifying", changes: 0, changed_at: nil, previous: nil, tiers: [1, 2]}] =
+             first.report.decisions
+
+    up = tick(first, h)
+    assert [%{reason: "preferred", changes: 1, previous: []}] = up.report.decisions
+    assert hd(up.report.decisions).changed_at == up.report.checked_at
+    put(h, :monitors, %{"GW_A" => 100, "GW_B" => 0})
+    held = tick(up, h, 2)
+    assert [%{reason: "holding", changes: 1}] = held.report.decisions
+    assert hd(held.report.decisions).changed_at == up.report.checked_at
+    assert get(h).writes == 2
+    backup = tick(held, h)
+    assert [%{reason: "fallback", changes: 2, previous: [1]}] = backup.report.decisions
+    put(h, :clock, 1_000)
+    reset = tick(backup, h)
+    assert [%{reason: "qualifying", changes: 0, previous: nil}] = reset.report.decisions
+    put(h, :fail, true)
+    failed = tick(reset, h)
+    assert failed.report.status == :error
+    refute Map.has_key?(failed.report, :decisions)
+    assert failed.history == %{}
+    assert get(h).rules =~ "block drop"
+  end
+
+  test "a wall-clock correction clears future change times without affecting policy selection" do
+    {:ok, cfg} = UplinkPolicy.parse(JSON.encode!(@policy))
+    blocked = UplinkPolicy.advance(%{}, @up, cfg)
+    initial = UplinkPolicy.decisions(cfg, blocked, %{}, 100)
+    ready = UplinkPolicy.advance(blocked, @up, cfg)
+    first = UplinkPolicy.decisions(cfg, ready, Map.put(blocked, :decisions, initial), 105)
+    assert [%{changes: 1, previous: [], changed_at: 105}] = first
+
+    assert [%{reason: "preferred", changes: 0, changed_at: nil, previous: nil}] =
+             UplinkPolicy.decisions(cfg, ready, Map.put(ready, :decisions, first), 99)
+
+    saturated = [%{hd(first) | changes: 2_147_483_647}]
+
+    assert [%{changes: 2_147_483_647, previous: [1], changed_at: 110}] =
+             UplinkPolicy.decisions(cfg, blocked, Map.put(ready, :decisions, saturated), 110)
+  end
+
+  test "group decisions separate partial failure, hold-down and shared health without extra writes",
+       %{s: s, h: h, grant: file} do
+    :ok = PrivateFiles.replace(file, JSON.encode!(@multi))
+    up = tick(s, h, 2)
+    assert Enum.all?(up.report.decisions, &(&1.reason == "preferred" and &1.changes == 1))
+    put(h, :monitors, %{"GW_A" => 40, "GW_B" => 0})
+    degraded = tick(up, h, 4)
+    assert Enum.map(degraded.report.decisions, & &1.reason) == ~w(degraded preferred degraded)
+    assert get(h).writes == 2
+    put(h, :monitors, %{"GW_A" => 0, "GW_B" => 100})
+    switched = tick(degraded, h, 3)
+
+    assert [
+             %{tiers: [1, 1], reason: "reduced", previous: [1, 2], changes: 2},
+             %{tiers: [2, 1], reason: "fallback", previous: [2], changes: 2},
+             %{tiers: [1, nil], reason: "preferred", previous: [], changes: 1}
+           ] = switched.report.decisions
+
+    put(h, :monitors, %{"GW_A" => 0, "GW_B" => 0})
+    held = tick(switched, h, 5)
+    assert held.report.decisions == switched.report.decisions
+    back = tick(held, h)
+    assert Enum.map(back.report.decisions, & &1.changes) == [3, 3, 1]
+    put(h, :monitors, %{"GW_A" => 100, "GW_B" => 0})
+    partial = tick(back, h, 3)
+    assert List.last(partial.report.decisions).reason == "outage"
+    assert partial.report.status == :partial
+    put(h, :monitors, %{"GW_A" => 25, "GW_B" => 0})
+    slow = tick(partial, h)
+    assert List.last(slow.report.decisions).reason == "ineligible"
+    put(h, :monitors, %{})
+    blocked = tick(slow, h, 3)
+    assert Enum.all?(blocked.report.decisions, &(&1.reason == "unverified"))
+    assert get(h).writes == 6
+    :ok = PrivateFiles.replace(file, JSON.encode!(@policy))
+    assert [%{changes: 0, previous: nil}] = tick(blocked, h).report.decisions
+  end
+
   test "rejects invalid, duplicate, ambiguous and unused group entries" do
     [a, b] = @multi["links"]
 
@@ -527,6 +609,8 @@ defmodule GaoSense.Configd.UplinkTest do
 
     p = tick(Uplink.new(ctx), h, 2)
     assert p.report.status == :ready
+    assert length(p.report.decisions) == 8
+    assert byte_size(JSON.encode!(p.report)) < 4_096
     for _ <- 1..8, do: assert_received({:sample, _})
     refute_received {:sample, _}
     assert length(Regex.scan(~r/ round-robin /, get(h).rules)) == 16
@@ -557,6 +641,7 @@ defmodule GaoSense.Configd.UplinkTest do
         assert p.report.status == :ready
         put(h, :monitors, %{"GW_A" => 0, "GW_B" => 100})
         b = tick(p, h, 3)
+        assert Enum.map(b.report.decisions, & &1.changes) == [2, 2, 1]
         refute get(h).rules =~ "em2"
         put(h, :monitors, %{"GW_A" => 0, "GW_B" => 0})
         p = tick(b, h, 6)
@@ -567,6 +652,7 @@ defmodule GaoSense.Configd.UplinkTest do
         put(h, :monitors, %{"GW_A" => 0, "GW_B" => 0})
         recovered = tick(Uplink.new(lost.ctx), h, 2)
         assert recovered.report.status == :ready
+        assert Enum.all?(recovered.report.decisions, &(&1.changes == 1 and &1.previous == []))
         File.rm!(file)
         off = tick(recovered, h, 2)
         assert off.report.status == :disabled

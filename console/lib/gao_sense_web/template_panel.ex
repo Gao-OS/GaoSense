@@ -3,7 +3,7 @@ defmodule GaoSenseWeb.TemplatePanel do
   use Phoenix.Component
   import DuskmoonPhoenix.Component.DataDisplay.Badge, only: [dm_badge: 1]
   import GaoSenseWeb.OperatorApproval, only: [approval: 1]
-  alias GaoSense.Configd.{DNSPolicy, ProfileGroups}
+  alias GaoSense.Configd.{DNSPolicy, KeaReservations, ProfileGroups}
   alias GaoSenseWeb.{ServiceRecords, TemplatePlan}
 
   def panel(assigns) do
@@ -11,6 +11,7 @@ defmodule GaoSenseWeb.TemplatePanel do
       assign(assigns,
         running: TemplatePlan.running?(assigns.plan),
         withdraw: assigns.group == "unbound-withdraw",
+        reservations: assigns.group == KeaReservations.group(),
         blocklist: not is_nil(DNSPolicy.action(assigns.group))
       )
 
@@ -35,11 +36,15 @@ defmodule GaoSenseWeb.TemplatePanel do
           <%= if @running do %>
             <p :if={@withdraw}>Confirm only if the old DNS overrides should stay removed.
               Check that local clients still resolve names. You can deploy your saved draft later.</p>
+            <p :if={@reservations}>
+              Verify the expected address on the DHCP client before confirming.
+              Rolling back cannot revoke an issued lease.
+            </p>
             <p :if={@blocklist}>
               Check a blocked domain and an unrelated local record before confirming.
               Removing a block restores normal resolution, subject to other DNS policies.
             </p>
-            <p :if={!@withdraw and !@blocklist}>
+            <p :if={!@withdraw and !@blocklist and !@reservations}>
               Check DNS, leases or advertisements from another client before confirming.
               Leaving this view lets the watchdog roll the trial back.
             </p>
@@ -62,12 +67,16 @@ defmodule GaoSenseWeb.TemplatePanel do
               Local records and forwarding rules listed here may stop working.
               Your saved draft stays available.
             </p>
+            <p :if={@reservations} class="plan-error">
+              Kea will restart on this subnet. Verify each MAC address, reserved IP and hostname.
+              A conflicting active lease prevents confirmation.
+            </p>
             <p :if={@blocklist} class="plan-error">
               Blocked domains and their subdomains return NXDOMAIN.
               Unbound reloads the list on this gateway for all clients.
             </p>
             <ServiceRecords.warning
-              :if={!@withdraw and !@blocklist}
+              :if={!@withdraw and !@blocklist and !@reservations}
               services={ProfileGroups.services(@group)}
             />
             <.approval
@@ -80,6 +89,10 @@ defmodule GaoSenseWeb.TemplatePanel do
             <button type="button" phx-click="discard" phx-target={@target}>Discard review</button>
           <% end %>
         <% else %>
+          <p :if={@reservations}>
+            Change only static bindings on the running Kea DHCPv4 service.
+            Leave pools, lease time and DNS unchanged. The gateway requires a separate reservation grant.
+          </p>
           <p :if={@withdraw}>Review the active Unbound overrides before removing them.
             The gateway administrator must also enable DNS withdrawal.</p>
           <p :if={@blocklist}>
@@ -90,7 +103,7 @@ defmodule GaoSenseWeb.TemplatePanel do
             <% end %>
             Keep host records and forwarders unchanged. This requires the separate DNS blocklist grant.
           </p>
-          <p :if={!@withdraw and !@blocklist}>
+          <p :if={!@withdraw and !@blocklist and !@reservations}>
             Compare saved profiles with running service files, then try the changes for up to one minute.
           </p>
           <div class="plan-edit">
@@ -135,6 +148,7 @@ defmodule GaoSenseWeb.TemplatePanel do
         <p>Review SHA-256 <code>{@plan.digest}</code></p>
         <div :for={{name, change} <- @plan.profiles}>
           <h3>{group_label(@profiles, name)}</h3>
+          <.bindings :if={@reservations} change={change} />
           <ServiceRecords.comparison id={"template-diff-#{name}"} service={name} change={change} />
         </div>
       </section>
@@ -142,6 +156,22 @@ defmodule GaoSenseWeb.TemplatePanel do
     """
   end
 
+  defp bindings(assigns) do
+    rows = KeaReservations.edits(assigns.change.previous, assigns.change.content)
+    assigns = assign(assigns, :rows, rows)
+
+    ~H"""
+    <dl aria-label="Changed reservations">
+      <div :for={row <- @rows} class="plan-row">
+        <dt><code>{row.mac}</code></dt>
+        <dd :if={row.old}>Before · {row.old.ip} · {row.old.host}</dd>
+        <dd :if={row.new}>After · {row.new.ip} · {row.new.host}</dd>
+      </div>
+    </dl>
+    """
+  end
+
+  defp group_label(_, "kea-reservations"), do: "Edit Kea IPv4 reservations"
   defp group_label(_, "unbound-quick"), do: "Change one DNS block"
   defp group_label(_, "unbound-blocklist"), do: "Replace DNS blocklist"
   defp group_label(_, "unbound-withdraw"), do: "Withdraw Unbound overrides"

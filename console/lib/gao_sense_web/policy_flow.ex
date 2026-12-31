@@ -7,7 +7,7 @@ defmodule GaoSenseWeb.PolicyFlow do
   import DuskmoonPhoenix.Component.Action.Button, only: [dm_btn: 1]
   import GaoSenseWeb.OperatorApproval, only: [approval: 1]
   alias GaoSense.AliasCatalog
-  alias GaoSenseWeb.PolicyDraft
+  alias GaoSenseWeb.{PacketSuite, PolicyDraft, PolicyTrace}
   alias Phoenix.LiveView.JS
 
   def by_interface(plan, interfaces) do
@@ -244,11 +244,153 @@ defmodule GaoSenseWeb.PolicyFlow do
               <code>{step.text}</code>
             </li>
           </ol>
+          <button
+            :if={@trace.steps}
+            type="button"
+            phx-click="packet-suite"
+            phx-value-op="capture"
+            phx-value-nonce={@nonce}
+            phx-target={@target}
+          >Save this path as a test</button>
         <% end %>
       </div>
     </section>
     """
   end
+
+  def suite(assigns) do
+    suite = assigns.suite
+
+    assigns =
+      assign(assigns,
+        count: length(suite.cases),
+        passed: suite.results && Enum.count(suite.results, &(&1 == [])),
+        stages: @stages
+      )
+
+    ~H"""
+    <section id="pf-suite" aria-label="Packet regression tests">
+      <div class="plan-head">
+        <strong>Packet tests · {@count}/{PolicyTrace.limit()}</strong>
+        <span
+          :if={@suite.results}
+          role="status"
+          class={["pf-count", if(@passed == @count, do: "pass", else: "block")]}
+        >
+          {@passed} of {@count} matched
+        </span>
+        <span :if={@count > 0 and !@suite.results} class="pf-count" role="status">Run again</span>
+      </div>
+      <p :if={@count == 0}>
+        Save a checked packet above or paste tests below. Rerun them after a draft change.
+      </p>
+      <p :if={@suite.error} class="plan-error" role="alert">{@suite.error}</p>
+      <div :if={@count > 0}>
+        <p>Draft only · No traffic sent. Leaving the firewall editor clears these tests.</p>
+        <div class="plan-buttons">
+          <.dm_btn
+            type="button"
+            variant="primary"
+            phx-click="packet-suite"
+            phx-target={@target}
+            phx-value-op="run"
+            phx-value-nonce={@nonce}
+          >
+            Run all tests
+          </.dm_btn>
+          <button type="button" data-copy="packet-tests-json">Copy tests</button>
+        </div>
+        <ol aria-label="Saved packet tests">
+          <li :for={{packet, index} <- Enum.with_index(@suite.cases)}>
+            <% issues = @suite.results && Enum.at(@suite.results, index) %>
+            <div class="plan-head">
+              <strong>{index + 1} · {String.upcase(packet["protocol"])} · {String.upcase(
+                packet["ingress"]
+              )}{if packet["egress"] != "", do: " → " <> String.upcase(packet["egress"])}</strong>
+              <span :if={issues} class={["pf-count", if(issues == [], do: "pass", else: "block")]}>
+                {if issues == [], do: "Matched", else: "Check path"}
+              </span>
+              <button
+                type="button"
+                phx-click="packet-suite"
+                phx-target={@target}
+                phx-value-op="remove"
+                phx-value-nonce={@nonce}
+                phx-value-index={index}
+                aria-label={"Remove packet test #{index+1}"}
+              >Remove</button>
+            </div>
+            <code>{endpoint(packet["source"], packet["source_port"])} → {endpoint(
+              packet["destination"],
+              packet["port"]
+            )}</code>
+            <div>Expect {Enum.join(expectations(packet["expect"]), " · ")}</div>
+            <div :for={issue <- issues || []} class="plan-error">
+              <button
+                :if={is_integer(issue.step.index)}
+                type="button"
+                phx-click={JS.focus(to: "#pf-#{issue.step.group}-#{issue.step.index}")}
+              >
+                {@stages[issue.step.group]} {issue.step.index + 1}
+              </button>
+              <strong :if={is_nil(issue.step.index)}>{@stages[issue.step.group]}</strong>
+              <div>
+                {if issue.expected, do: "Expected #{label(issue.expected)} · "}Got {label(
+                  issue.actual
+                )}
+              </div>
+              <div>{issue.step.text}</div>
+            </div>
+          </li>
+        </ol>
+      </div>
+      <details class="plan-import">
+        <summary>{if @count > 0, do: "View or replace tests", else: "Paste packet tests"}</summary>
+        <pre :if={@count > 0} id="packet-tests-json">{Jason.encode!(@suite.cases, pretty: true)}</pre>
+        <form
+          id="packet-suite-source"
+          phx-submit="packet-suite"
+          phx-target={@target}
+          autocomplete="off"
+        >
+          <input type="hidden" name="nonce" value={@nonce} />
+          <input type="hidden" name="op" value="load" />
+          <label>
+            Packet tests JSON · Up to 16 KiB <textarea
+              name="json"
+              rows="5"
+              spellcheck="false"
+              required
+              maxlength={PacketSuite.max_bytes()}
+              placeholder={
+                ~s([{"ingress":"lan","egress":"","protocol":"icmp","source":"192.0.2.5","destination":"192.0.2.1","expect":{"filter":"block"}}])
+              }
+            ></textarea>
+          </label>
+          <button type="submit">{if @count > 0,
+            do: "Replace and run all tests",
+            else: "Load and run tests"}</button>
+        </form>
+      </details>
+    </section>
+    """
+  end
+
+  defp endpoint(ip, nil), do: ip
+
+  defp endpoint(ip, port),
+    do: if(String.contains?(ip, ":"), do: "[#{ip}]:#{port}", else: "#{ip}:#{port}")
+
+  defp expectations(expect) do
+    for stage <- ~w(forward filter nat),
+        value = expect[stage],
+        do: "#{if stage == "nat", do: "NAT", else: stage} #{label(value)}"
+  end
+
+  defp label(%{"target" => target, "port" => port}), do: "#{target}:#{port}"
+  defp label(%{"target" => target, "port_mode" => mode}), do: "#{target} (#{mode})"
+  defp label("none"), do: "no match"
+  defp label(other), do: other
 
   def order(assigns) do
     ~H"""

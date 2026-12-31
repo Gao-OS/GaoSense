@@ -57,7 +57,7 @@ defmodule GaoSense.Configd.PassiveActionsTest do
 
   test "native reads require matching definitions, previews stay local and neither grants service control",
        ctx do
-    assert length(ctx.passive) == 20 and length(ctx.previews) == 20
+    assert length(ctx.passive) == 21 and length(ctx.previews) == 20
     file = Path.join(ctx.tmp_dir, "catalog.json")
     assert {:ok, _} = Import.publish(@xml, ctx.tmp_dir, file)
     no_read = fn _ -> flunk("must not probe") end

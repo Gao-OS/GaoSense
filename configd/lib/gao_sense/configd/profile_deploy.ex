@@ -11,6 +11,8 @@ defmodule GaoSense.Configd.ProfileDeploy do
     DNSPolicy,
     IPv6Live,
     KeaLive,
+    KeaReservations,
+    LeaseView,
     PrivateFiles,
     ProfileGroups,
     ProfileStore,
@@ -117,7 +119,8 @@ defmodule GaoSense.Configd.ProfileDeploy do
            true <- allowed_change?(sub, old, draft, mode),
            :ok <- PrivateFiles.temporary(sub.dir, draft.content, &sub.check.(draft.name, &1)),
            {:ok, context} when is_binary(context) <-
-             adapter.preflight(sub, old, draft.content, draft.xml) do
+             adapter.preflight(sub, old, draft.content, draft.xml),
+           true <- leases_safe?(sub, old, draft.content) do
         plan = %{
           sub: sub,
           adapter: adapter,
@@ -141,7 +144,36 @@ defmodule GaoSense.Configd.ProfileDeploy do
       (is_nil(mode) or ProfileStore.reproducible?(sub, draft.xml, old))
   end
 
+  defp allowed_change?(%{name: "kea"} = sub, old, draft, mode) do
+    KeaReservations.allowed?(old, draft.content, mode) and
+      (is_nil(mode) or ProfileStore.reproducible?(sub, draft.xml, old))
+  end
+
   defp allowed_change?(_, _, _, mode), do: is_nil(mode)
+
+  # Do not query the control socket until the driver has verified ownership.
+  # Recheck after review, immediately before activation and at confirmation.
+  defp leases_safe?(%{name: "kea"} = sub, old, new) when old != "" do
+    case KeaReservations.delta(old, new) do
+      %{add: [], remove: []} ->
+        true
+
+      changes ->
+        fetch = Map.get(sub, :reservation_leases, fn -> LeaseView.read("kea") end)
+
+        case fetch.() do
+          {:ok, %{leases: leases, truncated: false}} ->
+            KeaReservations.compatible?(changes, leases)
+
+          _ ->
+            false
+        end
+    end
+  catch
+    _, _ -> false
+  end
+
+  defp leases_safe?(_, _, _), do: true
 
   defp fresh?(store, [first | _] = plans) do
     store.read.() == {:ok, first.xml} and
@@ -172,6 +204,11 @@ defmodule GaoSense.Configd.ProfileDeploy do
   @doc false
   def blocklist_prepare(store, xml, mode) do
     prepare_group(store, ["unbound"], xml, xml, mode)
+  end
+
+  @doc false
+  def reservations_prepare(store, xml) do
+    prepare_group(store, ["kea"], xml, xml, KeaReservations.group())
   end
 
   defp prepare_group(store, names, xml, candidate, mode) do
@@ -340,6 +377,7 @@ defmodule GaoSense.Configd.ProfileDeploy do
         enabled?(sub) and journal(sub) == {:ok, old, nil} and
           PrivateFiles.read(Path.join(sub.dir, "current.conf"), sub.uid, @max) == {:ok, new} and
           match?({:ok, _}, adapter.preflight(sub, new, new, xml)) and
+          leases_safe?(sub, old, new) and
           (adapter != UnboundLive or UnboundLive.blocks_active?(sub, old, new))
       end)
     else
@@ -440,6 +478,7 @@ defmodule GaoSense.Configd.ProfileDeploy do
       undo = [entry | stack]
 
       with true <- valid.() and dependencies_ready?(plan, plans),
+           true <- leases_safe?(plan.sub, plan.old, plan.new),
            true <- valid.() and fresh?(store, plans),
            bytes when byte_size(bytes) <= @undo_limit <- JSON.encode!(undo),
            :ok <- PrivateFiles.replace(Path.join(store.dir, @undo), bytes),

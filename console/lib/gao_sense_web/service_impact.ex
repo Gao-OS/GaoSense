@@ -1,6 +1,6 @@
 defmodule GaoSenseWeb.ServiceImpact do
   @moduledoc "Summaries of generated service files. The full reviewed diff remains authoritative."
-  alias GaoSense.Configd.DNSPolicy
+  alias GaoSense.Configd.{DNSPolicy, KeaReservations}
 
   def compare("unbound", %{previous: old, content: new}) do
     delta = DNSPolicy.delta(old, new)
@@ -19,12 +19,16 @@ defmodule GaoSenseWeb.ServiceImpact do
   end
 
   def compare(service, %{previous: old, content: new}) when service in ~w(dnsmasq kea kea6) do
+    bindings = if service == "kea", do: reservations(old, new), else: []
     old = pools(service, old)
     new = pools(service, new)
 
-    for {key, title} <- [v4: "IPv4 capacity", v6: "IPv6 capacity", bindings: "Reservations"],
-        old[key] != new[key],
-        do: "#{title} #{old[key]} → #{new[key]}"
+    stats =
+      for {key, title} <- [v4: "IPv4 capacity", v6: "IPv6 capacity", bindings: "Reservations"],
+          old[key] != new[key],
+          do: "#{title} #{old[key]} → #{new[key]}"
+
+    stats ++ bindings
   rescue
     _ -> []
   end
@@ -32,6 +36,14 @@ defmodule GaoSenseWeb.ServiceImpact do
   def compare(_, _), do: []
   defp count(_, []), do: []
   defp count(label, list), do: ["#{label} × #{length(list)}"]
+
+  defp reservations(old, new) do
+    rows = KeaReservations.edits(old, new)
+
+    count("Add binding", Enum.filter(rows, &is_nil(&1.old))) ++
+      count("Edit binding", Enum.filter(rows, &(&1.old && &1.new))) ++
+      count("Remove binding", Enum.filter(rows, &is_nil(&1.new)))
+  end
 
   defp pools(_, ""), do: %{v4: 0, v6: 0, bindings: 0}
 

@@ -39,7 +39,13 @@ defmodule GaoSense.Configd.TemplatesTest do
                <TrafficShaper><pipes><pipe><enabled>1</enabled></pipe></pipes></TrafficShaper>
                <Kea><dhcp6><general><enabled>1</enabled><interfaces>lan</interfaces></general></dhcp6></Kea>
              </OPNsense>
-           """) == %{@enabled | flowd: false}
+           """) == %{
+             @enabled
+             | flowd: false,
+               kea_dhcp4: false,
+               kea_ddns: false,
+               kea_ctrl_agent: false
+           }
 
     assert flags("""
              <dnsmasq><enable> 0 </enable></dnsmasq>
@@ -110,7 +116,7 @@ defmodule GaoSense.Configd.TemplatesTest do
     end
 
     assert Enum.sort(File.ls!(dir)) ==
-             ~w(rc.dnsmasq.preview rc.flowd.preview rc.flowd_aggregate.preview rc.monit.preview rc.netflow.preview)
+             ~w(flowd.conf.preview rc.dnsmasq.preview rc.flowd.preview rc.flowd_aggregate.preview rc.monit.preview rc.netflow.preview)
   end
 
   test "cleanup only removes a private regular preview for the chosen template", %{directory: dir} do
@@ -151,17 +157,62 @@ defmodule GaoSense.Configd.TemplatesTest do
     assert File.ls!(dir) == ["rc.dnsmasq.preview"]
   end
 
+  test "Kea stages and removes a whole pair, with independent flags and no XML interpolation", %{
+    directory: dir
+  } do
+    flags =
+      flags("""
+      <OPNsense><Kea>
+        <dhcp4><general><enabled>1</enabled></general></dhcp4>
+        <dhcp6><general><enabled>0</enabled><interfaces>wan</interfaces></general></dhcp6>
+        <ddns><general><enabled>1</enabled><key>SECRET</key></general></ddns>
+        <ctrl_agent><general><enabled>0</enabled></general></ctrl_agent>
+      </Kea></OPNsense>
+      """)
+
+    config = %{templates: flags}
+
+    assert {:ok, %{outputs: [rc, control]}} =
+             Templates.invoke("template.reload", ["OPNsense.Kea"], config, dir)
+
+    assert rc.content == ~s(kea_enable="NO"\n)
+    assert control.file == "keactrl.conf.preview"
+
+    for line <- ~w(dhcp4=yes dhcp6=no dhcp_ddns=yes ctrl_agent=no),
+        do: assert(line in String.split(control.content, "\n"))
+
+    refute control.content =~ "SECRET"
+
+    assert {:error, :unavailable} =
+             Templates.invoke(
+               "template.reload",
+               ["OPNsense.Kea"],
+               %{templates: Map.delete(flags, :kea_ddns)},
+               dir
+             )
+
+    assert File.read!(Path.join(dir, control.file)) == control.content
+
+    assert {:ok, %{outputs: [_, _]}} =
+             Templates.invoke("template.cleanup", ["OPNsense/Kea"], nil, dir)
+
+    assert File.ls!(dir) == []
+  end
+
   test "Netflow stages and cleans independent capture and collection flags", %{directory: dir} do
     config = %{templates: %{@disabled | flowd: true}}
 
-    assert {:ok, %{outputs: [net, flow, aggregate]}} =
+    assert {:ok, %{outputs: [net, flow, aggregate, collector]}} =
              Templates.invoke("template.reload", ["OPNsense.Netflow"], config, dir)
 
     assert net.content =~ ~s(netflow_enable="NO")
     assert flow.content =~ ~s(flowd_enable="YES")
     assert aggregate.content =~ ~s(flowd_aggregate_enable="YES")
 
-    for row <- [net, flow, aggregate] do
+    assert collector.file == "flowd.conf.preview"
+    assert collector.content =~ "listen on 127.0.0.1:2056"
+
+    for row <- [net, flow, aggregate, collector] do
       assert File.read!(Path.join(dir, row.file)) == row.content
     end
 
@@ -180,7 +231,7 @@ defmodule GaoSense.Configd.TemplatesTest do
     assert {:ok, %{outputs: written}} = Templates.invoke("template.reload", group, config, dir)
 
     assert Enum.map(written, & &1.file) ==
-             ~w(rc.monit.preview rc.netflow.preview rc.flowd.preview rc.flowd_aggregate.preview)
+             ~w(rc.monit.preview rc.netflow.preview rc.flowd.preview rc.flowd_aggregate.preview flowd.conf.preview)
 
     assert {:ok, _} = Templates.invoke("template.reload", ["OPNsense/IPFW"], config, dir)
 
@@ -196,11 +247,11 @@ defmodule GaoSense.Configd.TemplatesTest do
     end
 
     assert {:ok, %{outputs: removed}} = Templates.invoke("template.cleanup", group, nil, dir)
-    assert length(removed) == 4 and Enum.all?(removed, & &1.removed)
+    assert length(removed) == 5 and Enum.all?(removed, & &1.removed)
     assert File.ls!(dir) == ["rc.ipfw.preview"]
   end
 
-  test "the exact dotted selector stages all twelve and preserves unrelated files", %{
+  test "the exact dotted selector stages all fourteen and preserves unrelated files", %{
     directory: dir
   } do
     File.write!(Path.join(dir, "rc.custom.preview"), "keep")
@@ -213,8 +264,8 @@ defmodule GaoSense.Configd.TemplatesTest do
                dir
              )
 
-    assert length(rows) == 12
-    assert length(Enum.uniq_by(rows, & &1.file)) == 12
+    assert length(rows) == 14
+    assert length(Enum.uniq_by(rows, & &1.file)) == 14
 
     for row <- rows do
       path = Path.join(dir, row.file)

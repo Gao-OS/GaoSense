@@ -163,12 +163,24 @@ defmodule GaoSenseWeb.NativePanelTest do
     assert updated.assigns.topic == ""
   end
 
+  test "audit offers a completed count and cannot start a live job", %{socket: socket} do
+    row = %{@native | name: "firmware.audit", type: "script", parameterized: false}
+
+    {:ok, ready} =
+      NativePanel.update(%{compat: %{@snapshot | actions: [row]}, active: true}, socket)
+
+    html = render(ready)
+    assert html =~ "Completed audit only"
+    assert html =~ "Read firmware.audit"
+    refute html =~ "Live read firmware.audit"
+  end
+
   test "CLI-only reports and legacy impact reviews are never offered as native reads", %{
     socket: socket
   } do
     rows =
       for name <-
-            ~w(auth.list.groups openvpn.kill interface.legacy.apply firmware.audit interface.portprobe interface.traceroute system.ha.services_cached firmware.feed) do
+            ~w(openvpn.kill interface.legacy.apply interface.portprobe interface.traceroute system.ha.services_cached firmware.feed) do
         %{options: opts} = GaoSense.Configd.ActionRegistry.lookup(name)
 
         %{
@@ -184,8 +196,6 @@ defmodule GaoSenseWeb.NativePanelTest do
       NativePanel.update(%{compat: %{@snapshot | actions: rows}, active: true}, socket)
 
     html = render(socket)
-    assert html =~ "Read only"
-    assert html =~ "Completed audit only"
     assert html =~ "Offline report only"
     assert html =~ "Local preview"
 
@@ -209,6 +219,10 @@ defmodule GaoSenseWeb.NativePanelTest do
           {"wireguard.show", "Published · wireguard · 30 s"},
           {"ipsec.list.status", "Published · ipsec · 30 s"},
           {"monit.fetch", "Published · monitor · 30 s"},
+          {"auth.list.groups", "Published · membership · 30 s"},
+          {"interface.capture.view", "Operator only · capture · 30 s"},
+          {"dns.query", "Operator only · dns · 30 s"},
+          {"unbound.domain.test", "Operator only · dnsbl · 30 s"},
           {"firmware.check", "Local firmware cache"}
         ] do
       %{options: opts} = GaoSense.Configd.ActionRegistry.lookup(name)

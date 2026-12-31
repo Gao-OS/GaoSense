@@ -1,6 +1,6 @@
 defmodule GaoSenseWeb.TemplatePlan do
   @moduledoc "Session-local review of a timed deployment. Proofs and tickets never enter HTML."
-  alias GaoSense.Configd.{DNSPolicy, ProfileGroups}
+  alias GaoSense.Configd.{DNSPolicy, KeaReservations, ProfileGroups}
   alias GaoSenseWeb.ServicePlan
 
   @derive {Inspect, only: [:group, :revision, :deadline]}
@@ -32,6 +32,11 @@ defmodule GaoSenseWeb.TemplatePlan do
           if name == "unbound" do
             mode = if DNSPolicy.action(group), do: group
             true = DNSPolicy.allowed?(change.previous, change.content, mode)
+          end
+
+          if name == "kea" do
+            mode = if group == KeaReservations.group(), do: group
+            true = KeaReservations.allowed?(change.previous, change.content, mode)
           end
 
           {name, change}

@@ -270,6 +270,55 @@ defmodule GaoSenseWeb.ServicePanelTest do
              })
   end
 
+  test "a Kea trial reviews only binding edits and keeps review credentials private", %{panel: p} do
+    group = "kea-reservations"
+    selected = p |> section("templates") |> event("template-select", %{"group" => group})
+    assert render(selected) =~ "separate reservation grant"
+    assert render(selected) =~ "Edit Kea IPv4 reservations"
+
+    host = %{
+      "hw-address" => @binding["mac"],
+      "ip-address" => @binding["address"],
+      "hostname" => "printer"
+    }
+
+    subnet = %{"pools" => [%{"pool" => "192.0.2.210 - 192.0.2.229"}], "reservations" => [host]}
+    old = JSON.encode!(%{"Dhcp4" => %{"subnet4" => [subnet], "valid-lifetime" => 3600}})
+    new = String.replace(old, "printer", "lab-printer")
+    row = %{"service" => "kea", "previous" => old, "content" => new}
+    data = %{@template | "profiles" => [row]}
+    args = ["template_review", group]
+    checked = selected |> approve("template_review") |> reply(TemplatePlan.decode(args, data))
+    html = render(checked)
+    assert html =~ "Edit binding × 1"
+    assert html =~ "Before · 192.0.2.42 · printer"
+    assert html =~ "After · 192.0.2.42 · lab-printer"
+    assert html =~ "Kea will restart"
+    refute html =~ @proof
+    assert {:error, :unknown} = TemplatePlan.decode(["template_review", "kea"], data)
+
+    for bad <- [
+          %{row | "previous" => ""},
+          %{row | "content" => old},
+          %{row | "service" => "kea6"},
+          %{row | "content" => String.replace(new, "3600", "7200")},
+          %{row | "content" => String.replace(new, "229", "230")},
+          %{row | "content" => String.replace(new, ~s("subnet4":), ~s("subnet4":[],"subnet4":))},
+          %{row | "content" => String.replace(new, @binding["mac"], "unknown")}
+        ] do
+      assert {:error, :unknown} = TemplatePlan.decode(args, %{data | "profiles" => [bad]})
+    end
+
+    applied =
+      checked
+      |> approve("template_apply")
+      |> reply(TemplatePlan.decode(["template_apply", group, @digest, @proof], @trial))
+
+    assert render(applied) =~ "cannot revoke an issued lease"
+    refute render(applied) =~ @ticket
+    assert approve(applied, "cancel").assigns.working
+  end
+
   test "DHCP capacity review counts inclusive ranges without counting reservations as leases" do
     alias GaoSenseWeb.ServiceImpact
     old = "dhcp-range=tag:igb0,set:gaosense,192.0.2.100,192.0.2.199,255.255.255.0,600\n"

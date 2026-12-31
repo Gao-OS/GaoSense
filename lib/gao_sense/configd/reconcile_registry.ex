@@ -51,7 +51,7 @@ defmodule GaoSense.Configd.ReconcileRegistry do
     services ++
       previews ++
       [
-        {"unbound.domain.test", :local, :dnsbl,
+        {"unbound.domain.test", :native, :published,
          %{
            "command" => "/usr/local/opnsense/scripts/unbound-dnsbl/dnsbl_match.py",
            "parameters" => "--domain %s --src %s",

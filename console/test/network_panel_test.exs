@@ -377,6 +377,79 @@ defmodule GaoSenseWeb.NetworkPanelTest do
            )
   end
 
+  test "a packet suite follows draft order, never accepts client verdicts at capture and stays out of approvals",
+       %{panel: p, snapshot: snapshot} do
+    draft =
+      p
+      |> section("policy")
+      |> add("rules", %{"source" => "any"})
+      |> add("rules", %{"source" => "any", "action" => "pass"})
+      |> event("review")
+
+    gate = draft.assigns.gate
+    form = event(draft, "packet-toggle", %{"nonce" => gate.nonce})
+    capture = %{"nonce" => gate.nonce, "op" => "capture", "expect" => %{"filter" => "pass"}}
+    assert event(form, "packet-suite", capture) == form
+    packet = %{"nonce" => gate.nonce, "packet" => form.assigns.trace.fields}
+    checked = event(form, "packet-test", packet)
+    assert event(checked, "packet-suite", %{capture | "nonce" => "wrong"}) == checked
+    assert render(checked) =~ "Save this path as a test"
+
+    saved = event(checked, "packet-suite", capture)
+    assert saved.assigns.gate == gate
+    assert saved.assigns.review == draft.assigns.review
+    assert saved.assigns.plan == draft.assigns.plan
+    assert [%{"expect" => %{"filter" => "block"}}] = saved.assigns.suite.cases
+    assert render(saved) =~ "1 of 1 matched"
+    bytes = JSON.encode!(saved.assigns.suite.cases)
+    load = %{"nonce" => gate.nonce, "op" => "load", "json" => bytes}
+    assert event(draft, "packet-suite", load).assigns.suite == saved.assigns.suite
+    assert event(saved, "packet-toggle", capture).assigns.suite == saved.assigns.suite
+
+    moved = event(saved, "down", %{"kind" => "rules", "index" => "0"})
+    assert moved.assigns.suite.cases == saved.assigns.suite.cases
+    assert is_nil(moved.assigns.suite.results)
+    assert render(moved) =~ "Run again"
+    assert event(moved, "packet-suite", load) == moved
+    run = %{"nonce" => moved.assigns.gate.nonce, "op" => "run"}
+    failed = event(moved, "packet-suite", run)
+    html = render(failed)
+    assert html =~ "0 of 1 matched"
+    assert html =~ "Expected block · Got pass"
+    assert html =~ "Inbound filter 1"
+    undone = event(failed, "undo-policy", run)
+    assert is_nil(undone.assigns.suite.results)
+
+    assert event(undone, "packet-suite", %{run | "nonce" => undone.assigns.gate.nonce}).assigns.suite ==
+             saved.assigns.suite
+
+    assert event(failed, "packet-suite", Map.merge(run, %{"op" => "remove", "index" => "0"})).assigns.suite.cases ==
+             []
+
+    preview = event(saved, "inspect-policy", %{"json" => saved.assigns.review})
+    refute render(preview) =~ "Packet tests ·"
+
+    assert event(preview, "packet-suite", %{run | "nonce" => preview.assigns.gate.nonce}) ==
+             preview
+
+    replaced = event(preview, "replace-policy", %{"nonce" => preview.assigns.gate.nonce})
+    assert is_nil(replaced.assigns.suite.results)
+    assert replaced.assigns.suite.cases == saved.assigns.suite.cases
+
+    changed =
+      update_in(snapshot, [:interfaces, Access.at(0), :description], fn _ -> "192.0.2.55" end)
+
+    for left <- [
+          section(saved, "network"),
+          update(saved, snapshot, :demo, nil, false),
+          update(saved, changed, :demo),
+          update(saved, snapshot, :demo, :error)
+        ] do
+      assert left.assigns.suite.cases == []
+      assert is_nil(left.assigns.suite.results)
+    end
+  end
+
   test "edits, order and removal invalidate the exported bytes", %{panel: p} do
     s =
       p

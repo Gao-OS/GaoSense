@@ -45,6 +45,15 @@ INSERT INTO metadata_histogram VALUES('severity','high',2);
 SQL
 echo 'hello' > /usr/local/opnsense/scripts/captiveportal/htdocs_default/index.html
 id=22bdc2c9-195b-460a-8213-bee40b418802
+# One synthetic classic pcap record, seven saved bytes of twelve on the wire.
+{
+  printf '\241\262\303\324\000\002\000\004'
+  dd if=/dev/zero bs=1 count=8 2>/dev/null
+  printf '\000\000\377\377\000\000\000\001'
+  dd if=/dev/zero bs=1 count=8 2>/dev/null
+  printf '\000\000\000\007\000\000\000\014private'
+} > "/tmp/captures/${id}_em0.pcap"
+chmod 0600 "/tmp/captures/${id}_em0.pcap"
 for job in ping captures; do
   echo '{"settings":"private"}' > "/tmp/$job/$id.json"
 done

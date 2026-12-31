@@ -359,6 +359,174 @@ defmodule GaoSense.Configd.ProfileBatchTest do
       ["template_apply", group, sha, token]
     end
 
+    @mac "02:00:00:00:00:42"
+    @binding %{"mac" => @mac, "address" => "192.168.1.42", "hostname" => "printer"}
+
+    defp save_bindings(ctx, bindings, lease \\ "3600") do
+      params = %{
+        interface: "lan",
+        dns: "192.168.1.9",
+        lease: lease,
+        pools: [%{start: "192.168.1.210", end: "192.168.1.229"}],
+        reservations: bindings
+      }
+
+      publish(ctx, "kea", JSON.encode!(params))
+    end
+
+    defp kea_grants(ctx) do
+      File.write!(Path.join(ctx.tmp_dir, "actions_kea.conf"), """
+      [start]
+      command:/usr/local/etc/rc.d/kea start
+      type:script
+      [restart]
+      command:/usr/local/etc/rc.d/kea restart
+      type:script
+      """)
+
+      grant_web(ctx)
+      marker = Path.join(ctx.tmp_dir, "enable-kea-reservations")
+      :ok = PrivateFiles.replace(marker, "kea-reservations-v1\n")
+      marker
+    end
+
+    defp reservation_trial(ctx, leases \\ fn -> {:ok, %{leases: [], truncated: false}} end) do
+      marker = kea_grants(ctx)
+      assert {:ok, _} = apply_pair(ctx, "kea", review(ctx, "kea"))
+      save_bindings(ctx, [@binding])
+      opts = put_in(ctx.opts, [:profiles, :reservation_leases], leases)
+      {writer(opts), marker}
+    end
+
+    defp apply_reservations(pid) do
+      assert {:ok, %{sha256: sha, review: proof, profiles: [%{service: "kea"}]}} =
+               Gateway.request(pid, ~w(template_review kea-reservations), :web)
+
+      ["template_apply", "kea-reservations", sha, proof]
+    end
+
+    test "Kea reservation edits cannot bypass the separate grant or smuggle in pool changes",
+         ctx do
+      {pid, marker} = reservation_trial(ctx)
+      cmd = ~w(template_review kea-reservations)
+
+      assert {:error, :invalid_parameters} =
+               Gateway.request(pid, ~w(template_plan 0 kea-reservations))
+
+      for req <- [~w(profile_preview kea), ~w(batch_preview unbound kea), ~w(template_review kea)] do
+        assert {:error, :denied} = Gateway.request(pid, req, :web)
+      end
+
+      assert {:error, :denied} = ProfileDeploy.bundle_prepare(ctx.store, ["kea"], @xml, @xml)
+      args = apply_reservations(pid)
+      File.chmod!(marker, 0o640)
+      assert {:error, :stale_preview} = Gateway.request(pid, args, :web)
+      assert {:error, :denied} = Gateway.request(pid, cmd, :web)
+      File.chmod!(marker, 0o600)
+      args = apply_reservations(pid)
+      save_bindings(ctx, [@binding], "7200")
+      assert {:error, :denied} = Gateway.request(pid, args, :web)
+      assert {:error, :denied} = Gateway.request(pid, cmd, :web)
+      assert {:error, :denied} = Gateway.request(pid, ~w(template_review kea), :web)
+      save_bindings(ctx, [@binding])
+      args = apply_reservations(pid)
+      File.rm!(Path.join(ctx.tmp_dir, "actions_kea.conf"))
+      assert {:error, :denied} = Gateway.request(pid, args, :web)
+      refute File.read!(path(ctx, "kea")) =~ "printer"
+    end
+
+    test "Kea reservations support cancellation, confirmation, removal and permission loss",
+         ctx do
+      {pid, marker} = reservation_trial(ctx)
+      original = File.read!(path(ctx, "kea"))
+      args = apply_reservations(pid)
+      assert {:ok, %{id: id}} = Gateway.request(pid, args, :web)
+
+      assert {:ok, %{pending: %{"target" => "kea.reservations"}}} =
+               Gateway.request(pid, ["status"])
+
+      assert File.read!(path(ctx, "kea")) =~ "printer"
+      assert {:ok, :cancelled} = Gateway.request(pid, ["cancel", id], :web)
+      assert {:error, :stale_preview} = Gateway.request(pid, args, :web)
+      assert File.read!(path(ctx, "kea")) == original
+      assert File.read!(path(ctx, "kea", "current.conf")) =~ "printer"
+
+      assert {:ok, %{id: id}} = Gateway.request(pid, apply_reservations(pid), :web)
+      assert {:ok, %{revision: 1}} = Gateway.request(pid, ["confirm", id], :web)
+      save_bindings(ctx, [@binding], "7200")
+      assert {:ok, _} = Gateway.request(pid, ~w(template_review kea), :web)
+      assert {:error, :denied} = Gateway.request(pid, ~w(template_review kea-reservations), :web)
+      save_bindings(ctx, [])
+      assert {:ok, %{id: id}} = Gateway.request(pid, apply_reservations(pid), :web)
+      File.rm!(marker)
+      assert {:error, :unconfirmed} = Gateway.request(pid, ["confirm", id], :web)
+      assert File.read!(path(ctx, "kea")) =~ "printer"
+      kea_grants(ctx)
+      assert {:ok, %{id: id}} = Gateway.request(pid, apply_reservations(pid), :web)
+      assert {:ok, %{revision: 2}} = Gateway.request(pid, ["confirm", id], :web)
+      assert File.read!(path(ctx, "kea")) == original
+      assert {:ok, entries} = ChangeAudit.list(ctx.audit)
+
+      for text <- [JSON.encode!(entries), File.read!(ctx.opts[:path])],
+          secret <- [@mac, "printer", id] do
+        refute text =~ secret
+      end
+
+      assert File.read!(ctx.xml) == @xml
+    end
+
+    test "reservation conflicts are checked again at application and confirmation", ctx do
+      clear = {:ok, %{leases: [], truncated: false}}
+      {:ok, data} = Agent.start_link(fn -> clear end)
+      {pid, _} = reservation_trial(ctx, fn -> Agent.get(data, & &1) end)
+      args = apply_reservations(pid)
+      snapshot = fn mac, ip -> {:ok, %{leases: [%{mac: mac, address: ip}], truncated: false}} end
+      conflict = snapshot.("02:00:00:00:00:99", "192.168.1.42")
+
+      for invalid <- [
+            conflict,
+            snapshot.(@mac, "192.168.1.43"),
+            snapshot.("", "192.168.1.42"),
+            {:error, :unavailable},
+            {:ok, %{leases: [], truncated: true}}
+          ] do
+        Agent.update(data, fn _ -> invalid end)
+
+        assert {:error, :denied} =
+                 Gateway.request(pid, ~w(template_review kea-reservations), :web)
+      end
+
+      Agent.update(data, fn _ -> clear end)
+      fresh = apply_reservations(pid)
+      Agent.update(data, fn _ -> conflict end)
+      assert {:error, :denied} = Gateway.request(pid, fresh, :web)
+      assert {:error, :stale_preview} = Gateway.request(pid, args, :web)
+      Agent.update(data, fn _ -> clear end)
+      assert {:ok, %{id: id}} = Gateway.request(pid, apply_reservations(pid), :web)
+      Agent.update(data, fn _ -> conflict end)
+      assert {:error, :unconfirmed} = Gateway.request(pid, ["confirm", id], :web)
+      refute File.read!(path(ctx, "kea")) =~ "printer"
+      Agent.update(data, fn _ -> snapshot.(@mac, "192.168.1.42") end)
+      assert {:ok, %{id: id}} = Gateway.request(pid, apply_reservations(pid), :web)
+      assert {:ok, %{revision: 1}} = Gateway.request(pid, ["confirm", id], :web)
+      save_bindings(ctx, [])
+      assert {:error, :denied} = Gateway.request(pid, ~w(template_review kea-reservations), :web)
+    end
+
+    test "writer interruption restores Kea with no grant and keeps the reservation draft", ctx do
+      {pid, marker} =
+        reservation_trial(put_in(ctx, [:opts, :profiles, :failure], {:crash, "kea"}))
+
+      args = apply_reservations(pid)
+      catch_exit(Gateway.request(pid, args, :web))
+      File.rm!(marker)
+      assert File.read!(path(ctx, "kea")) =~ "printer"
+      recovered = writer(ctx.opts)
+      assert {:ok, %{pending: nil, revision: 0}} = Gateway.request(recovered, ["status"])
+      refute File.read!(path(ctx, "kea")) =~ "printer"
+      assert File.read!(path(ctx, "kea", "current.conf")) =~ "printer"
+    end
+
     defp prepare_dns(ctx) do
       assert {:ok, _} = apply_pair(ctx, "dnsmasq", review(ctx, "dnsmasq"))
       # The retained draft need not be the currently deployed generation.

@@ -110,6 +110,7 @@ def guest(vm, phase, directory, kvm, links=None):
     until = time.monotonic() + (680 if kvm else 1750)
     armed = False
     checked_blocks = False
+    offered = checked_reservations = False
     while True:
         result = vm.expect([r"\nGS-STEP ([a-zA-Z0-9._ /-]{1,120})\r*\n",
                             rf"\nGS-DONE {phase}\r*\n", r"\nGS-ERROR\r*\n"],
@@ -122,6 +123,13 @@ def guest(vm, phase, directory, kvm, links=None):
                 armed = True
             if label == "Verified NXDOMAIN and rollback for single and full DNS blocklist trials":
                 checked_blocks = True
+            trial = re.fullmatch(r"Check Kea reservation offer on vtnet([01])", label)
+            if trial:
+                verify_lease(os.path.join(directory, f"nic{trial[1]}.sock"), trial=True)
+                offered = True
+                vm.send("GS-OFFER\r")
+            if label == "Verified Kea reservation trial and rollback":
+                checked_reservations = offered
             if links and label in ("WAN exchange b", "WAN exchange c", "WAN exchange ab01"):
                 try:
                     links.exchange(vm, label.split()[-1])
@@ -148,6 +156,8 @@ def guest(vm, phase, directory, kvm, links=None):
                 raise RuntimeError("missing power loss checkpoint")
             if phase == "second" and not checked_blocks:
                 raise RuntimeError("missing DNS blocklist rollback checkpoint")
+            if phase == "second" and not checked_reservations:
+                raise RuntimeError("missing Kea reservation offer or rollback checkpoint")
             vm.expect(r"#\s", timeout=30)
             return
         else:

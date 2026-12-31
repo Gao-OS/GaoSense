@@ -4,7 +4,7 @@ defmodule GaoSense.Configd.UplinkPolicy do
   also the complete allow rule. No default routes, arbitrary PF fragments,
   DNS names or user-selected probe targets are accepted.
   """
-  alias GaoSense.Configd.{NetworkAdapter, PFPlan}
+  alias GaoSense.Configd.{NetworkAdapter, PFPlan, UplinkStatus}
   alias GaoSense.Configd.NetworkAdapter.Probe
 
   @device ~r/\A[a-z][a-z0-9]{0,14}\z/
@@ -254,6 +254,41 @@ defmodule GaoSense.Configd.UplinkPolicy do
       end
 
     %{status: status, links: Enum.map(cfg.links, fn {k, _} -> health[k] end), groups: groups}
+  end
+
+  # Keep just the previous selection and a saturating counter per group.
+  # Use positions for both grant versions, including primary (1) and backup (2).
+  def decisions(cfg, next, last, checked) do
+    keys = Enum.map(cfg.links, &elem(&1, 0))
+    health = Enum.map(keys, &next.health[&1])
+    positions = Map.new(Enum.with_index(keys, 1))
+
+    Enum.with_index(cfg.groups, fn group, i ->
+      members = Map.new(group, &{&1.link, &1.tier})
+      tiers = Enum.map(keys, &members[&1])
+      current = Enum.fetch!(next.selected, i)
+      previous = Enum.at(last[:selected] || [], i)
+      record = Enum.at(last[:decisions] || [], i)
+      reason = UplinkStatus.reason(health, tiers, Enum.map(current, &positions[&1.link]))
+
+      transition =
+        cond do
+          is_nil(record) or (record.changed_at != nil and record.changed_at > checked) ->
+            %{changes: 0, changed_at: nil, previous: nil}
+
+          previous == current ->
+            record
+
+          true ->
+            %{
+              changes: min(2_147_483_647, record.changes + 1),
+              changed_at: checked,
+              previous: Enum.map(previous, &positions[&1.link])
+            }
+        end
+
+      Map.merge(transition, %{tiers: tiers, reason: reason})
+    end)
   end
 
   def render(cfg, pools) do

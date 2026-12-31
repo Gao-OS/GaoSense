@@ -80,7 +80,7 @@ defmodule GaoSense.Configd.ReportRegistry do
          "parameters" => "--limit %s --offset %s --filter %s --sort_by %s",
          "type" => "script_output"
        }},
-      {"interface.capture.view", :local, :report,
+      {"interface.capture.view", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/interfaces/capture.py",
          "parameters" => "--job %s --detail %s view",

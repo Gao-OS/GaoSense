@@ -12,6 +12,7 @@ defmodule GaoSenseWeb.NetworkPanel do
     EditTrial,
     NetworkBundle,
     NetworkTopology,
+    PacketSuite,
     PolicyDraft,
     PolicyFlow,
     PolicyForwards,
@@ -70,6 +71,7 @@ defmodule GaoSenseWeb.NetworkPanel do
        trial: "firewall",
        plan: Plan.empty(),
        trace: nil,
+       suite: %PacketSuite{},
        undo: nil,
        coverage: %{},
        forward_review: [],
@@ -129,6 +131,7 @@ defmodule GaoSenseWeb.NetworkPanel do
           ),
         candidate: if(assigns.active, do: socket.assigns.candidate),
         trace: if(assigns.active and not changed, do: socket.assigns.trace),
+        suite: if(assigns.active and not changed, do: socket.assigns.suite, else: %PacketSuite{}),
         live: live,
         obsolete:
           gate.working in ~w(alias_read alias_save policy_current policy_history policy_version plan bundle_plan status drift drift_refresh repair_plan) and
@@ -203,6 +206,7 @@ defmodule GaoSenseWeb.NetworkPanel do
       gate: EditTrial.invalidate(a.gate),
       fields: fields,
       trace: if(a.section == "policy", do: a.trace),
+      suite: if(a.section == "policy", do: a.suite, else: %PacketSuite{}),
       drift_filter: "all",
       editing: nil,
       candidate: nil,
@@ -416,6 +420,42 @@ defmodule GaoSenseWeb.NetworkPanel do
       when event in ~w(packet-change packet-test) do
     trace = PolicyTrace.input(a.trace, fields, event, a.plan, a.context.assignments)
     {:noreply, assign(socket, trace: trace)}
+  end
+
+  def handle_event(
+        "packet-suite",
+        %{"nonce" => nonce} = params,
+        %{
+          assigns:
+            %{
+              section: "policy",
+              candidate: nil,
+              gate: %{nonce: nonce},
+              plan: %{"rules" => [_ | _]}
+            } = a
+        } = socket
+      ) do
+    nics = a.context.assignments
+
+    suite =
+      case {params, a.trace} do
+        {%{"op" => "capture"}, %PolicyTrace{steps: steps}} when is_list(steps) ->
+          PacketSuite.capture(a.suite, a.trace, a.plan, nics)
+
+        {%{"op" => "load", "json" => json}, _} ->
+          PacketSuite.load(a.suite, json, a.plan, nics)
+
+        {%{"op" => "run"}, _} when a.suite.cases != [] ->
+          PacketSuite.run(a.suite, a.plan, nics)
+
+        {%{"op" => "remove", "index" => i}, _} ->
+          PacketSuite.remove(a.suite, i)
+
+        _ ->
+          a.suite
+      end
+
+    {:noreply, assign(socket, suite: suite)}
   end
 
   def handle_event(
@@ -671,6 +711,7 @@ defmodule GaoSenseWeb.NetworkPanel do
       plan: plan,
       undo: socket.assigns.plan,
       trace: if(plan["rules"] != [], do: PolicyTrace.invalidate(socket.assigns.trace)),
+      suite: PacketSuite.invalidate(socket.assigns.suite),
       coverage: PolicyOrder.check(plan),
       forward_review: PolicyForwards.analyze(plan),
       translations: PolicyOrder.translations(plan)
@@ -1311,6 +1352,12 @@ defmodule GaoSenseWeb.NetworkPanel do
               :if={@plan["rules"] != [] and is_nil(@candidate)}
               trace={@trace}
               interfaces={@context.assignments}
+              nonce={@gate.nonce}
+              target={@myself}
+            />
+            <PolicyFlow.suite
+              :if={@plan["rules"] != [] and is_nil(@candidate)}
+              suite={@suite}
               nonce={@gate.nonce}
               target={@myself}
             />

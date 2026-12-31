@@ -244,7 +244,7 @@ body {
 .gs .planner .plan-row-actions button[phx-click=remove] {color:#a13528}
 .gs .plan-list {max-height:clamp(500px,65vh,760px);overflow:auto}
 .gs #plan-review,.gs .plan-next {margin-top:16px}
-.gs #policy-json,.gs #bundle-json,.gs #policy-preview pre {font:13px/1.55 ui-monospace,monospace;padding:12px 14px;background:#f3f7f9;color:#16324a;border-radius:7px;overflow:auto;max-height:240px;white-space:pre-wrap;margin-top:12px}
+.gs #policy-json,.gs #packet-tests-json,.gs #bundle-json,.gs #policy-preview pre {font:13px/1.55 ui-monospace,monospace;padding:12px 14px;background:#f3f7f9;color:#16324a;border-radius:7px;overflow:auto;max-height:240px;white-space:pre-wrap;margin-top:12px}
 .gs .plan-clipboard:not(:empty) {position:fixed;inset:auto 18px 18px auto;max-width:calc(100vw - 36px);background:#112637;color:#fff;border-radius:8px;padding:10px 16px;z-index:2}
 @media(max-width:920px) {
   .gs .mast-inner {gap:22px}
@@ -586,3 +586,12 @@ body {
 @media(max-width:360px) {
   .gs .service-panel .plan-tabs button:not(.btn) {font-size:12px;letter-spacing:-.02em}
 }
+.gs #pf-suite {padding:12px 0;border-bottom:1px solid var(--line);color:var(--subtle);font-size:13px}
+.gs #pf-suite strong,.gs #pf-suite code {color:var(--ink)}
+.gs #pf-suite .plan-import {margin-top:8px;border:0;padding:0}
+.gs #pf-suite .plan-buttons,.gs #pf-suite .plan-error {margin-top:8px}
+.gs #pf-suite ol {padding:0;max-height:28rem;overflow:auto;list-style:none;border:1px solid var(--line);border-radius:8px;margin:12px 0}
+.gs #pf-suite li {padding:8px 12px;overflow-wrap:anywhere}
+.gs #pf-suite li+li {border-top:1px solid var(--line)}
+.gs #pf-suite li [phx-value-op=remove] {margin-left:auto}
+.gs #pf-suite textarea,.gs #pf-suite form {margin-top:6px}

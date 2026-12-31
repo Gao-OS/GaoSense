@@ -92,7 +92,9 @@ defmodule GaoSense.Configd.ReconcileActionsTest do
                  |> JSON.decode!()
       end
 
-      reason = if handler in [:network_preview, :dnsbl], do: :invalid_parameters, else: :denied
+      reason =
+        if handler in [:network_preview, :published], do: :invalid_parameters, else: :denied
+
       assert {:error, ^reason} = Filter.invoke(name, ["../apply"], defs, no_read)
     end
   end

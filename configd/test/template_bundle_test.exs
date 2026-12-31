@@ -38,6 +38,13 @@ defmodule GaoSense.Configd.TemplateBundleTest do
              false
            )
 
+    assert data["keactrl.conf"] =~ "dhcp4=yes"
+    assert data["flowd.conf"] =~ "flow source 127.0.0.1"
+
+    assert ["flowd.conf", legacy] =
+             Enum.find(Templates.bundle(tree, false), fn [key, _] -> key == "flowd.conf" end)
+
+    assert legacy =~ "flow source 0.0.0.0/0"
     assert data["ipfw"] =~ "firewall_enable=\"YES\""
     assert data["captiveportal"] =~ "captiveportal_enable=\"NO\""
     assert data["dnctl"] =~ "dnctl_enable=\"NO\""
@@ -53,7 +60,7 @@ defmodule GaoSense.Configd.TemplateBundleTest do
 
     assert {:ok, ^first} = request(store, ["preview"])
     refute inspect(first) =~ "SECRET"
-    assert length(first.files) == 12
+    assert length(first.files) == 14
     assert File.ls!(store.dir) == ["current.json"]
     args = ["apply", "0", sha]
     File.write!(store.source.path, @on <> "\n")
@@ -79,29 +86,36 @@ defmodule GaoSense.Configd.TemplateBundleTest do
     assert {:ok, %{active: ^id, revision: 3}} = request(store, ["history"])
   end
 
-  test "ten-file generations remain verifiable after a twelve-file publish", %{store: store} do
-    assert {:ok, %{files: files}} = request(store, ["preview"])
-    old = Enum.reject(files, fn [key, _] -> key in ["hostwatch", "suricata"] end)
-    digest = fn data -> GaoSense.Configd.PFPreviewCLI.digest(JSON.encode!(data)) end
-    id = digest.([1, old])
-    dir = Path.join(store.dir, id)
-    File.mkdir!(dir)
-    File.chmod!(dir, 0o700)
+  for {size, excluded} <- [
+        {10, ~w(hostwatch suricata flowd.conf keactrl.conf)},
+        {12, ~w(flowd.conf keactrl.conf)}
+      ] do
+    test "#{size}-file generations remain verifiable after a fourteen-file publish", %{
+      store: store
+    } do
+      assert {:ok, %{files: files}} = request(store, ["preview"])
+      old = Enum.reject(files, fn [key, _] -> key in unquote(excluded) end)
+      digest = fn data -> GaoSense.Configd.PFPreviewCLI.digest(JSON.encode!(data)) end
+      id = digest.([1, old])
+      dir = Path.join(store.dir, id)
+      File.mkdir!(dir)
+      File.chmod!(dir, 0o700)
 
-    for [name, bytes] <- old do
-      :ok = GaoSense.Configd.PrivateFiles.replace(Path.join(dir, name), bytes)
+      for [name, bytes] <- old do
+        :ok = GaoSense.Configd.PrivateFiles.replace(Path.join(dir, name), bytes)
+      end
+
+      previous = [1, 1, [id, nil]]
+      marker = JSON.encode!([previous, digest.(previous)])
+      :ok = GaoSense.Configd.PrivateFiles.replace(Path.join(store.dir, "current.json"), marker)
+      assert {:ok, %{revision: 1, active: ^id}} = request(store, ["history"])
+      assert %{revision: 2, active: new_id} = apply_current(store)
+      assert new_id != id
+      assert {:ok, %{revision: 3, active: ^id}} = request(store, ["restore", "2", "1"])
+      File.rm!(Path.join([store.dir, new_id, "hostwatch"]))
+      File.rm!(Path.join([store.dir, new_id, "suricata"]))
+      assert {:error, :storage} = request(store, ["history"])
     end
-
-    previous = [1, 1, [id, nil]]
-    marker = JSON.encode!([previous, digest.(previous)])
-    :ok = GaoSense.Configd.PrivateFiles.replace(Path.join(store.dir, "current.json"), marker)
-    assert {:ok, %{revision: 1, active: ^id}} = request(store, ["history"])
-    assert %{revision: 2, active: new_id} = apply_current(store)
-    assert new_id != id
-    assert {:ok, %{revision: 3, active: ^id}} = request(store, ["restore", "2", "1"])
-    File.rm!(Path.join([store.dir, new_id, "hostwatch"]))
-    File.rm!(Path.join([store.dir, new_id, "suricata"]))
-    assert {:error, :storage} = request(store, ["history"])
   end
 
   test "process death after staging never selects the candidate, then restart reclaims it", %{

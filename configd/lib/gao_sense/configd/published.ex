@@ -75,7 +75,7 @@ defmodule GaoSense.Configd.Published do
     names = Map.fetch!(@groups, group)
     unless Enum.all?(names, &(Actions.mode(&1, definitions[&1]) == :native)), do: throw(:denied)
 
-    if group == "traffic" and origin != "operator", do: throw(:denied)
+    if ReportGroups.manual?(group) and origin != "operator", do: throw(:denied)
     before = generation.()
     xml = probe.(:xml)
     sampled_at = System.system_time(:millisecond)
@@ -91,8 +91,10 @@ defmodule GaoSense.Configd.Published do
           # include a formatted log line in the shared file.
           lookup = if name == "system.diag.log_stream", do: "system.diag.log", else: name
 
-          case Filter.invoke(lookup, [], definitions, source) do
-            {:ok, value} -> {name, project(name, value)}
+          args = if ReportGroups.manual?(group), do: [source.(:selection)], else: []
+
+          case Filter.invoke(lookup, args, definitions, source) do
+            {:ok, value} -> {name, project_selected(name, args, value)}
             {:error, code} -> throw(code)
           end
         end)
@@ -164,6 +166,20 @@ defmodule GaoSense.Configd.Published do
       :xml -> xml
       id -> probe.(id)
     end
+  end
+
+  # A selected report identifies the exact input that the operator disclosed.
+  # The socket cannot substitute a job, choose a DNS server or start a query.
+  defp project_selected("interface.capture.view", [id], rows),
+    do: %{job: id, interfaces: rows}
+
+  defp project_selected("dns.query", [host], %{a: a, aaaa: aaaa}),
+    do: %{domain: host, a: a, aaaa: aaaa}
+
+  defp project_selected(name, _, value), do: project(name, value)
+
+  defp project("auth.list.groups", rows) do
+    for %{gid: gid, members: members} <- rows, do: %{gid: gid, members: length(members)}
   end
 
   # Cached queries and recursive upstreams are not a list of local zones.
@@ -270,7 +286,7 @@ defmodule GaoSense.Configd.Published do
     with true <- is_binary(identity) and byte_size(identity) == 64 and byte_size(bytes) <= @bytes,
          [2, origin, group, at, ^current, ^identity, reports]
          when is_integer(at) and origin in ["sampler", "operator"] <- JSON.decode!(bytes),
-         true <- group != "traffic" or origin == "operator",
+         true <- not ReportGroups.manual?(group) or origin == "operator",
          true <-
            at >= imported_at and now >= at and now - at <= 1000 * ReportGroups.age_limit(group),
          names = Map.fetch!(@groups, group),

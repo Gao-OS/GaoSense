@@ -102,7 +102,16 @@ JSON
         set_health GS23A
         await_path ready 198.51.100.9
         check_endpoint "$backup"
-        if [ "$iteration" -eq 1 ]; then check_endpoint "$backup" 9289; fi
+        if [ "$iteration" -eq 1 ]; then
+            check_endpoint "$backup" 9289
+            # A single healthy path serves all three rules, but each
+            # group's reason differs. Check the verified writer view.
+            report=$(control uplink_status)
+            for reason in fallback reduced preferred; do
+                printf '%s\n' "$report" | grep -qF "\"reason\":\"$reason\""
+            done
+            printf '%s\n' "$report" | grep -qF '"previous":[1,2]'
+        fi
         sample_path
         set_health up
         await_path ready 192.0.2.9
@@ -111,6 +120,7 @@ JSON
     done
     set_health all
     await_path blocked 'block '
+    control uplink_status | grep -qF '"reason":"outage"'
     # Both targets still accept TCP. A failed connection must be due to
     # the policy, not to an absent listener on either upstream.
     jexec "$wan" /bin/timeout 9 nc -4 -d -l 203.0.113.8 9288 >/dev/null &
@@ -145,6 +155,8 @@ JSON
     set_health up
     await_path ready 192.0.2.9
     test "$pid" != "$(cat /var/run/gaosense-gateway-child.pid)"
+    report=$(control uplink_status)
+    test "$(printf '%s\n' "$report" | grep -oF '"previous":[]' | wc -l)" -eq 3
     check_endpoint "$wan"
     check_endpoint "$backup" 9290
     check_distribution

@@ -79,10 +79,19 @@ defmodule GaoSense.Configd.Filter do
     end)
   end
 
-  defp operation("publish", ["traffic"], _), do: {:error, :invalid_parameters}
+  defp operation("publish-" <> group, [selection], definitions)
+       when group in ~w(capture dns dnsbl) do
+    GaoSense.Configd.Published.publish(group, definitions, fn
+      :selection -> selection
+      source -> run(source)
+    end)
+  end
 
-  defp operation("publish", [group], definitions),
-    do: GaoSense.Configd.Published.publish(group, definitions, &run/1)
+  defp operation("publish", [group], definitions) do
+    if GaoSense.Configd.ReportGroups.manual?(group),
+      do: {:error, :invalid_parameters},
+      else: GaoSense.Configd.Published.publish(group, definitions, &run/1)
+  end
 
   defp operation("cache-report", [name], definitions) do
     with :offline <- ActionRegistry.local_scope(name),
@@ -133,7 +142,6 @@ defmodule GaoSense.Configd.Filter do
   def invoke(name, args, definitions, probe) do
     with %{handler: handler, mode: mode}
          when handler in [
-                :filter,
                 :state_preview,
                 :offline,
                 :power_preview,
@@ -142,7 +150,6 @@ defmodule GaoSense.Configd.Filter do
                 :firmware_cache,
                 :review,
                 :transition,
-                :report,
                 :observation,
                 :passive,
                 :change_impact,
@@ -154,8 +161,7 @@ defmodule GaoSense.Configd.Filter do
                 :storage_plan,
                 :package_plan,
                 :impact,
-                :vpn_plan,
-                :dnsbl
+                :vpn_plan
               ] <-
            ActionRegistry.lookup(name),
          ^mode <- Actions.mode(name, definitions[name]) do
@@ -208,7 +214,7 @@ defmodule GaoSense.Configd.Filter do
           when name in ~w(unbound.qstats.clients unbound.qstats.details unbound.qstats.query unbound.qstats.rolling unbound.qstats.totals) ->
             GaoSense.Configd.ReportRead.dispatch(name, args, probe)
 
-          :report ->
+          :published when name == "interface.capture.view" ->
             GaoSense.Configd.ReportRead.dispatch(name, args, probe)
 
           :storage_plan ->
@@ -226,7 +232,7 @@ defmodule GaoSense.Configd.Filter do
           :network_preview ->
             GaoSense.Configd.NetworkPreview.dispatch(name, args, probe)
 
-          :dnsbl ->
+          :published when name == "unbound.domain.test" ->
             GaoSense.Configd.DNSBlocklist.test(args, probe)
 
           _ ->

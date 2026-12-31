@@ -3,6 +3,7 @@ defmodule GaoSenseWeb.WanOverview do
   Validate the watchdog's public WAN projection before it enters the LiveView.
   The digest stays in this session and binds one review to the gateway state.
   """
+  alias GaoSense.Configd.UplinkStatus
   alias GaoSenseWeb.NetworkIPv6
 
   @derive {Inspect, only: [:status, :controls, :services]}
@@ -91,16 +92,26 @@ defmodule GaoSenseWeb.WanOverview do
        do: %{status: "error", checked_at: t}
 
   defp routing(%{"status" => sel, "checked_at" => t, "primary" => a, "backup" => b} = data)
-       when map_size(data) == 4 and t in @unix and sel in ~w(primary backup blocked) and
-              a in ~w(up down unknown degraded) and b in ~w(up down unknown degraded),
-       do: %{status: sel, checked_at: t, primary: a, backup: b}
+       when t in @unix and sel in ~w(primary backup blocked) and
+              a in ~w(up down unknown degraded) and b in ~w(up down unknown degraded) do
+    active =
+      case sel do
+        "primary" -> [%{link: 1, tier: 1}]
+        "backup" -> [%{link: 2, tier: 2}]
+        "blocked" -> []
+      end
+
+    [detail] = decisions(data, [a, b], [active])
+    true = is_nil(detail) or detail.tiers == [1, 2]
+    %{status: sel, checked_at: t, primary: a, backup: b, decision: detail}
+  end
 
   # Group, rule and link numbers refer to positions in the reviewed
   # grant. Never display raw identifiers, socket paths or PF input.
   defp routing(
          %{"status" => status, "checked_at" => t, "links" => links, "groups" => groups} = data
        )
-       when map_size(data) == 4 and t in @unix and length(links) in 2..4 and
+       when t in @unix and length(links) in 2..4 and
               length(groups) in 1..8 do
     true = Enum.all?(links, &(&1 in ~w(up down unknown degraded)))
     rows = Enum.map(groups, &group(&1, length(links)))
@@ -115,7 +126,58 @@ defmodule GaoSenseWeb.WanOverview do
       end
 
     true = status == expected
-    %{status: status, checked_at: t, links: links, groups: rows}
+    details = decisions(data, links, Enum.map(rows, & &1.active))
+    groups = Enum.zip_with(rows, details, &Map.put(&1, :decision, &2))
+
+    paths =
+      for {g, i} <- Enum.with_index(groups, 1),
+          rule <- g.rules,
+          do: {rule, i, Enum.map(g.active, & &1.link)}
+
+    %{status: status, checked_at: t, links: links, groups: groups, paths: Enum.sort(paths)}
+  end
+
+  # Older writers omit the entire decision list. Never accept partial
+  # lists or let an unverified explanation override the active pool.
+  defp decisions(data, _, pools) when map_size(data) == 4, do: List.duplicate(nil, length(pools))
+
+  defp decisions(%{"decisions" => rows, "checked_at" => t} = data, links, pools)
+       when map_size(data) == 5 and length(rows) == length(pools) do
+    details = Enum.zip_with(rows, pools, &decision(&1, &2, links, t))
+    # Every link in a valid grant belongs to at least one group.
+    true = Enum.all?(Enum.zip_with(Enum.map(details, & &1.tiers), &Enum.any?/1))
+    details
+  end
+
+  defp decision(
+         %{
+           "reason" => reason,
+           "tiers" => tiers,
+           "changes" => n,
+           "changed_at" => at,
+           "previous" => prior
+         } = row,
+         active,
+         links,
+         checked
+       )
+       when map_size(row) == 5 and length(tiers) == length(links) and n in 0..2_147_483_647 do
+    true = Enum.any?(tiers) and Enum.all?(tiers, &(is_nil(&1) or &1 in 1..4))
+    true = Enum.all?(active, fn m -> Enum.at(tiers, m.link - 1) == m.tier end)
+    ids = Enum.map(active, & &1.link)
+    ^reason = UplinkStatus.reason(links, tiers, ids)
+
+    if n == 0 do
+      true = is_nil(at) and is_nil(prior)
+    else
+      true = at in @unix and at <= checked and length(prior) <= length(links)
+      true = Enum.all?(prior, &(&1 in 1..length(links)))
+      true = Enum.uniq(prior) == prior and Enum.sort(prior) != Enum.sort(ids)
+      old_tiers = Enum.map(prior, &Enum.at(tiers, &1 - 1))
+      true = nil not in old_tiers and length(Enum.uniq(old_tiers)) <= 1
+    end
+
+    %{reason: reason, changes: n, changed_at: at, previous: prior, tiers: tiers}
   end
 
   defp group(%{"rules" => rules, "active" => pool} = data, n)

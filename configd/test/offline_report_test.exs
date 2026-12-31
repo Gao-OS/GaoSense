@@ -28,7 +28,7 @@ defmodule GaoSense.Configd.OfflineReportTest do
   @trace ~S|{"rows":[{"ttl":"1","host":"*","address":"","probes":"* *"},{"ttl":"2","host":"private","address":"192.0.2.1","probes":"1 ms"}],"error":"timeout reached"}|
 
   setup %{tmp_dir: dir} do
-    for {name, :local, _, fields} <- OfflineRegistry.definitions() do
+    for {name, _, _, fields} <- OfflineRegistry.definitions() do
       [topic, action] = String.split(name, ".", parts: 2)
       opts = Enum.map_join(fields, "\n", fn {k, v} -> "#{k}:#{v}" end)
       File.write!(Path.join(dir, "actions_#{topic}.conf"), "[#{action}]\n#{opts}\n", [:append])
@@ -46,19 +46,27 @@ defmodule GaoSense.Configd.OfflineReportTest do
   defp read(store, name, at \\ 200),
     do: OfflineReport.read_snapshot(name, &xml/1, store, fn -> at end)
 
-  test "report actions require exact stock definitions and never accept socket requests or destinations",
+  test "only the completed audit is socket readable and no report accepts a destination",
        %{defs: defs, tmp_dir: dir} do
     path = Path.join(dir, "catalog")
     assert {:ok, _} = Import.publish(@xml, dir, path)
     no_read = fn _ -> flunk("unexpected probe") end
 
     for {name, row} <- defs do
-      assert ActionRegistry.local_scope(name) == :offline
-      assert Actions.mode(name, row) == :local
+      if name == "firmware.audit" do
+        assert Actions.mode(name, row) == :native
 
-      assert [1, "error", "local_only"] =
-               Protocol.handle(JSON.encode!([1, "compat.invoke", name, []]), path)
-               |> JSON.decode!()
+        assert [1, "error", "invalid_parameters"] =
+                 Protocol.handle(JSON.encode!([1, "compat.invoke", name, ["target"]]), path)
+                 |> JSON.decode!()
+      else
+        assert ActionRegistry.local_scope(name) == :offline
+        assert Actions.mode(name, row) == :local
+
+        assert [1, "error", "local_only"] =
+                 Protocol.handle(JSON.encode!([1, "compat.invoke", name, []]), path)
+                 |> JSON.decode!()
+      end
 
       assert {:error, :invalid_parameters} =
                Filter.invoke(name, ["example.invalid"], defs, no_read)
@@ -75,7 +83,12 @@ defmodule GaoSense.Configd.OfflineReportTest do
     report = head <> "\nprivate\n2 problem(s) in 1 installed package(s) found.\n***DONE***"
 
     assert {:ok, %{live: false, problems: 2} = result} =
-             Filter.invoke("firmware.audit", [], defs, fn :upgrade_progress -> report end)
+             Filter.invoke("firmware.audit", [], defs, fn :audit_progress -> report end)
+
+    assert {:ok, ^result} =
+             GaoSense.Configd.Passive.invoke("firmware.audit", [], fn :audit_progress ->
+               report
+             end)
 
     refute JSON.encode!(result) =~ "private"
 
@@ -87,7 +100,7 @@ defmodule GaoSense.Configd.OfflineReportTest do
           String.replace(report, "2 problem(s)", "error")
         ] do
       assert {:error, :unavailable} =
-               Filter.invoke("firmware.audit", [], defs, fn :upgrade_progress -> broken end)
+               Filter.invoke("firmware.audit", [], defs, fn :audit_progress -> broken end)
     end
   end
 

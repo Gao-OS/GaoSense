@@ -91,7 +91,10 @@ defmodule GaoSense.Configd.ReportSampler do
          groups = String.split(bytes, "\n", trim: true),
          true <- length(groups) in 1..4 and groups == Enum.uniq(groups),
          true <-
-           "traffic" not in groups and Enum.all?(groups, &Map.has_key?(ReportGroups.groups(), &1)) do
+           Enum.all?(
+             groups,
+             &(Map.has_key?(ReportGroups.groups(), &1) and not ReportGroups.manual?(&1))
+           ) do
       groups
     else
       _ -> []

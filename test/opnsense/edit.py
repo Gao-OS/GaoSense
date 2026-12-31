@@ -108,6 +108,7 @@ def run(uid, mode):
     # The private test input is piped from the guest root shell, never argv.
     check(mode in ("trial", "activate", "rollback", "live", "revoked", "wan", "wan-disabled",
                    "template-disabled", "template-cancel", "withdraw-disabled", "withdraw-cancel",
+                   "reservations-disabled", "reservations-start", "reservations-cancel",
                    "blocks-disabled", "blocks-cancel", "pd-refresh", "pd-drain", "pd-revoked"))
     password = sys.stdin.readline().rstrip("\n")
     login = sys.stdin.readline().rstrip("\n")
@@ -123,6 +124,36 @@ def run(uid, mode):
             print(f"\nGS-STEP Operator check returned {data}", flush=True)
         check(result == "ok")
         return data
+
+    if mode.startswith("reservations-"):
+        group = "kea-reservations"
+        if mode == "reservations-disabled":
+            check(request(password, ["template_review", group]) == ("error", "denied"))
+            return
+        if mode == "reservations-cancel":
+            check(ok("cancel", policy) == "cancelled")
+            history = ok("profile_history", "kea")
+            check("192.168.1.43" in history["current"])
+            revision = history["revisions"][0]["id"]
+            previous = ok("profile_compare", "kea", revision)
+            check("192.168.1.43" not in previous["content"])
+            ok("profile_restore", "kea", revision, previous["sha256"])
+            return
+        fields = ok("profile_history", "kea")["params"]
+        fields["reservations"].append({"mac": "02:00:00:00:00:43", "address": "192.168.1.43",
+                                       "hostname": "scanner"})
+        payload = json.dumps(fields)
+        sha = ok("profile_plan", "kea", payload)["sha256"]
+        ok("profile_publish", "kea", sha, payload)
+        check(request(password, ["profile_preview", "kea"]) == ("error", "denied"))
+        view = ok("template_review", group)
+        row, = view["profiles"]
+        check(row["service"] == "kea" and "192.168.1.43" not in row["previous"])
+        check("192.168.1.43" in row["content"])
+        trial = ok("template_apply", group, view["sha256"], view["review"])
+        check(ok("status")["pending"]["target"] == "kea.reservations")
+        print(trial["id"])
+        return
 
     if mode.startswith("blocks-"):
         if mode == "blocks-disabled":

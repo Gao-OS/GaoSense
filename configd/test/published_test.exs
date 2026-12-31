@@ -49,7 +49,7 @@ defmodule GaoSense.Configd.PublishedTest do
 
   test "all cache and report actions need exact signatures and never authorize publication or service operations",
        ctx do
-    assert map_size(ctx.defs) == 54
+    assert map_size(ctx.defs) == 58
     assert {:ok, projection} = Import.publish(@xml, ctx.tmp_dir, ctx.path)
     assert {:ok, ^projection} = Import.load(ctx.path)
     assert {:ok, ^projection, identity} = Import.load_for_dispatch(ctx.path)
@@ -62,7 +62,9 @@ defmodule GaoSense.Configd.PublishedTest do
 
       if Map.has_key?(definition.options, "allowed_groups") do
         assert definition.options["allowed_groups"] == "wheel,wwwonly"
-        assert GaoSense.Configd.ReportGroups.group(name) in ~w(queries activity events)
+
+        assert GaoSense.Configd.ReportGroups.group(name) in ~w(queries activity events membership capture)
+
         refute GaoSense.Configd.ReportGroups.live?(name)
 
         assert :catalog =
@@ -93,6 +95,112 @@ defmodule GaoSense.Configd.PublishedTest do
     assert [1, "error", "unknown_action"] = Protocol.handle(request, ctx.path) |> JSON.decode!()
     assert {:error, :denied} = Filter.invoke("publish", ["pf"], ctx.defs, &probe/1)
     assert {:error, :invalid_parameters} = Published.publish("../pf", ctx.defs, &probe/1)
+  end
+
+  test "the opt-in membership report counts resolved members without exposing names", ctx do
+    xml = """
+    <opnsense><system>
+    <user><uid>0</uid><name>private-user</name></user>
+    <group><name>private-group</name><gid>100</gid><member>0,0,99</member></group>
+    <group><name>other</name><gid>102</gid></group>
+    </system></opnsense>
+    """
+
+    assert {:ok, body, 1} =
+             Published.collect(
+               "membership",
+               ctx.defs,
+               fn :xml -> xml end,
+               fn -> @generation end,
+               "sampler"
+             )
+
+    refute body =~ "private"
+    [2, "sampler", "membership", _, _, _, reports] = JSON.decode!(body)
+
+    assert reports["auth.list.groups"] == [
+             %{"gid" => 100, "members" => 1},
+             %{"gid" => 102, "members" => 0}
+           ]
+  end
+
+  test "only root selects DNS names and capture jobs, never a sampler, socket or Live request",
+       ctx do
+    job = "22bdc2c9-195b-460a-8213-bee40b418802"
+    pcap = <<0xA1B2C3D4::32, 0::160, 0::64, 7::32, 12::32, "private">>
+
+    dnsbl = %{
+      "config" => %{"general" => %{"has_wildcards" => true}, "1" => %{}},
+      "data" => %{"example.test" => [%{"idx" => 1, "wildcard" => true}]}
+    }
+
+    domain = "test.example.test"
+
+    source = fn
+      :xml -> @xml
+      {:dns, ^domain, :a} -> ["192.0.2.1"]
+      {:dns, ^domain, :aaaa} -> ["2001:db8::1"]
+      :dnsbl -> JSON.encode!(dnsbl)
+      {:reporting, {:capture, ^job}} -> [{"em0", pcap}]
+    end
+
+    assert {:ok, _} = Import.publish(@xml, ctx.tmp_dir, ctx.path)
+
+    for {group, name, selected, expected} <- [
+          {"dns", "dns.query", domain,
+           %{"domain" => domain, "a" => ["192.0.2.1"], "aaaa" => ["2001:db8::1"]}},
+          {"dnsbl", "unbound.domain.test", domain,
+           %{
+             "domain" => domain,
+             "match" => "example.test",
+             "source" => "127.0.0.1",
+             "action" => "block"
+           }},
+          {"capture", "interface.capture.view", job,
+           %{
+             "job" => job,
+             "interfaces" => [
+               %{"device" => "em0", "captured_bytes" => 7, "packets" => 1, "wire_bytes" => 12}
+             ]
+           }}
+        ] do
+      no_read = fn _ -> flunk("no privileged reads permitted") end
+      gen = fn -> @generation end
+      assert {:error, :denied} = Published.collect(group, ctx.defs, no_read, gen, "sampler")
+
+      assert {:error, :denied} =
+               Published.live(name, fn -> [group] end, fn -> {:ok, ctx.defs} end, no_read)
+
+      assert [1, "error", "invalid_parameters"] =
+               Protocol.handle(JSON.encode!([1, "compat.invoke", name, [selected]]), ctx.path)
+               |> JSON.decode!()
+
+      bad = fn
+        :xml -> @xml
+        :selection -> "../invalid"
+        _ -> flunk("selected before validation")
+      end
+
+      assert {:error, :invalid_parameters} = Published.collect(group, ctx.defs, bad, gen)
+
+      probe = fn
+        :selection -> selected
+        key -> source.(key)
+      end
+
+      assert {:ok, body, 1} = Published.collect(group, ctx.defs, probe, gen)
+      refute body =~ "private"
+      [2, "operator", ^group, at, @generation, id, rows] = JSON.decode!(body)
+
+      assert {:ok, %{origin: "operator", value: ^expected}} =
+               Published.decode(body, name, at, id, @generation, at + 30_000)
+
+      assert {:error, :unavailable} =
+               Published.decode(body, name, at, id, @generation, at + 30_001)
+
+      forged = JSON.encode!([2, "sampler", group, at, @generation, id, rows])
+      assert {:error, :unavailable} = Published.decode(forged, name, at, id, @generation, at)
+    end
   end
 
   test "three unprivileged firmware checks consume only local plan and package metadata" do
@@ -282,7 +390,7 @@ defmodule GaoSense.Configd.PublishedTest do
     groups =
       Map.drop(
         Published.groups(),
-        ~w(pf policy unbound states fingerprints internal tables activity events queries traffic)
+        ~w(pf policy unbound states fingerprints internal tables activity events queries traffic membership capture dns dnsbl)
       )
 
     results =

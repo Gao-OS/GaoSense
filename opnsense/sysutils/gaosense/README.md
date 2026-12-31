@@ -1,6 +1,6 @@
 # os-gaosense
 
-Version 0.24.0 ships two independently supervised Elixir releases for an
+Version 0.25.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. All services are disabled on first install.
 
 | rc.d service | Runs as | Role |
@@ -117,7 +117,7 @@ persistent on your appliance before relying on them across reboots.
 
 ### Native import
 
-After upgrading to 0.24.0, refresh the snapshot. The template inputs now include typed Hostwatch and IDS settings. Reimport before invoking actions, then
+After upgrading to 0.25.0, refresh the snapshot. The template inputs now include four Kea service switches. Reimport before invoking actions, then
 republish the report groups you use. For private configuration generations
 and rollback, see [gaosense-template](../../../docs/templates.md).
 
@@ -147,12 +147,17 @@ package removal along with the monitor settings.
 #### Operator-published reports
 
 After import, root can run `gaosense-filter publish GROUP` to collect
-one of the [24 supported groups](../../../docs/action-migration.md).
+one of the [25 groups without manual inputs](../../../docs/action-migration.md).
 Each needs matching action definitions and local data sources. The
-ordinary socket cannot initiate collection. The 51 report actions accept
+ordinary socket cannot initiate collection. The 55 report actions accept
 samples up to 30 seconds old, or 300 seconds for the XML policy group.
 Use local read commands for a fresh query. Check the sample time and
 reimport and republish after configuration changes.
+
+The optional `membership` report publishes numeric group IDs and distinct
+resolved user counts. The [three manual diagnostics](../../../docs/native-reads.md#operator-selected-reports)
+require root to select a capture job, DNS question or blocklist test.
+Do not list `capture`, `dns` or `dnsbl` in the marker below.
 
 A separate manual group supports `interface.show.top --recent`. Run
 `gaosense-filter publish-traffic wan,lan` only when sharing the top 20

@@ -1,6 +1,6 @@
 defmodule GaoSense.Configd.OfflineReport do
   @moduledoc """
-  Root-only historical evidence. A completed stock audit has a known file.
+  Historical evidence. Only the completed audit is readable without root. A completed stock audit has a known file.
   Other stock caches have private, random paths or no persistent copy.
   Import a typed local result explicitly instead of enumerating temp files.
   """
@@ -12,7 +12,7 @@ defmodule GaoSense.Configd.OfflineReport do
   def dispatch("firmware.audit", [], read) do
     # The generic firmware log is reused. Require a complete audit and an
     # unambiguous package-count footer before returning even a zero count.
-    data = read.(:upgrade_progress)
+    data = read.(:audit_progress)
     ["***GOT REQUEST TO AUDIT SECURITY***" | rest] = String.split(data, "\n")
     ["***DONE***", summary | lines] = Enum.reverse(rest)
     false = Enum.any?(lines, &String.starts_with?(&1, ["***GOT REQUEST TO ", "***DONE***"]))

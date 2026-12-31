@@ -237,6 +237,14 @@ defmodule GaoSense.Configd.Inspection do
   def read(:passwd), do: regular("/etc/passwd", true)
   def read(:groups), do: regular("/etc/group", true)
 
+  # An audit summary must describe a complete job. A log tail could
+  # discard a prefix or a partial last line belonging to the next job.
+  def read(:audit_progress) do
+    bytes = regular("/tmp/pkg_upgrade.progress", true)
+    true = String.ends_with?(bytes, "\n")
+    String.replace_suffix(bytes, "\n", "")
+  end
+
   def read(:upgrade_plan), do: regular("/tmp/pkg_upgrade.json", true)
   def read(:resolvers), do: regular("/etc/resolv.conf", false)
   def read({:memfile, family}), do: GaoSense.Configd.KeaMemfile.read(family)

@@ -39,7 +39,7 @@ kernel data or legacy output compatibility.
 | `interface.show.sockets`, `interface.dump.sockstat` | Per-row protocol, state and queue telemetry for visible kernel sockets or descriptors. Peer addresses, ports and processes are omitted. |
 | `interface.settings.gen_duid` | Generate four DUID forms using an unambiguous ARP match or a local MAC on a miss. No client file is installed. |
 | `services.list` | Independent of import. Discover installed programs from the fixed registry. Operations describe capabilities, subject to definition checks. |
-| `*.status` for eight [registered names](../docs/action-migration.md#native-166) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
+| `*.status` for eight [registered names](../docs/action-migration.md#native-171) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
 | `captiveportal.status`, `ipsec.status`, `netflow.aggregate.status`, `radvd.status`, `unbound.status` | Check the service PID and kernel process name. Missing processes under restricted visibility return unknown. The listener never opens Unbound's control channel. |
 | `ntpd.status`, `health.fetch NAME`, `ids.list.alertlogs` | Numeric NTP peer view, an hour of RRD averages for one exact report name, or file sizes and timestamps for Suricata alert logs. No alert contents. |
 | `firmware.local`, `firmware.health` | Local package metadata, or installed core version comparison and package locks. No update or integrity scan. |
@@ -55,7 +55,7 @@ kernel data or legacy output compatibility.
 | `firmware.license PACKAGE` | Up to 16 readable installed license files from the package metadata. No online lookups. |
 | `firmware.remote [PACKAGE]`, `firmware.tiers [PACKAGE]` | Cached package versions and origins or numeric tier annotations. Select one exact package on large repositories. No update or mirror access. |
 | `firmware.check`, `firmware.connection`, `firmware.probe` | Use retained firmware state. No network check or mirror access. |
-| [Published reports](lib/gao_sense/configd/published.ex) | 51 [report actions](../docs/action-migration.md#optional-report-snapshots) from a root export or the [optional gateway sampler](#report-sampler). Check `sampled_at` (Unix milliseconds) and `origin`. Samples expire after 30 seconds, except `policy` at five minutes. See [operator instructions](../opnsense/sysutils/gaosense#operator-published-reports). |
+| [Published reports](lib/gao_sense/configd/published.ex) | 55 [report actions](../docs/action-migration.md#optional-report-snapshots) from a root export or the [optional gateway sampler](#report-sampler). Check `sampled_at` (Unix milliseconds) and `origin`. Samples expire after 30 seconds, except `policy` at five minutes. See [operator instructions](../opnsense/sysutils/gaosense#operator-published-reports). |
 | [Passive reports](lib/gao_sense/configd/passive.ex) | Twenty local reads also run under Configd. Kea uses readable memfile CSVs, never the control socket. Dnsmasq returns only expiry and address. Job, NAT, PF, IDS, portal and NetFlow summaries require access under the daemon UID. A private or missing source returns unavailable. Keep the original permissions. |
 | `health.list`, `system.list.nameservers` | Installed RRD names and topics or numeric resolver addresses from resolv.conf. No report data, gateway mapping or search domains. |
 | `zfs.snapshot.supported`, `system.sensors` | Root filesystem ZFS support or sorted temperature sensor names. Also available through the operator CLI. |
@@ -75,9 +75,9 @@ only. The [probes](lib/gao_sense/configd/probe.ex) use fixed executables,
 flags, two-second timeouts and a 2 MiB output limit. Service status uses a
 three-second timeout and a 64 KiB output limit.
 
-Five [offline reports](../docs/native-reads.md#offline-action-reports) are
-local only. The CLI reads a completed firmware audit or a short-lived
-operator import. These actions never contact a peer or accept destinations.
+Of five [offline reports](../docs/native-reads.md#offline-action-reports),
+the ordinary listener can read the count from a completed firmware audit.
+Only the CLI can read the four short-lived operator imports. These actions never contact a peer or accept destinations.
 
 ### Service changes
 
@@ -206,7 +206,7 @@ fields. Import the appliance configuration first. Create a regular file at
 for example `gateways` and `bpf` on separate lines. Start or restart the gateway.
 The parent directory must be root-owned and only writable by root. Invalid,
 duplicate or unknown groups, links and unsafe permissions disable sampling.
-The manual `traffic` group also disables the sampler if listed. A root
+Listing any manual group (`traffic`, `capture`, `dns`, `dnsbl`) disables sampling. A root
 operator must run `gaosense-filter publish-traffic LIST` separately for
 each host rate report. This makes numeric host addresses and rates visible
 to the service accounts. The sampler cannot start packet collection.
@@ -226,12 +226,16 @@ Use the following optional groups after reviewing what is visible to both servic
 
 | Group | Ordinary listener scope |
 | --- | --- |
+| `membership` | Numeric group ID and count of distinct resolved users. Group and account names stay private. |
 | `activity` | CPU rank, CPU percentage and resident memory for up to 100 processes. Names and PIDs stay private. |
 | `events` | Counts by numeric facility and severity for 50 recent system events or a one-second sample. The text view uses tab-separated numbers. No raw messages or process identities. |
 | `queries` | One offline DNS export. Counts, 100 recent event outcomes, five-minute client distribution and totals, and the top 100 clients by volume with a per-sample rank only. No address, name or permanent identifier. |
 | `states` | PF state measurements and top 20 by bytes from the same sample. No connection addresses. |
 | `tables` | **All PF table names and addresses**, up to 16 tables and 4,096 entries. `filter.list.table` takes an optional exact name. `filter.find_table_references` takes an optional numeric address and checks longest prefixes and exclusions within each table. Without a parameter these return the forward or reverse index. |
 | `internal`, `fingerprints` | Selected generated rule fields or legacy XML on 26.7, and loaded PF operating system fingerprints. |
+
+See [manual diagnostics](../docs/native-reads.md#operator-selected-reports) for
+single-job capture summaries, DNS results and local blocklist checks.
 
 The nine upstream actions behind `activity`, `events` and `queries` retain their
 strict action matching and root-only collection. Their ordinary socket views
@@ -456,9 +460,9 @@ API remains available for existing callers.
 `template.list` enumerates installed modules and counts distinct target
 sources. The browser exposes the inventory only. The socket also supports
 `template.reload` and `template.cleanup` for one of ten compiled namespaces,
-a comma-separated subset or all twelve rc previews with the literal selector `OPNsense.*`.
+a comma-separated subset or all fourteen private previews with the literal selector `OPNsense.*`.
 Netflow includes the capture and both collection files. The separate root command
-`gaosense-template` publishes and restores twelve files together in a private,
+`gaosense-template` publishes and restores fourteen files together in a private,
 versioned directory. It leaves live rc files and services untouched.
 For timed deployment of compiled service profiles, use
 `gaosense-gateway template_plan` and `template_trial` as root.

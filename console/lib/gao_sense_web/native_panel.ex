@@ -247,7 +247,13 @@ defmodule GaoSenseWeb.NativePanel do
     body =
       case ActionRegistry.lookup(name) do
         %{handler: :published} ->
-          "Report unavailable. Ask the operator to publish a fresh #{ReportGroups.group(name)} report for this import or check the sampler."
+          group = ReportGroups.group(name)
+
+          if ReportGroups.manual?(group) do
+            "Report unavailable. Ask the operator to publish a fresh #{group} report for one reviewed input."
+          else
+            "Report unavailable. Ask the operator to publish a fresh #{ReportGroups.group(name)} report for this import or check the sampler."
+          end
 
         _ when name in ["hostwatch.dump", "hostwatch.dump_full"] ->
           "Discovery unavailable. Check Hostwatch status and the existing read permissions."
@@ -291,13 +297,17 @@ defmodule GaoSenseWeb.NativePanel do
           _ when action.name == "interface.show.top" ->
             "Host rates require an operator traffic report"
 
+          _ when action.name == "firmware.audit" ->
+            "Completed audit only"
+
           _ when action.name in @streams ->
             "5 samples · 1 s intervals"
 
           %{handler: :published} ->
             group = ReportGroups.group(action.name)
             limit = if ReportGroups.age_limit(group) == 300, do: "5 min", else: "30 s"
-            "Published · #{group} · #{limit}"
+            source = if ReportGroups.manual?(group), do: "Operator only", else: "Published"
+            "#{source} · #{group} · #{limit}"
 
           _ when action.name in ["hostwatch.dump", "hostwatch.dump_full"] ->
             "Local discovery · Passive neighbors when disabled"
@@ -331,12 +341,7 @@ defmodule GaoSenseWeb.NativePanel do
         "Service change"
 
       :offline ->
-        if action.name == "firmware.audit",
-          do: "Completed audit only",
-          else: "Offline report only"
-
-      :reads ->
-        "Read only"
+        "Offline report only"
 
       :transform ->
         "Local transform"

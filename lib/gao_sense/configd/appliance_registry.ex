@@ -29,7 +29,7 @@ defmodule GaoSense.Configd.ApplianceRegistry do
          "parameters" => "--proto inet6",
          "type" => "script_output"
        }},
-      {"dns.query", :local, :filter,
+      {"dns.query", :native, :published,
        %{
          "command" => "/usr/local/opnsense/scripts/system/query_dns.py",
          "parameters" => "--server %s %s",

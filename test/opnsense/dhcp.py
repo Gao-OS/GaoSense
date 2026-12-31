@@ -1,4 +1,4 @@
-"""One DHCPv4 client on the disposable Nano LAN. Only QEMU Unix sockets."""
+"""DHCPv4 clients on the disposable Nano LAN. Only QEMU Unix sockets."""
 
 import os
 import socket
@@ -11,9 +11,9 @@ RESERVED = socket.inet_aton("192.168.1.42")
 COOKIE = bytes.fromhex("63825363")
 
 
-def frame(xid, kind):
+def frame(xid, kind, mac):
     # BOOTP request with broadcast replies and pad to the minimum DHCP size.
-    request = struct.pack("!BBBB4sHH16x6s202x", 1, 1, 6, 0, xid, 0, 0x8000, MAC)
+    request = struct.pack("!BBBB4sHH16x6s202x", 1, 1, 6, 0, xid, 0, 0x8000, mac)
     options = COOKIE + bytes([53, 1, kind, 55, 5, 1, 3, 6, 15, 51])
     if kind == 3:
         options += bytes([50, 4]) + RESERVED + bytes([54, 4]) + SERVER
@@ -24,7 +24,7 @@ def frame(xid, kind):
     while total > 65535:
         total = (total >> 16) + (total & 65535)
     ip = header[:10] + struct.pack("!H", total ^ 65535) + header[12:]
-    data = b"\xff" * 6 + MAC + b"\x08\x00" + ip + udp
+    data = b"\xff" * 6 + mac + b"\x08\x00" + ip + udp
     return struct.pack("!I", len(data)) + data
 
 
@@ -39,7 +39,7 @@ def read(stream, size, deadline):
     return bytes(data)
 
 
-def response(stream, xid, kind, deadline, remaining, domain):
+def response(stream, xid, kind, deadline, remaining, domain, mac, reserved):
     while time.monotonic() < deadline:
         size, = struct.unpack("!I", read(stream, 4, deadline))
         if not 0 < size <= 65536:
@@ -48,7 +48,7 @@ def response(stream, xid, kind, deadline, remaining, domain):
         if data[12:15] != b"\x08\x00\x45" or data[34:38] != struct.pack("!HH", 67, 68):
             continue
         reply = data[42:]
-        if reply[4:8] != xid or reply[28:34] != MAC or reply[236:240] != COOKIE:
+        if reply[4:8] != xid or reply[28:34] != mac or reply[236:240] != COOKIE:
             continue
         opts, offset = {}, 240
         while offset < len(reply):
@@ -62,7 +62,7 @@ def response(stream, xid, kind, deadline, remaining, domain):
                 opts[key] = reply[offset:offset + length]
                 offset += length
         if opts.get(53) == bytes([kind]):
-            if reply[16:20] != RESERVED or opts.get(54) != SERVER:
+            if reply[16:20] != reserved or opts.get(54) != SERVER:
                 raise RuntimeError("reservation or server mismatch")
             if kind == 5:
                 lifetime, = struct.unpack("!I", opts.get(51, b""))
@@ -80,17 +80,20 @@ def response(stream, xid, kind, deadline, remaining, domain):
     raise TimeoutError()
 
 
-def verify_lease(path, remaining=None, domain=None):
+def verify_lease(path, remaining=None, domain=None, *, trial=False):
+    # During a trial stop after DISCOVER to avoid committing a lease.
+    mac = bytes.fromhex("020000000043") if trial else MAC
+    reserved = socket.inet_aton("192.168.1.43") if trial else RESERVED
     xid = os.urandom(4)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
         stream.settimeout(5)
         stream.connect(path)
-        for kind in (1, 3):
+        for kind in ((1,) if trial else (1, 3)):
             for _ in range(3):
-                stream.sendall(frame(xid, kind))
+                stream.sendall(frame(xid, kind, mac))
                 try:
                     response(stream, xid, 2 if kind == 1 else 5, time.monotonic() + 10,
-                             remaining, domain)
+                             remaining, domain, mac, reserved)
                     break
                 except TimeoutError:
                     continue

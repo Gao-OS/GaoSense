@@ -21,7 +21,7 @@ rows = Actions.summary(definitions)
 366 = length(rows)
 true = Enum.all?(rows, &ActionRegistry.valid?/1)
 
-%{native: 166, partial: 3, local: 197} =
+%{native: 171, partial: 3, local: 192} =
   Enum.frequencies_by(rows, &ActionRegistry.support/1)
 
 matched = for row <- rows, ActionRegistry.support(row) != :catalog, do: row.name
@@ -60,7 +60,15 @@ publication_table =
   |> Enum.sort()
   |> Enum.map_join("\n", fn {group, names} ->
     actions = Enum.map_join(names, ", ", &"`#{&1}`")
-    command = if group == "traffic", do: "publish-traffic LIST", else: "publish #{group}"
+
+    command =
+      case group do
+        "traffic" -> "publish-traffic LIST"
+        "capture" -> "publish-capture UUID"
+        name when name in ~w(dns dnsbl) -> "publish-#{name} DOMAIN"
+        _ -> "publish #{group}"
+      end
+
     "| `gaosense-filter #{command}` | #{ReportGroups.age_limit(group)} s | #{actions} |"
   end)
 
@@ -82,7 +90,7 @@ summary = """
   A private Kea data directory, an ongoing lease file cleanup or multiple providers can prevent the
   offline read. Leave its permissions unchanged. Use the operator command for a live query.
   Of the #{native} native handlers, #{native - length(published)} use ordinary local sources, including three offline firmware
-  checks against the last package plan and a local license lookup. The other #{length(published)} require a recent report.
+  checks against the last package plan, the completed audit count and a local license lookup. The other #{length(published)} require a recent report.
   The optional `interface.show.top --recent` mode also reads an operator report.
   The default and `--hosts` rankings use interface counters and a closed NetFlow bucket respectively.
   The original CLI reads still work independently. The complete MAC vendor index uses
@@ -98,8 +106,7 @@ summary = """
   Comma-separated namespace groups use the same preflight checks.
   Trust discovery maps certificate fingerprints to their sources and covers managed domains and two approved local
   certificate patterns. Other configured paths and arbitrary regular expressions stay restricted.
-- **Local CLI** requires matching definitions and privileged execution. Includes firewall, interface and DNS reads,
-  gateway trials and service operations. The dedicated edit socket can also request selected service operations.
+- **Local CLI** requires matching definitions and privileged execution. Includes gateway trials and service operations. The dedicated edit socket can also request selected service operations.
   Kea lease reads return address metadata only. DNS queries use the system resolver for A and AAAA records.
   The gateway checks the network definitions used by [coordinated trials](../opnsense/sysutils/gaosense#gateway-bundles).
   `filter.reload` updates the reserved GaoSense anchor only.
@@ -143,9 +150,14 @@ the resulting root-owned report, never trigger collection or contact the control
 | --- | ---: | --- |
 #{publication_table}
 
-The `traffic` group is manual only. The operator selects one to four enabled assignments
+The `traffic`, `capture`, `dns` and `dnsbl` groups require manual input from root.
+For `traffic` the operator selects one to four enabled assignments
 and explicitly shares numeric host addresses and rates for 30 seconds. Peer pairs stay private.
-For the other groups, to sample automatically, configure the [optional gateway sampler](../configd#report-sampler)
+For `capture` the operator shares the job ID and per-device packet and byte counts.
+For `dns` or `dnsbl` the operator shares the selected domain and its A and AAAA answers
+or its local blocklist verdict. No socket request can choose a name or job.
+The optional `membership` report shows numeric group IDs and resolved member counts.
+For automatic collection of groups without manual inputs, configure the [gateway sampler](../configd#report-sampler)
 before starting the gateway. Both paths use the same validation and expiry limits.
 The separate, authenticated [Live button](../configd#live-report-reads) can query
 #{Enum.count(published, &ReportGroups.live?/1)} of these actions on demand. Enable the corresponding group first.
@@ -181,10 +193,10 @@ WireGuard restart, IDS update, IDS reload and portal session restriction changes
 The two-argument route deletion definition has its own strict match and the same watchdog constraints.
 
 Of #{length(rows)} baseline definitions, #{length(matched)} have a handler. The #{length(local)} local entries include #{counts.services} service operations,
-#{counts.reads} reads, #{counts.offline} offline reports, #{counts.network + counts.maintenance} CLI previews, #{counts.gateway} gateway operations, #{counts.keygen} private key generators and #{counts.transform} portal conversion. #{length(trial_gates)} preview definitions also check live operations.
+#{counts.offline} offline reports, #{counts.network + counts.maintenance} CLI previews, #{counts.gateway} gateway operations, #{counts.keygen} private key generators and #{counts.transform} portal conversion. #{length(trial_gates)} preview definitions also check live operations.
 These cover managed Unbound override removal and local blocklist trials, bridge, LAGG, VIP, router advertisements, loopback repair, WAN prefix changes, managed alias updates and WAN DNS and DHCP service changes.
-The five [offline reports](native-reads.md#offline-action-reports) read a completed `firmware.audit`
-or summarize operator imports for `firmware.feed`, `system.ha.services_cached`,
+The [offline reports](native-reads.md#offline-action-reports) include one native read of
+a completed `firmware.audit` and four local summaries of operator imports for `firmware.feed`, `system.ha.services_cached`,
 `interface.portprobe` and `interface.traceroute`. They do not initiate an audit, fetch a feed,
 contact an HA peer or send diagnostic packets. Handler counts include these and previews.
 Each name appears once. Separate GaoSense operations such as system overview, service discovery,

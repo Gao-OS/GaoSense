@@ -204,6 +204,8 @@ test "$(stat -f '%u:%Lp' "$bundle/dnsmasq")" = 0:600
 grep -qx 'dnsmasq_skip="YES"' "$bundle/dnsmasq"
 grep -qx 'hostwatch_enable="NO"' "$bundle/hostwatch"
 grep -qx 'suricata_enable="NO"' "$bundle/suricata"
+grep -qx 'netconf=no' "$bundle/keactrl.conf"
+grep -qx 'listen on 127.0.0.1:2056' "$bundle/flowd.conf"
 if "$template" apply 0 "$sha"; then exit 1; fi
 "$template" restore 1 0 | grep -qF '"active":null'
 "$template" history | grep -qF "$generation"
@@ -352,7 +354,6 @@ CHECK
   if /usr/local/sbin/gaosense-filter firmware.audit; then exit 1; fi
   printf '%s\n' '***GOT REQUEST TO AUDIT SECURITY***' '0 problem(s) in 0 installed package(s) found.' '***DONE***' > /tmp/pkg_upgrade.progress
   /usr/local/sbin/gaosense-filter firmware.audit | grep -qF '"problems":0'
-  printf '%s\n' '***GOT REQUEST TO private' '***DONE***' >/tmp/pkg_upgrade.progress
   echo "Verified offline result import, redaction, audit footer and refusal of target arguments"
   /usr/local/sbin/gaosense-filter system.reboot | grep -qF '"preview":true'
   /usr/local/sbin/gaosense-filter system.reset_factory_defaults | grep -qF '"preview":true'
@@ -380,7 +381,11 @@ CHECK
   if /usr/local/sbin/gaosense-filter publish ../pf; then exit 1; fi
   /usr/local/sbin/gaosense-filter publish policy | grep -qF '"published":3'
   /usr/local/sbin/gaosense-filter publish unbound | grep -qF '"published":7'
-  for group in policy unbound; do
+  if /usr/local/sbin/gaosense-filter publish capture; then exit 1; fi
+  if /usr/local/sbin/gaosense-filter publish-dns ../bad; then exit 1; fi
+  /usr/local/sbin/gaosense-filter publish membership | grep -qF '"published":1'
+  /usr/local/sbin/gaosense-filter publish-capture 22bdc2c9-195b-460a-8213-bee40b418802 | grep -qF '"published":1'
+  for group in policy unbound membership capture; do
     report=/var/run/gaosense-reports-$group.json
     test "$(stat -f '%u:%g:%Lp' "$report")" = "0:$gid:640"
     if grep -q private "$report"; then exit 1; fi
@@ -401,6 +406,8 @@ configd_eval _gaosense '
 configd_eval _gaosense '
   {:error, :unavailable} = GaoSense.Configd.Client.invoke("filter.list.legacy_rules")
   {:error, :unavailable} = GaoSense.Configd.Client.invoke("unbound.stats")
+  {:error, :unavailable} = GaoSense.Configd.Client.invoke("auth.list.groups")
+  {:error, :unavailable} = GaoSense.Configd.Client.invoke("interface.capture.view")
 '
 rm /usr/local/sbin/dnsmasq /usr/local/sbin/unbound-control /usr/local/sbin/unbound-checkconf /tmp/pkg_upgrade.json
 rm /usr/local/bin/rrdtool /usr/local/sbin/ntpq /tmp/pkg_upgrade.progress
@@ -640,7 +647,7 @@ wait "$gateway_job" || failed=1
 test "$failed" -eq 0
 pkg delete -y os-gaosense
 test ! -e /var/run/gaosense-offline/interface.portprobe.json
-for report in pf policy unbound gateways bpf ipsec pools spd tunnels wireguard openvpn monit monitor netflow shaper syslog zfs states fingerprints internal tables activity events queries traffic; do
+for report in pf policy unbound gateways bpf ipsec pools spd tunnels wireguard openvpn monit monitor netflow shaper syslog zfs states fingerprints internal tables activity events queries traffic capture dns dnsbl membership; do
   test ! -e "/var/run/gaosense-reports-$report.json"
 done
 test ! -e /usr/local/sbin/gaosense-gateway

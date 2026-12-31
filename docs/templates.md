@@ -3,7 +3,7 @@
 The gateway watchdog runs timed trials of five compiled service templates.
 Start a trial from the root CLI or through a separately authorized local
 Web console. The Configd template actions and `gaosense-template` operate on
-private rc files. These paths leave installed Jinja templates and boot
+private rc and service files. These paths leave installed Jinja templates and boot
 policy alone.
 
 ## Timed service deployment
@@ -79,6 +79,41 @@ trials. Neither the proof nor the trial ticket is included in the page,
 history or audit log. Losing the session leaves automatic rollback in
 effect for any unconfirmed trial.
 
+### Editing Kea IPv4 reservations
+
+An initial deployment can include reservations. Once the independent
+Kea DHCPv4 service is deployed, all ordinary profile deployments,
+network bundles and template trials must preserve its bindings.
+Use the dedicated Web operation for any addition, removal or edit.
+
+1. Keep Kea enabled for live deployment and enable Web trials. As root,
+   create `/var/run/gaosense-gateway/enable-kea-reservations` with the
+   ownership, mode and link restrictions of `enable-template-web`.
+   Its exact contents are `kea-reservations-v1` followed by a single LF.
+2. In **Manage → DNS & DHCP**, start from the deployed profile. Edit
+   **Static bindings** and save the draft. Use at most 16 unique MAC
+   addresses, hostnames and IPv4 addresses outside the dynamic pools.
+   Keep every other setting unchanged. The watchdog rebuilds both
+   versions using the current XML and checks `template.reload`,
+   `kea.start` and `kea.restart` against the installed definitions.
+3. Select **Manage → Service trials → Edit Kea IPv4 reservations**.
+   Compare the generated files and start the 60-second trial. Kea
+   restarts. Verify the intended offer from an independent client
+   before confirming. Remove the grant when finished.
+
+The watchdog checks active leases at review, application and confirmation.
+It refuses an unavailable or truncated snapshot (more than 128 active
+leases), an unidentified MAC, or a lease touching an edited MAC or IP
+unless the proposed binding already matches that pair. Let conflicting
+leases expire before retrying. These checks are snapshots and cannot
+reserve the lease database against concurrent DHCP requests.
+
+The audit target is `kea.reservations`. Losing either grant prevents
+confirmation. Cancellation, expiry or a pre-commit crash restores the
+previous deployment and leaves the draft available. Rollback cannot
+recall an issued lease. Neither the stock Kea configuration nor the
+lease database is edited by the watchdog.
+
 ### Withdrawing managed Unbound overrides
 
 This Web operation covers the GaoSense Unbound portion of `dns.reload`.
@@ -128,11 +163,13 @@ Listing a module gives it no execution rights.
 
 ## Compiled rc targets
 
-The release embeds ten [EEx templates](../configd/priv/templates) for all
-twelve rc.conf.d files in the two pinned core trees. The presence of
+The release embeds twelve [EEx templates](../configd/priv/templates) for the
+twelve rc.conf.d files and two companion files in both pinned core trees. The presence of
 `/usr/local/opnsense/scripts/kea/setup.sh` selects the newer layout for
 Kea and supervised Suricata. The 26.7 layout uses `pluginctl -c kea_sync`
-and daemonized Suricata. No script runs. Check those two files in preview
+and daemonized Suricata. The same distinction selects the Flowd source,
+`127.0.0.1` for the newer layout and `0.0.0.0/0` for 26.7. Both layouts
+listen on loopback. No script runs. Review these files in preview
 if the appliance mixes versions.
 
 | Namespace under OPNsense | Bundle files | Condition |
@@ -142,9 +179,9 @@ if the appliance mixes versions.
 | Hostdiscovery | `hostwatch` | Enable, promiscuous mode, IPv4 and IPv6 expiry, assigned interfaces and private exclusions |
 | IDS | `suricata` | Enable, verbosity, pcap interfaces, netmap or divert mode with up to 16 listeners |
 | IPFW | `ipfw` | Any enabled zone or enabled shaper rule |
-| Kea | `kea` | DHCPv4 or DHCPv6 enabled with assigned interfaces in the same family |
+| Kea | `kea`, `keactrl.conf` | rc startup checks assigned interfaces. The control file uses independent switches for DHCPv4, DHCPv6, DDNS and the control agent. |
 | Monit | `monit` | General enable flag |
-| Netflow | `netflow`, `flowd`, `flowd_aggregate` | Capture interfaces and targets for Netflow, collection flag for both flowd files |
+| Netflow | `netflow`, `flowd`, `flowd_aggregate`, `flowd.conf` | Capture interfaces and targets for Netflow, collection flag for both Flowd rc files and layout-specific Flowd source |
 | Shaper | `dnctl` | Any enabled pipe |
 | Syslog | `syslog_ng` | Fixed stock values |
 
@@ -153,13 +190,15 @@ such as `OPNsense/Kea` or `OPNsense.Kea`. For a subset, pass a single
 comma-separated selector such as `OPNsense.Monit,OPNsense.Kea`. Up to ten
 distinct IDs are accepted, in order, with no spaces, repeated IDs, mixed-in
 wildcards or empty elements. The literal selector `OPNsense.*`
-selects exactly the twelve compiled rc files. No pattern or path lookup is
+selects exactly the fourteen compiled files. No pattern or path lookup is
 performed. Reload uses the **last import** and stages mode-0600 previews in
-`/var/db/gaosense-configd`. Netflow also stages `rc.flowd.preview` and
+`/var/db/gaosense-configd`. Kea stages `keactrl.conf.preview` alongside
+`rc.kea.preview`. Netflow stages `flowd.conf.preview` alongside the rc files
+including `rc.flowd.preview` and
 `rc.flowd_aggregate.preview` using the independent collection flag. Group
 results include `outputs`. Named requests retain their primary fields.
 
-The import retains eight boolean conditions plus typed options for IDS
+The import retains twelve boolean conditions plus typed options for IDS
 and Hostdiscovery. The socket allows up to 32 previously imported device
 names per service. Hostwatch expiry intervals range from 3,600 to
 2,147,483,647 seconds. Direct unmapped pcap devices and Hostwatch network
@@ -182,7 +221,7 @@ single-link `/conf/config.xml` in mode 0600 or 0640 and a safe parent directory.
 History and restore work without the XML. The CLI takes an exclusive FreeBSD
 lock for every operation. It accepts no input or destination paths.
 
-1. Run `gaosense-template preview`. Inspect all twelve files and record
+1. Run `gaosense-template preview`. Inspect all fourteen files and record
    `revision` and `sha256`. The digest binds that revision, the exact XML
    bytes and the rendered generation. The generation ID alone identifies
    file content and cannot authorize publication.
@@ -203,8 +242,8 @@ generation. A single rename publishes `current.json` with the active revision
 and history after the new files and directories are synchronized. A crash
 before this switch leaves the prior selection active. The next invocation
 validates retained content before removing known staging files and discarded
-generations. Existing ten-file generations retain their original hashes and
-can be restored. The next publication generates twelve files. If the switch returns `unconfirmed`, inspect history before
+generations. Existing ten- and twelve-file generations retain their original hashes and
+can be restored. The next publication generates fourteen files. If the switch returns `unconfirmed`, inspect history before
 retrying. Missing metadata alongside existing generations or corrupt content
 blocks further publication. Preserve the private directory for investigation.
 
@@ -214,9 +253,10 @@ blocks further publication. Preserve the private directory for investigation.
 Jinja2 and both full pinned source trees used by the action migration report.
 After `MIX_ENV=test mix compile` in `configd`, run
 `python3 test/compare_templates.py` at the project root. The test compares
-installed counts against upstream and checks all rc targets byte for byte.
-Both trees use their sample XML, enabled and disabled fixtures and three
-IDS modes with Hostwatch options, for 72 comparisons per tree. The release has no Python dependency.
+installed counts against upstream and checks all fourteen targets byte for byte.
+Both trees use their sample XML, enabled and disabled fixtures three IDS
+modes with Hostwatch options and all sixteen Kea switch combinations,
+for 308 comparisons per tree. The release has no Python dependency.
 
 [ExUnit tests](../configd/test/template_bundle_test.exs) exercise stale
 approvals, interruption after staging, restart cleanup, rollback with the

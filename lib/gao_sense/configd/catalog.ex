@@ -91,7 +91,7 @@ defmodule GaoSense.Configd.Catalog do
 
   defp rc_options(config, raw) when not is_map_key(raw, "rc_options"), do: config
 
-  @template_keys ~w(captiveportal dnsmasq flowd ipfw kea monit netflow shaper)a
+  @template_keys ~w(captiveportal dnsmasq flowd ipfw kea monit netflow shaper kea_dhcp4 kea_dhcp6 kea_ddns kea_ctrl_agent)a
   def template_keys, do: @template_keys
 
   defp template_fields(%{"templates" => values}, config) when is_map(values) do

@@ -61,12 +61,14 @@ def compare(index, fixture, paths):
         env = upstream._j2_env
         env.globals["helpers"] = engine.template_helpers.Helpers(data)
         actual = dict(result)
-        assert len(actual) == 12
+        assert len(actual) == 14
         matched = set()
         for name in listing:
             for source, destination in upstream.list_module(name)["+TARGETS"].items():
                 target = Path(destination)
-                if target.parent != Path("/etc/rc.conf.d"):
+                if target.parent != Path("/etc/rc.conf.d") and destination not in (
+                    "/usr/local/etc/kea/keactrl.conf", "/usr/local/etc/flowd.conf"
+                ):
                     continue
                 assert target.name in actual, f"Missing rc renderer for {target}"
                 template = f"{name}/{source}"
@@ -78,7 +80,7 @@ def compare(index, fixture, paths):
                 assert actual[target.name] == content, f"Mismatch for {template} ({path.name})"
                 matched.add(target.name)
         assert matched == actual.keys()
-    print(f"{fixture.parent.name}: {len(rows)} namespaces, {12 * len(paths)} rc files verified")
+    print(f"{fixture.parent.name}: {len(rows)} namespaces, {14 * len(paths)} files verified")
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -118,6 +120,14 @@ with tempfile.TemporaryDirectory() as tmp:
             </general></Hostwatch>
           </OPNsense>
         </opnsense>""")
+        paths.append(path)
+    for n in range(16):
+        path = Path(tmp) / f"kea-{n}.xml"
+        switches = "".join(
+            f"<{family}><general><enabled>{(n >> i) & 1}</enabled></general></{family}>"
+            for i, family in enumerate(("dhcp4", "dhcp6", "ddns", "ctrl_agent"))
+        )
+        path.write_text(f"<opnsense><OPNsense><Kea>{switches}</Kea></OPNsense></opnsense>")
         paths.append(path)
     for index, name in enumerate(fixtures):
         fixture = root / name / "src"
