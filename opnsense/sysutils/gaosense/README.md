@@ -1,6 +1,6 @@
 # os-gaosense
 
-Version 0.23.0 ships two independently supervised Elixir releases for an
+Version 0.24.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. All services are disabled on first install.
 
 | rc.d service | Runs as | Role |
@@ -117,8 +117,7 @@ persistent on your appliance before relying on them across reboots.
 
 ### Native import
 
-After upgrading to 0.23.0, refresh the snapshot. The template flags and
-action classifications changed. Reimport before invoking actions, then
+After upgrading to 0.24.0, refresh the snapshot. The template inputs now include typed Hostwatch and IDS settings. Reimport before invoking actions, then
 republish the report groups you use. For private configuration generations
 and rollback, see [gaosense-template](../../../docs/templates.md).
 
@@ -345,7 +344,8 @@ The stock policy must provide safe defaults by itself during startup and
 reload. Review the placement of all four hooks before approving a rule.
 The fourth hook is a separate filter anchor, `gaosense_uplink`, reserved for
 [monitored routing](../../../docs/uplink-routing.md). It remains empty by
-default.
+default. The optional version 2 grant enables multiple rules and weighted
+groups. Review every exact source, destination and port before activation.
 Earlier quick rules can affect access to the appliance.
 
 1. Before starting the watchdog, create an empty regular file at

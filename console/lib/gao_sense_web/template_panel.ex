@@ -3,14 +3,15 @@ defmodule GaoSenseWeb.TemplatePanel do
   use Phoenix.Component
   import DuskmoonPhoenix.Component.DataDisplay.Badge, only: [dm_badge: 1]
   import GaoSenseWeb.OperatorApproval, only: [approval: 1]
-  alias GaoSense.Configd.ProfileGroups
+  alias GaoSense.Configd.{DNSPolicy, ProfileGroups}
   alias GaoSenseWeb.{ServiceRecords, TemplatePlan}
 
   def panel(assigns) do
     assigns =
       assign(assigns,
         running: TemplatePlan.running?(assigns.plan),
-        withdraw: assigns.group == "unbound-withdraw"
+        withdraw: assigns.group == "unbound-withdraw",
+        blocklist: not is_nil(DNSPolicy.action(assigns.group))
       )
 
     ~H"""
@@ -34,7 +35,11 @@ defmodule GaoSenseWeb.TemplatePanel do
           <%= if @running do %>
             <p :if={@withdraw}>Confirm only if the old DNS overrides should stay removed.
               Check that local clients still resolve names. You can deploy your saved draft later.</p>
-            <p :if={!@withdraw}>
+            <p :if={@blocklist}>
+              Check a blocked domain and an unrelated local record before confirming.
+              Removing a block restores normal resolution, subject to other DNS policies.
+            </p>
+            <p :if={!@withdraw and !@blocklist}>
               Check DNS, leases or advertisements from another client before confirming.
               Leaving this view lets the watchdog roll the trial back.
             </p>
@@ -57,7 +62,14 @@ defmodule GaoSenseWeb.TemplatePanel do
               Local records and forwarding rules listed here may stop working.
               Your saved draft stays available.
             </p>
-            <ServiceRecords.warning :if={!@withdraw} services={String.split(@group, ",")} />
+            <p :if={@blocklist} class="plan-error">
+              Blocked domains and their subdomains return NXDOMAIN.
+              Unbound reloads the list on this gateway for all clients.
+            </p>
+            <ServiceRecords.warning
+              :if={!@withdraw and !@blocklist}
+              services={ProfileGroups.services(@group)}
+            />
             <.approval
               target={@target}
               gate={@gate}
@@ -70,7 +82,15 @@ defmodule GaoSenseWeb.TemplatePanel do
         <% else %>
           <p :if={@withdraw}>Review the active Unbound overrides before removing them.
             The gateway administrator must also enable DNS withdrawal.</p>
-          <p :if={!@withdraw}>
+          <p :if={@blocklist}>
+            <%= if @group == "unbound-quick" do %>
+              Add or remove exactly one blocked domain.
+            <% else %>
+              Replace the entire managed list with the saved selection.
+            <% end %>
+            Keep host records and forwarders unchanged. This requires the separate DNS blocklist grant.
+          </p>
+          <p :if={!@withdraw and !@blocklist}>
             Compare saved profiles with running service files, then try the changes for up to one minute.
           </p>
           <div class="plan-edit">
@@ -115,13 +135,15 @@ defmodule GaoSenseWeb.TemplatePanel do
         <p>Review SHA-256 <code>{@plan.digest}</code></p>
         <div :for={{name, change} <- @plan.profiles}>
           <h3>{group_label(@profiles, name)}</h3>
-          <ServiceRecords.comparison id={"template-diff-#{name}"} change={change} />
+          <ServiceRecords.comparison id={"template-diff-#{name}"} service={name} change={change} />
         </div>
       </section>
     </div>
     """
   end
 
+  defp group_label(_, "unbound-quick"), do: "Change one DNS block"
+  defp group_label(_, "unbound-blocklist"), do: "Replace DNS blocklist"
   defp group_label(_, "unbound-withdraw"), do: "Withdraw Unbound overrides"
 
   defp group_label(profiles, group) do

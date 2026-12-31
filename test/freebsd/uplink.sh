@@ -3,6 +3,9 @@
 # An ordinary route to the endpoint must never exist on the router.
 uplink_checks() {
     echo "Checking monitored routing over two independent uplinks"
+    cycles=${GAOSENSE_UPLINK_VNET_CYCLES:-8}
+    case "$cycles" in ''|*[!0-9]*|0*) exit 64 ;; esac
+    [ "$cycles" -ge 7 ] && [ "$cycles" -le 2000 ] || exit 64
     backup="gs_backup_$$"
     jail -c name="$backup" path=/ persist vnet
     created="$backup $created"
@@ -55,7 +58,7 @@ uplink_checks() {
             File.rm(path)
           end)
         end
-        Enum.each(tasks,&Task.await(&1, 900_000))
+        Enum.each(tasks,&Task.await(&1, :infinity))
         ' &
     monitors=$!
     for n in $(jot 30); do
@@ -73,17 +76,36 @@ JSON
     mv "$run/lab-policy" "$run/enable-uplink.json"
     await_path primary 192.0.2.9
     check_endpoint "$wan"
+    echo "Verified legacy single-flow grant"
+    # All three filters share the same two monitored links. The first
+    # prefers A, the second balances 2:1, and the last prefers B.
+    cat > "$run/lab-policy" <<'JSON'
+{"version":2,"lan":"mismatch0",
+ "links":[{"device":"mismatch1","gateway":"192.0.2.9","monitor":"GS23A"},
+          {"device":"mismatch2","gateway":"198.51.100.9","monitor":"GS23B"}],
+ "groups":[[{"link":1,"tier":1,"weight":1},{"link":2,"tier":2,"weight":1}],
+           [{"link":1,"tier":1,"weight":2},{"link":2,"tier":1,"weight":1}],
+           [{"link":1,"tier":2,"weight":1},{"link":2,"tier":1,"weight":1}]],
+ "rules":[{"source":"192.168.1.2","destination":"203.0.113.8","protocol":"tcp","port":9288,"group":1},
+          {"source":"192.168.1.2","destination":"203.0.113.8","protocol":"tcp","port":9289,"group":2},
+          {"source":"192.168.1.2","destination":"203.0.113.8","protocol":"tcp","port":9290,"group":3}]}
+JSON
+    mv "$run/lab-policy" "$run/enable-uplink.json"
+    await_path ready 192.0.2.9
+    check_endpoint "$backup" 9290
+    check_distribution
     pid=$(cat /var/run/gaosense-gateway-child.pid)
     start=$(date +%s)
     sample_path
-    for iteration in $(jot 7); do
+    for iteration in $(jot "$cycles"); do
         echo "Uplink traffic cycle $iteration"
         set_health GS23A
-        await_path backup 198.51.100.9
+        await_path ready 198.51.100.9
         check_endpoint "$backup"
+        if [ "$iteration" -eq 1 ]; then check_endpoint "$backup" 9289; fi
         sample_path
         set_health up
-        await_path primary 192.0.2.9
+        await_path ready 192.0.2.9
         check_endpoint "$wan"
         sample_path
     done
@@ -107,13 +129,26 @@ JSON
     sample_path
     elapsed=$(($(date +%s) - start))
     test "$elapsed" -ge 300
-    awk -v duration="$elapsed" '
+    awk -v duration="$elapsed" -v expected="$((cycles*2+2))" '
         NR==1 {rss=$1; fds=$2}
         {if ($1>mr) mr=$1; if ($2>mf) mf=$2}
         END {
-            if (NR!=16 || $1>rss+65536 || $2>fds+24) exit 1
+            if (NR!=expected || mr>rss+65536 || mf>fds+24) exit 1
             printf "Uplink soak %d seconds RSS KiB %d to %d peak %d descriptors %d to %d peak %d\n",duration,rss,$1,mr,fds,$2,mf
         }' "$run/lab-samples"
+    # An abrupt exit leaves the boot-local journal and the anchor behind.
+    # Verify that the replacement writer can reclaim the complete generation.
+    case "$pid" in ''|*[!0-9]*) exit 1 ;; esac
+    test "$pid" -gt 1
+    test "$(jexec "$gw" /bin/ps -p "$pid" -o ucomm= | tr -d ' ')" = beam.smp
+    jexec "$gw" /bin/kill -KILL "$pid"
+    set_health up
+    await_path ready 192.0.2.9
+    test "$pid" != "$(cat /var/run/gaosense-gateway-child.pid)"
+    check_endpoint "$wan"
+    check_endpoint "$backup" 9290
+    check_distribution
+    echo "Verified writer crash recovery with the existing multi-rule anchor"
     rm "$run/enable-uplink.json"
     for n in $(jot 20); do
         test -e "$run/uplink-owned.json" || break
@@ -125,7 +160,7 @@ JSON
     if jexec "$gw" route -n get 203.0.113.8 >/dev/null 2>&1; then exit 1; fi
     rm "$run/lab-health"
     wait "$monitors"
-    echo "Verified 14 policy switches with TCP, both paths lost, grant withdrawal and unchanged parent"
+    echo "Verified $((cycles*2)) policy switches with TCP, both paths lost, grant withdrawal and unchanged parent"
 }
 
 set_health() {
@@ -135,24 +170,53 @@ set_health() {
 
 await_path() {
     for n in $(jot 75); do
-        if pf -P -a gaosense_uplink -sr | grep -qF "$2"; then
+        # Match only the first policy. Other groups can use the opposite
+        # gateway in the same generation.
+        rules=$(pf -P -a gaosense_uplink -sr)
+        if printf '%s\n' "$rules" | sed -n '1p' | grep -qF "$2"; then
+            case "$1" in
+                ready) test "$(printf '%s\n' "$rules" | grep -c '^pass ')" -eq 3 || { sleep 1; continue; } ;;
+                blocked) test "$(printf '%s\n' "$rules" | grep -c '^block ')" -eq 3 || { sleep 1; continue; } ;;
+            esac
             control uplink_status | grep -qF "\"status\":\"$1\"" && return 0
         fi
         sleep 1
     done
-    control uplink_status
+    control uplink_status || true
     pf -P -a gaosense_uplink -sr
+    printf '%s\n' 'pass in quick on mismatch0 route-to { (mismatch1 192.0.2.9), (mismatch1 192.0.2.9), (mismatch2 198.51.100.9) } round-robin inet proto tcp from 192.168.1.2 to 203.0.113.8 port 9289 keep state' |
+        pf -P -a gaosense_uplink -o none -nvf - || true
     jexec "$gw" ifconfig -f inet:cidr -a
     diagnose
 }
 
 check_endpoint() {
     # Only the expected upstream listens on this port for this connection.
-    jexec "$1" /bin/timeout 10 nc -4 -d -l 203.0.113.8 9288 >/dev/null &
+    jexec "$1" /bin/timeout 10 nc -4 -d -l 203.0.113.8 "${2:-9288}" >/dev/null &
     endpoint=$!
     sleep 1
-    jexec "$lan" nc -4 -n -z -w 3 -s 192.168.1.2 203.0.113.8 9288 || diagnose
+    jexec "$lan" nc -4 -n -z -w 3 -s 192.168.1.2 203.0.113.8 "${2:-9288}" || diagnose
     wait "$endpoint"
+}
+
+check_distribution() {
+    # Keep both receivers available while six distinct TCP states are made.
+    # Each sends a unique payload. Check both the ratio and exact delivery.
+    jexec "$wan" /bin/timeout 24 nc -4 -d -k -l 203.0.113.8 9289 > "$run/primary-rx" &
+    first_rx=$!
+    jexec "$backup" /bin/timeout 24 nc -4 -d -k -l 203.0.113.8 9289 > "$run/backup-rx" &
+    second_rx=$!
+    sleep 1
+    jot 6 > "$run/tx"
+    for seq in $(cat "$run/tx"); do
+        printf '%s\n' "$seq" | jexec "$lan" nc -4 -N -n -w 3 -s 192.168.1.2 203.0.113.8 9289 || diagnose
+    done
+    if wait "$first_rx"; then exit 1; fi
+    if wait "$second_rx"; then exit 1; fi
+    cat "$run/primary-rx" "$run/backup-rx" | sort -n | cmp - "$run/tx"
+    test "$(wc -l < "$run/primary-rx")" -eq 4
+    test "$(wc -l < "$run/backup-rx")" -eq 2
+    echo "Verified 2:1 weighted PF pool delivered four and two TCP payloads"
 }
 
 sample_path() {

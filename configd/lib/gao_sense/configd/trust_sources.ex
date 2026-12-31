@@ -59,6 +59,55 @@ defmodule GaoSense.Configd.TrustSources do
     end
   end
 
+  @doc """
+  Root CLI compatibility output for OPNsense CertificatesField. A manifest
+  outside the fixed set blocks the export rather than silently losing rows.
+  Preserve one record per file and source, including duplicate certificates.
+  """
+  def export(read) do
+    entries =
+      for {name, data} <- read.(:trust_sources) do
+        %{"base" => base, "pattern" => pattern} = manifest = location(data)
+        key = source(base, pattern)
+        if is_nil(key), do: throw(:denied)
+        description = Map.get(manifest, "description", Path.rootname(name))
+        true = byte_size(description) in 1..256 and String.valid?(description)
+        false = Regex.match?(~r/[\p{C}%]/u, description)
+        {key, description}
+      end
+
+    # Read and validate each public input once even when multiple manifests
+    # refer to the same class. Bound the expanded output before encoding.
+    files = Map.new(Enum.uniq_by(entries, &elem(&1, 0)), fn {key, _} -> {key, read.(key)} end)
+    count = Enum.sum_by(entries, fn {key, _} -> length(files[key]) end)
+    if count > 32, do: throw(:too_large)
+
+    payloads =
+      Map.new(files, fn {key, rows} ->
+        {key, Enum.map(rows, &public_record/1)}
+      end)
+
+    rows =
+      for {key, description} <- entries, item <- payloads[key] do
+        Map.put(item, :descr, description)
+      end
+
+    if byte_size(JSON.encode!(rows)) > 524_288, do: throw(:too_large)
+    {:ok, rows}
+  rescue
+    _ -> {:error, :invalid_response}
+  catch
+    code when code in [:denied, :unavailable, :too_large] -> {:error, code}
+  end
+
+  defp public_record(pem) when byte_size(pem) in 1..32_768 do
+    # Match Python text mode and the legacy payload identifier exactly.
+    # MD5 is only a foreign identifier, never a trust decision.
+    text = pem |> String.replace("\r\n", "\n") |> String.replace("\r", "\n")
+    _ = fingerprints([text], DateTime.utc_now())
+    %{cert: text, id: Base.encode16(:crypto.hash(:md5, text), case: :lower)}
+  end
+
   defp location(data) do
     # Accept a single [location] section with simple assignments. Ignore
     # comments, reject duplicate keys and avoid interpolation or continuations.
@@ -96,7 +145,10 @@ defmodule GaoSense.Configd.TrustSources do
       Enum.map(entries, fn part ->
         "-----BEGIN CERTIFICATE-----" <> encoded = String.trim_leading(part)
         der = Base.decode64!(encoded, ignore: :whitespace)
-        {:Certificate, tbs, _, _} = :public_key.pkix_decode_cert(der, :plain)
+        {:Certificate, tbs, _, _} = decoded = :public_key.pkix_decode_cert(der, :plain)
+        # Some DER decoders accept trailing bytes. No second payload can
+        # accompany a certificate in the root-only compatibility export.
+        ^der = :public_key.der_encode(:Certificate, decoded)
         {:Validity, from, until} = elem(tbs, 5)
         first = time(from)
         last = time(until)

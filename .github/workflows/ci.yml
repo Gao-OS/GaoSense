@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      long_soak:
+        description: Run 80 multi-WAN failover cycles in the disposable FreeBSD guest
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -167,7 +173,7 @@ jobs:
   appliance:
     name: Native BEAM plugin on FreeBSD 15.1
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.long_soak && 120 || 30 }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -203,7 +209,9 @@ jobs:
         with:
           release: "15.1"
           copyback: true
-          run: sh test/freebsd/appliance.sh --ephemeral-ci ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '--parallel-pf' || '' }}
+          run: |
+            export GAOSENSE_UPLINK_VNET_CYCLES=${{ github.event_name == 'workflow_dispatch' && inputs.long_soak && 80 || 8 }}
+            sh test/freebsd/appliance.sh --ephemeral-ci ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '--parallel-pf' || '' }}
       - name: Keep the verified lab package and checksum for seven days
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -277,7 +285,7 @@ jobs:
           sparse-checkout: |
             /src/etc/config.xml.sample
             /src/opnsense/service/conf/actions.d/
-      - name: Verify the same package with three isolated VNETs
+      - name: Verify the same package with four isolated VNETs
         uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1
         with:
           release: "15.1"

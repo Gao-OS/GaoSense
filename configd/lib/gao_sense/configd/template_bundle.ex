@@ -130,7 +130,7 @@ defmodule GaoSense.Configd.TemplateBundle do
     dir = Path.join(store.dir, id)
     :ok = private_dir(dir, store.uid)
     names = Enum.sort(File.ls!(dir))
-    true = names == Templates.files()
+    true = Templates.generation?(names)
 
     files =
       for name <- names do

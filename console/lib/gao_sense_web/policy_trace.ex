@@ -33,6 +33,32 @@ defmodule GaoSenseWeb.PolicyTrace do
     %__MODULE__{fields: if(demo, do: sample(fields, first), else: fields)}
   end
 
+  # Only prefill the original listening endpoint. The packet check must
+  # still resolve the first matching redirect and filter independently.
+  def from_forward(plan, interfaces, %{index: index, listen: {port, _}}) do
+    {row, ^index} = Enum.fetch!(PolicyOrder.entries(plan, "forwards"), index)
+
+    with %{addresses: text} <- Enum.find(interfaces, &(&1.id == row.interface)) do
+      source =
+        case row.source do
+          [{n, n}] -> ipv4(n)
+          _ -> ""
+        end
+
+      %__MODULE__{
+        fields: %{
+          "ingress" => row.interface,
+          "egress" => "",
+          "protocol" => row.protocol,
+          "source" => source,
+          "source_port" => sample_port(row.source_ports, "51000"),
+          "destination" => single_ipv4(snapshot(text)) || "",
+          "port" => Integer.to_string(port)
+        }
+      }
+    end
+  end
+
   defp sample(fields, first) do
     {source, destination} =
       cond do
@@ -239,15 +265,18 @@ defmodule GaoSenseWeb.PolicyTrace do
 
   defp nat_target(literal, nil), do: literal
 
-  defp nat_target(_, ips) do
-    case for({"inet", n} <- ips, do: n) do
-      [n] ->
-        <<a, b, c, d>> = <<n::32>>
-        "#{a}.#{b}.#{c}.#{d}"
+  defp nat_target(_, ips), do: single_ipv4(ips)
 
-      _ ->
-        nil
+  defp single_ipv4(ips) do
+    case for({"inet", n} <- ips, do: n) do
+      [n] -> ipv4(n)
+      _ -> nil
     end
+  end
+
+  defp ipv4(n) do
+    <<a, b, c, d>> = <<n::32>>
+    "#{a}.#{b}.#{c}.#{d}"
   end
 
   defp step(group, index, status, text),

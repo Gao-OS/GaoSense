@@ -390,6 +390,141 @@ defmodule GaoSense.Configd.ProfileBatchTest do
       ["template_apply", "unbound-withdraw", sha, token]
     end
 
+    defp blocklist_setup(ctx) do
+      assert {:ok, _} = apply_pair(ctx, "dnsmasq", review(ctx, "dnsmasq"))
+      grant_web(ctx)
+
+      File.write!(
+        Path.join(ctx.tmp_dir, "actions_unbound.conf"),
+        """
+        [dnsbl]
+        command:/usr/local/opnsense/scripts/unbound/blocklists.py update && [ -f /var/unbound/data/dnsbl_format_warning ] && /usr/local/sbin/pluginctl -c unbound_start || true
+        parameters:
+        type:script
+        [dnsblquick]
+        command:/usr/local/opnsense/scripts/unbound/blocklists.py modify
+        parameters:--uuid %s --domain %s --action %s
+        type:script
+        allowed_groups:wheel,wwwonly
+        """,
+        [:append]
+      )
+
+      Path.join(ctx.tmp_dir, "enable-dns-blocklist")
+    end
+
+    defp save_domains(ctx, domains, record \\ @record) do
+      blocked = Enum.map(domains, &%{"domain" => &1})
+
+      publish(
+        ctx,
+        "unbound",
+        JSON.encode!(%{"hosts" => [JSON.decode!(record)], "forwards" => [], "blocked" => blocked})
+      )
+    end
+
+    defp apply_blocks(pid, group) do
+      assert {:ok, %{sha256: sha, review: token, profiles: [%{service: "unbound"}]}} =
+               Gateway.request(pid, ["template_review", group], :web)
+
+      ["template_apply", group, sha, token]
+    end
+
+    test "blocklist changes need a separate grant, an exact definition and a stable DNS profile",
+         ctx do
+      marker = blocklist_setup(ctx)
+      pid = writer(ctx.opts)
+      save_domains(ctx, ["ads.example.test"])
+      assert {:error, :denied} = Gateway.request(pid, ~w(template_review unbound-quick), :web)
+      :ok = PrivateFiles.replace(marker, "dns-blocklist-v1\n")
+
+      assert {:error, :invalid_parameters} =
+               Gateway.request(pid, ~w(template_plan 0 unbound-quick))
+
+      assert {:error, :denied} = Gateway.request(pid, ~w(profile_preview unbound))
+      assert {:error, :denied} = Gateway.request(pid, ~w(batch_preview unbound dnsmasq))
+      assert {:error, :denied} = Gateway.request(pid, ~w(template_review unbound), :web)
+      assert {:error, :denied} = ProfileDeploy.bundle_prepare(ctx.store, ["unbound"], @xml, @xml)
+      args = apply_blocks(pid, "unbound-quick")
+
+      assert {:error, :stale_preview} =
+               Gateway.request(pid, List.replace_at(args, 1, "unbound-blocklist"), :web)
+
+      args = apply_blocks(pid, "unbound-quick")
+      File.chmod!(marker, 0o640)
+      assert {:error, :stale_preview} = Gateway.request(pid, args, :web)
+      :ok = PrivateFiles.replace(marker, "dns-blocklist-v1\n")
+      save_domains(ctx, ["ads.example.test"], String.replace(@record, ".10", ".11"))
+      assert {:error, :denied} = Gateway.request(pid, ~w(template_review unbound-blocklist), :web)
+      save_domains(ctx, ["ads.example.test"])
+      args = apply_blocks(pid, "unbound-quick")
+      file = Path.join(ctx.tmp_dir, "actions_unbound.conf")
+      File.write!(file, String.replace(File.read!(file), " --action %s", " --extra %s"))
+      assert {:error, :denied} = Gateway.request(pid, args, :web)
+      refute File.read!(path(ctx, "unbound")) =~ "local-zone:"
+    end
+
+    test "full list and single-domain changes support cancellation, confirmation and grant loss",
+         ctx do
+      marker = blocklist_setup(ctx)
+      :ok = PrivateFiles.replace(marker, "dns-blocklist-v1\n")
+      pid = writer(ctx.opts)
+      domains = ["ads.example.test", "banner.example.test"]
+      save_domains(ctx, domains)
+      assert {:error, :denied} = Gateway.request(pid, ~w(template_review unbound-quick), :web)
+      assert {:ok, %{id: id}} = Gateway.request(pid, apply_blocks(pid, "unbound-blocklist"), :web)
+      assert {:ok, %{pending: %{"target" => "unbound.dnsbl"}}} = Gateway.request(pid, ["status"])
+      assert File.read!(path(ctx, "unbound")) =~ "ads.example.test."
+      assert {:ok, :cancelled} = Gateway.request(pid, ["cancel", id], :web)
+      refute File.read!(path(ctx, "unbound")) =~ "local-zone:"
+      assert File.read!(path(ctx, "unbound", "current.conf")) =~ "local-zone:"
+      assert {:ok, %{id: id}} = Gateway.request(pid, apply_blocks(pid, "unbound-blocklist"), :web)
+      assert {:ok, %{revision: 1}} = Gateway.request(pid, ["confirm", id], :web)
+
+      # A DNS-withdrawal grant cannot remove the blocklist.
+      :ok =
+        PrivateFiles.replace(Path.join(ctx.tmp_dir, "enable-dns-withdraw"), "dns-withdraw-v1\n")
+
+      File.write!(
+        Path.join(ctx.tmp_dir, "actions_dns.conf"),
+        "[reload]\ncommand:/usr/local/sbin/pluginctl -c dns_reload\ntype:script_output\n"
+      )
+
+      assert {:error, :denied} = Gateway.request(pid, ~w(template_review unbound-withdraw), :web)
+
+      save_domains(ctx, tl(domains))
+      assert {:ok, %{id: id}} = Gateway.request(pid, apply_blocks(pid, "unbound-quick"), :web)
+
+      assert {:ok, %{pending: %{"target" => "unbound.dnsblquick"}}} =
+               Gateway.request(pid, ["status"])
+
+      File.rm!(marker)
+      assert {:error, :unconfirmed} = Gateway.request(pid, ["confirm", id], :web)
+      assert File.read!(path(ctx, "unbound")) =~ "ads.example.test."
+      :ok = PrivateFiles.replace(marker, "dns-blocklist-v1\n")
+      assert {:ok, %{id: id}} = Gateway.request(pid, apply_blocks(pid, "unbound-quick"), :web)
+      assert {:ok, %{revision: 2}} = Gateway.request(pid, ["confirm", id], :web)
+      refute File.read!(path(ctx, "unbound")) =~ "ads.example.test."
+      assert File.read!(path(ctx, "unbound")) =~ "banner.example.test."
+      assert File.read!(ctx.xml) == @xml
+    end
+
+    test "interrupted blocklist update restores the deployed file and preserves the draft", ctx do
+      marker = blocklist_setup(ctx)
+      :ok = PrivateFiles.replace(marker, "dns-blocklist-v1\n")
+      save_domains(ctx, ["ads.example.test"])
+      pid = writer(put_in(ctx.opts, [:profiles, :failure], {:crash, "unbound"}))
+      args = apply_blocks(pid, "unbound-quick")
+      catch_exit(Gateway.request(pid, args, :web))
+      File.rm!(marker)
+      assert ProfileDeploy.pending?(ctx.store)
+      assert File.read!(path(ctx, "unbound")) =~ "ads.example.test."
+      recovered = writer(ctx.opts)
+      assert {:ok, %{pending: nil, revision: 0}} = Gateway.request(recovered, ["status"])
+      refute File.read!(path(ctx, "unbound")) =~ "ads.example.test."
+      assert File.read!(path(ctx, "unbound", "current.conf")) =~ "ads.example.test."
+    end
+
     test "withdrawal requires the separate DNS grant plus Web and service grants", ctx do
       marker = prepare_dns(ctx)
       pid = writer(ctx.opts)

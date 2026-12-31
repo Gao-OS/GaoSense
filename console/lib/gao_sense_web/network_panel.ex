@@ -14,6 +14,7 @@ defmodule GaoSenseWeb.NetworkPanel do
     NetworkTopology,
     PolicyDraft,
     PolicyFlow,
+    PolicyForwards,
     PolicyOrder,
     PolicyTrace,
     ServiceRecords,
@@ -71,6 +72,7 @@ defmodule GaoSenseWeb.NetworkPanel do
        trace: nil,
        undo: nil,
        coverage: %{},
+       forward_review: [],
        translations: PolicyOrder.translations(Plan.empty()),
        bundle: %NetworkBundle{},
        candidate: nil,
@@ -362,6 +364,29 @@ defmodule GaoSenseWeb.NetworkPanel do
   end
 
   def handle_event(
+        "packet-forward",
+        %{"index" => index, "nonce" => nonce},
+        %{
+          assigns:
+            %{
+              section: "policy",
+              candidate: nil,
+              gate: %{nonce: nonce},
+              plan: %{"rules" => [_ | _]}
+            } = a
+        } = socket
+      )
+      when is_binary(index) and byte_size(index) in 1..3 do
+    with {i, ""} when i >= 0 <- Integer.parse(index),
+         {:ok, row} <- Enum.fetch(a.forward_review, i),
+         %PolicyTrace{} = trace <- PolicyTrace.from_forward(a.plan, a.context.assignments, row) do
+      {:noreply, assign(socket, trace: trace)}
+    else
+      _ -> {:noreply, socket}
+    end
+  end
+
+  def handle_event(
         "packet-toggle",
         %{"nonce" => nonce},
         %{
@@ -647,6 +672,7 @@ defmodule GaoSenseWeb.NetworkPanel do
       undo: socket.assigns.plan,
       trace: if(plan["rules"] != [], do: PolicyTrace.invalidate(socket.assigns.trace)),
       coverage: PolicyOrder.check(plan),
+      forward_review: PolicyForwards.analyze(plan),
       translations: PolicyOrder.translations(plan)
     )
     |> reset()
@@ -1274,6 +1300,13 @@ defmodule GaoSenseWeb.NetworkPanel do
               </div>
             </div>
             <PolicyFlow.summary plan={@plan} interfaces={@context.assignments} />
+            <PolicyFlow.forward_review
+              :if={@forward_review != [] and is_nil(@candidate)}
+              rows={@forward_review}
+              test={@plan["rules"] != []}
+              target={@myself}
+              nonce={@gate.nonce}
+            />
             <PolicyFlow.packet
               :if={@plan["rules"] != [] and is_nil(@candidate)}
               trace={@trace}

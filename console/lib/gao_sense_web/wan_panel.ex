@@ -119,7 +119,7 @@ defmodule GaoSenseWeb.WanPanel do
       <div class="plan-head">
         <h2>IPv4 policy routing</h2>
         <.dm_badge
-          variant={if @path.status in ~w(primary backup), do: "success", else: "warning"}
+          variant={if @path.status in ~w(primary backup ready), do: "success", else: "warning"}
           soft
           pill
         >
@@ -127,20 +127,56 @@ defmodule GaoSenseWeb.WanPanel do
         </.dm_badge>
       </div>
       <p>Checked {timestamp(@path.checked_at)}</p>
-      <%= if @path.status == "error" do %>
-        <p>Cannot verify the active rule. Check the local watchdog and PF anchor.</p>
-      <% else %>
-        <dl>
-          <div>
-            <dt>Primary monitor</dt><dd>{String.capitalize(@path.primary)}</dd>
-          </div>
-          <div>
-            <dt>Backup monitor</dt><dd>{String.capitalize(@path.backup)}</dd>
-          </div>
-        </dl>
-        <p>
-          Only new connections matching the approved rule use this selection. IPv6 delegation runs independently.
-        </p>
+      <%= cond do %>
+        <% @path.status == "error" -> %>
+          <p>Cannot verify the active rules. Check the local watchdog and PF anchor.</p>
+        <% Map.has_key?(@path, :groups) -> %>
+          <p>
+            Link and rule numbers follow the local grant. Weights apply to new connections within the active tier.
+          </p>
+          <dl>
+            <div :for={{health, i} <- Enum.with_index(@path.links, 1)}>
+              <dt>Link {i}</dt>
+              <dd>
+                <.dm_badge variant={if health == "up", do: "success", else: "warning"} soft pill>
+                  {String.capitalize(health)}
+                </.dm_badge>
+              </dd>
+            </div>
+          </dl>
+          <section
+            :for={{g, i} <- Enum.with_index(@path.groups, 1)}
+            id={"uplink-group-#{i}"}
+            class="wan-address"
+          >
+            <div class="plan-head">
+              <strong>Group {i}</strong>
+              <.dm_badge :if={g.active == []} variant="warning" soft pill>Blocked</.dm_badge>
+              <.dm_badge :if={g.active != []} variant="neutral" soft pill>
+                Tier {hd(g.active).tier}
+              </.dm_badge>
+            </div>
+            <p>Rules {Enum.join(g.rules, ", ")}</p>
+            <dl :if={g.active != []}>
+              <div :for={member <- g.active}>
+                <dt>Link {member.link}</dt>
+                <dd>Weight {member.weight}</dd>
+              </div>
+            </dl>
+            <p :if={g.active == []}>No eligible link. New matching connections are blocked.</p>
+          </section>
+        <% true -> %>
+          <dl>
+            <div>
+              <dt>Primary monitor</dt><dd>{String.capitalize(@path.primary)}</dd>
+            </div>
+            <div>
+              <dt>Backup monitor</dt><dd>{String.capitalize(@path.backup)}</dd>
+            </div>
+          </dl>
+          <p>
+            Only new connections matching the approved rule use this selection. IPv6 delegation runs independently.
+          </p>
       <% end %>
     </section>
     """

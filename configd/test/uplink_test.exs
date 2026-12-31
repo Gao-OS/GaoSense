@@ -304,15 +304,278 @@ defmodule GaoSense.Configd.UplinkTest do
   end
 
   test "ten thousand alternating monitor sequences retain bounded counters" do
+    {:ok, cfg} = UplinkPolicy.parse(JSON.encode!(@policy))
+
     for _ <- 1..10_000, reduce: %{} do
       s ->
-        a = Enum.reduce(1..3, s, fn _, ss -> UplinkPolicy.advance(ss, @down) end)
-        assert a.selected == :backup
-        b = Enum.reduce(1..6, a, fn _, ss -> UplinkPolicy.advance(ss, @up) end)
-        assert b.selected == :primary
+        a = Enum.reduce(1..3, s, fn _, ss -> UplinkPolicy.advance(ss, @down, cfg) end)
+        assert UplinkPolicy.report(cfg, a).status == :backup
+        b = Enum.reduce(1..6, a, fn _, ss -> UplinkPolicy.advance(ss, @up, cfg) end)
+        assert UplinkPolicy.report(cfg, b).status == :primary
         assert b.good == %{primary: 6, backup: 6}
         assert map_size(b) == 4
         b
+    end
+  end
+
+  test "a completed write interrupted before journal confirmation retires the previous digest", %{
+    s: s,
+    h: h,
+    dir: dir
+  } do
+    path = Path.join(dir, "uplink-owned.json")
+    first = tick(s, h)
+    block = get(h).rules
+    [1, blocked, _] = JSON.decode!(File.read!(path))
+    tick(first, h)
+    pass = get(h).rules
+    [1, allowed, _] = JSON.decode!(File.read!(path))
+    put(h, :rules, block)
+    :ok = PrivateFiles.replace(path, JSON.encode!([1, allowed, blocked]))
+    recovered = tick(Uplink.new(s.ctx), h)
+    assert recovered.report.status == :blocked
+    assert [1, ^blocked, ^blocked] = JSON.decode!(File.read!(path))
+    put(h, :rules, pass)
+    assert {:error, _} = Uplink.drain(recovered)
+    assert get(h).rules == pass
+  end
+
+  test "revocation with a lost ownership file reports an error until the anchor is empty", %{
+    s: s,
+    h: h,
+    grant: file,
+    dir: dir
+  } do
+    active = tick(s, h, 2)
+    File.rm!(file)
+    File.rm!(Path.join(dir, "uplink-owned.json"))
+    unknown = tick(active, h, 3)
+    assert unknown.report.status == :error
+    assert get(h).rules =~ "pass in quick"
+    put(h, :rules, "")
+    assert tick(unknown, h).report.status == :disabled
+  end
+
+  @member_a %{"link" => 1, "tier" => 1, "weight" => 2}
+  @member_b %{"link" => 2, "tier" => 1, "weight" => 1}
+  @rule Map.take(@policy, ~w(source destination protocol port)) |> Map.put("group", 1)
+  @multi %{
+    "version" => 2,
+    "lan" => "em0",
+    "links" => [@policy["primary"], @policy["backup"]],
+    "groups" => [[@member_a, @member_b], [@member_b, %{@member_a | "tier" => 2}], [@member_a]],
+    "rules" => [
+      @rule,
+      %{@rule | "protocol" => "udp", "group" => 2},
+      %{@rule | "source" => "192.168.1.3", "group" => 3},
+      %{@rule | "port" => 8081}
+    ]
+  }
+
+  test "rejects invalid, duplicate, ambiguous and unused group entries" do
+    [a, b] = @multi["links"]
+
+    for patch <- [
+          %{"links" => [a, a]},
+          %{"links" => [a, b, Map.put(b, "monitor", "other")]},
+          %{"groups" => []},
+          %{"groups" => [[@member_a, @member_a] | tl(@multi["groups"])]},
+          %{"groups" => @multi["groups"] ++ [[@member_b]]},
+          %{"rules" => [@rule | @multi["rules"]]},
+          %{"rules" => [%{@rule | "group" => 2} | @multi["rules"]]},
+          %{"rules" => [%{@rule | "group" => 4, "port" => 4000} | @multi["rules"]]},
+          %{"rules" => List.duplicate(@rule, 17)},
+          %{"rules" => [Map.put(@rule, "pf", "pass all") | tl(@multi["rules"])]},
+          %{"links" => [Map.put(a, "device", "em0"), b]},
+          %{"links" => [Map.put(a, "monitor", b["monitor"]), b]},
+          %{"version" => 3}
+        ] do
+      assert {:error, :invalid_policy} =
+               UplinkPolicy.parse(JSON.encode!(Map.merge(@multi, patch)))
+    end
+
+    for {field, value} <- [
+          {"link", 0},
+          {"link", 3},
+          {"tier", 0},
+          {"tier", 1.0},
+          {"weight", 0},
+          {"weight", 9},
+          {"weight", "1"},
+          {"label", "x"}
+        ] do
+      group = [Map.put(@member_a, field, value), @member_b]
+      bad = %{@multi | "groups" => [group | tl(@multi["groups"])]}
+      assert {:error, :invalid_policy} = UplinkPolicy.parse(JSON.encode!(bad))
+    end
+  end
+
+  test "a failure in a later rule invalidates the entire grant", %{h: h, grant: file, s: s} do
+    for patch <- [
+          %{"source" => "192.168.1.1"},
+          %{"source" => "198.51.100.3"},
+          %{"destination" => "192.0.2.55"}
+        ] do
+      bad =
+        Map.update!(@multi, "rules", &List.update_at(&1, 3, fn row -> Map.merge(row, patch) end))
+
+      :ok = PrivateFiles.replace(file, JSON.encode!(bad))
+      assert tick(s, h, 2).report.status == :error
+    end
+
+    assert get(h).writes == 0
+  end
+
+  test "group membership changes are atomic even if aggregate status stays ready", %{
+    h: h,
+    grant: file,
+    s: s
+  } do
+    :ok = PrivateFiles.replace(file, JSON.encode!(@multi))
+    first = tick(s, h)
+    assert first.report.status == :blocked
+    assert length(Regex.scan(~r/^block drop /m, get(h).rules)) == 4
+    p = tick(first, h)
+    assert get(h).writes == 2
+    assert p.report.status == :ready
+    refute JSON.encode!(p.report) =~ ~r/192\.0|GW_A|em0/
+
+    assert [
+             %{rules: [1, 4], active: [%{link: 1, weight: 2}, %{link: 2}]},
+             %{rules: [2], active: [%{link: 2}]},
+             %{rules: [3]}
+           ] = p.report.groups
+
+    pool = "route-to { (em1 192.0.2.9), (em1 192.0.2.9), (em2 198.51.100.9) } round-robin"
+    [one, two, three, four] = String.split(get(h).rules, "\n", trim: true)
+    assert one =~ pool and four =~ pool
+    assert two =~ "route-to (em2 198.51.100.9) inet proto udp"
+    assert three =~ "route-to (em1 192.0.2.9)"
+    put(h, :monitors, %{"GW_A" => 0, "GW_B" => 100})
+    sw = tick(p, h, 3)
+    assert sw.report.status == :ready
+    assert get(h).writes == 3
+    refute get(h).rules =~ "em2"
+    put(h, :monitors, %{"GW_A" => 0, "GW_B" => 0})
+    held = tick(sw, h, 5)
+    assert get(h).writes == 3
+    restored = tick(held, h)
+    assert get(h).writes == 4
+    assert get(h).rules =~ pool
+    put(h, :monitors, %{"GW_A" => 100, "GW_B" => 0})
+    partial = tick(restored, h, 3)
+    assert partial.report.status == :partial
+    assert List.last(partial.report.groups).active == []
+    assert length(Regex.scan(~r/^block drop /m, get(h).rules)) == 1
+    assert get(h).writes == 5
+    # Deleting even one rule externally must not be mistaken for ownership.
+    foreign = get(h).rules |> String.split("\n") |> tl() |> Enum.join("\n")
+    put(h, :rules, foreign)
+    assert tick(partial, h).report.status == :error
+    assert {:error, _} = Uplink.drain(partial)
+    assert get(h).rules == foreign
+    assert get(h).writes == 5
+  end
+
+  test "four links share health samples and the largest rule set survives restart and removal", %{
+    h: h,
+    grant: file,
+    s: s
+  } do
+    extras =
+      for i <- 3..4 do
+        %{"device" => "em#{i}", "gateway" => "10.0.#{i}.2", "monitor" => "GW_#{i}"}
+      end
+
+    ports =
+      for i <- 3..4, into: "" do
+        """
+        em#{i}: flags=8843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST> metric 0 mtu 1500
+        \tether 02:00:00:00:00:0#{i + 1}
+        \tinet 10.0.#{i}.1/24 broadcast 10.0.#{i}.255
+        \tstatus: active
+        """
+      end
+
+    put(h, :ifs, listing() <> ports)
+    put(h, :monitors, Map.merge(get(h).monitors, %{"GW_3" => 0, "GW_4" => 0}))
+    group = for i <- 1..4, do: %{"link" => i, "tier" => 1, "weight" => 4}
+    rules = for i <- 1..16, do: %{@rule | "port" => i + 8080, "group" => div(i + 1, 2)}
+
+    cfg = %{
+      @multi
+      | "links" => @multi["links"] ++ extras,
+        "groups" => List.duplicate(group, 8),
+        "rules" => rules
+    }
+
+    bad = %{
+      "groups" => [List.replace_at(group, 0, %{@member_a | "weight" => 5}) | tl(cfg["groups"])]
+    }
+
+    assert {:error, :invalid_policy} = UplinkPolicy.parse(JSON.encode!(Map.merge(cfg, bad)))
+    :ok = PrivateFiles.replace(file, JSON.encode!(cfg))
+    parent = self()
+
+    ctx = %{
+      s.ctx
+      | read: fn name ->
+          send(parent, {:sample, name})
+          s.ctx.read.(name)
+        end
+    }
+
+    p = tick(Uplink.new(ctx), h, 2)
+    assert p.report.status == :ready
+    for _ <- 1..8, do: assert_received({:sample, _})
+    refute_received {:sample, _}
+    assert length(Regex.scan(~r/ round-robin /, get(h).rules)) == 16
+    assert length(Regex.scan(~r/\(em4 /, get(h).rules)) == 64
+    put(h, :lost, true)
+    assert tick(Uplink.new(ctx), h).report.status == :blocked
+    File.rm!(file)
+    assert tick(Uplink.new(ctx), h).report.status == :disabled
+    assert get(h).rules == ""
+  end
+
+  @cycles String.to_integer(System.get_env("GAOSENSE_UPLINK_CYCLES", "2"))
+  @tag timeout: max(60_000, @cycles * 5_000)
+  test "repeated group failover, lost replies, double outage and restart bound audit files", %{
+    s: s,
+    h: h,
+    dir: dir,
+    grant: file
+  } do
+    assert @cycles in 1..10_000
+
+    for i <- 1..@cycles, reduce: s do
+      cur ->
+        :ok = PrivateFiles.replace(file, JSON.encode!(@multi))
+        put(h, :monitors, %{"GW_A" => 0, "GW_B" => 0})
+        put(h, :lost, rem(i, 2) == 0)
+        p = tick(cur, h, 2)
+        assert p.report.status == :ready
+        put(h, :monitors, %{"GW_A" => 0, "GW_B" => 100})
+        b = tick(p, h, 3)
+        refute get(h).rules =~ "em2"
+        put(h, :monitors, %{"GW_A" => 0, "GW_B" => 0})
+        p = tick(b, h, 6)
+        assert get(h).rules =~ "round-robin"
+        put(h, :monitors, %{})
+        lost = tick(p, h, 3)
+        assert lost.report.status == :blocked
+        put(h, :monitors, %{"GW_A" => 0, "GW_B" => 0})
+        recovered = tick(Uplink.new(lost.ctx), h, 2)
+        assert recovered.report.status == :ready
+        File.rm!(file)
+        off = tick(recovered, h, 2)
+        assert off.report.status == :disabled
+        assert get(h).rules == ""
+        assert get(h).clock == i * 90
+        assert get(h).writes == i * 7
+        assert File.ls!(dir) == ["audit"]
+        assert length(File.ls!(s.ctx.audit.dir)) <= 256
+        off
     end
   end
 end

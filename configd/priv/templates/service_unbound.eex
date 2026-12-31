@@ -9,3 +9,9 @@ forward-zone:
     name: "<%= zone.domain %>."
     forward-addr: <%= zone.address %>
 <% end %>
+<%= if blocked != [] do %>
+server:
+<%= for name <- blocked do %>
+    local-zone: "<%= name %>." always_nxdomain
+<% end %>
+<% end %>

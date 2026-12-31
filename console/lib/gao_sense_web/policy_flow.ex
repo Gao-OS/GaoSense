@@ -67,6 +67,73 @@ defmodule GaoSenseWeb.PolicyFlow do
     "block" => "Block"
   }
 
+  def forward_review(assigns) do
+    count =
+      for %{status: status, listen: {lo, hi}} <- assigns.rows,
+          status != "pass",
+          reduce: 0 do
+        n -> n + hi - lo + 1
+      end
+
+    assigns = assign(assigns, :to_review, count)
+
+    ~H"""
+    <section id="pf-forward-review" aria-label="Filter checks for port forwards">
+      <div class="plan-head">
+        <strong>Filters after forwarding</strong>
+        <span class={["pf-count", if(@to_review == 0, do: "pass", else: "review")]} role="status">
+          {review_count(@to_review)}
+        </span>
+      </div>
+      <p>Each forward needs a filter for the translated address and port.
+        Checks cover this draft only.</p>
+      <ol>
+        <li :for={{row, i} <- Enum.with_index(@rows)}>
+          <div class="plan-head">
+            <button type="button" phx-click={JS.focus(to: "#pf-forwards-#{row.index}")}>
+              Forward {row.index + 1}
+            </button>
+            <span>{String.upcase(row.interface)} · {String.upcase(row.protocol)}</span>
+            <span class={["pf-count", to_string(row.status)]}>{forward_status(row.status)}</span>
+          </div>
+          <code><span>{span_label(row.listen)} →</span>
+          <span>{row.target}:{span_label(row.mapped)}</span></code>
+          <div class="plan-head">
+            <button
+              :if={row.kind}
+              type="button"
+              phx-click={JS.focus(to: "#pf-#{row.kind}-#{row.prior}")}
+            >
+              {if row.kind == "rules", do: "Rule", else: "Forward"} {row.prior + 1}
+            </button>
+            <span :if={row.status == :unmatched}>Parent policy decides</span>
+            <button
+              :if={@test}
+              type="button"
+              phx-click={JS.push("packet-forward") |> JS.focus(to: "#pf-trace")}
+              phx-target={@target}
+              phx-value-index={i}
+              phx-value-nonce={@nonce}
+            >Test port {elem(row.listen, 0)}</button>
+          </div>
+          <span :if={row.status == :review}>Check client addresses, source ports or dynamic references before relying on this match.</span>
+          <span :if={row.status == :shadowed}>An earlier forward takes this traffic first.</span>
+        </li>
+      </ol>
+    </section>
+    """
+  end
+
+  defp review_count(0), do: "All match pass rules"
+  defp review_count(1), do: "1 port to review"
+  defp review_count(n), do: "#{n} ports to review"
+  defp forward_status(:shadowed), do: "Shadowed"
+  defp forward_status(:unmatched), do: "No filter"
+  defp forward_status(:review), do: "Check overlap"
+  defp forward_status(status), do: String.capitalize(status)
+  defp span_label({lo, lo}), do: to_string(lo)
+  defp span_label({lo, hi}), do: "#{lo}–#{hi}"
+
   def packet(assigns) do
     assigns =
       assign(assigns,
@@ -76,7 +143,7 @@ defmodule GaoSenseWeb.PolicyFlow do
       )
 
     ~H"""
-    <section id="pf-trace" aria-label="Offline draft check">
+    <section id="pf-trace" tabindex="-1" aria-label="Offline draft check">
       <div class="plan-head">
         <button
           type="button"

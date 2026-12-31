@@ -41,7 +41,8 @@ defmodule GaoSense.Configd.Catalog do
            sections: count,
            interfaces: Enum.map(interfaces, &interface/1)
          })
-         |> read_options(raw),
+         |> read_options(raw)
+         |> rc_options(raw),
        actions: rows
      }}
   rescue
@@ -83,6 +84,12 @@ defmodule GaoSense.Configd.Catalog do
          })
 
   defp read_options(config, raw) when not is_map_key(raw, "read_options"), do: config
+
+  defp rc_options(config, %{"rc_options" => opts}),
+    do:
+      Map.put(config, :rc_options, GaoSense.Configd.RcOptions.validate!(opts, config.interfaces))
+
+  defp rc_options(config, raw) when not is_map_key(raw, "rc_options"), do: config
 
   @template_keys ~w(captiveportal dnsmasq flowd ipfw kea monit netflow shaper)a
   def template_keys, do: @template_keys

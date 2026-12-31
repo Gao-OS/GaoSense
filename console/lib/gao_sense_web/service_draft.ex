@@ -5,6 +5,7 @@ defmodule GaoSenseWeb.ServiceDraft do
   """
   @rows %{
     "hosts" => {16, %{"domain" => "", "address" => "", "ttl" => "300"}},
+    "blocked" => {16, %{"domain" => ""}},
     "forwards" => {8, %{"domain" => "", "address" => ""}},
     "pools" => {8, %{"start" => "", "end" => ""}},
     "dhcp6" => {1, %{"start" => "", "end" => "", "dns" => ""}},
@@ -12,7 +13,7 @@ defmodule GaoSenseWeb.ServiceDraft do
     "reservations" => {16, %{"mac" => "", "address" => "", "hostname" => ""}}
   }
 
-  def groups("unbound"), do: ~w(hosts forwards)
+  def groups("unbound"), do: ~w(hosts forwards blocked)
   def groups("dnsmasq"), do: ~w(pools reservations dhcp6)
   def groups("kea6"), do: ~w(dhcp6 delegation)
   def groups("radvd"), do: []
@@ -23,7 +24,7 @@ defmodule GaoSenseWeb.ServiceDraft do
 
   def defaults("unbound", demo, _) do
     record = %{"domain" => "printer.example.test", "address" => "192.0.2.10", "ttl" => "300"}
-    %{"hosts" => [if(demo, do: record, else: blank("hosts"))], "forwards" => []}
+    %{"hosts" => [if(demo, do: record, else: blank("hosts"))], "forwards" => [], "blocked" => []}
   end
 
   def defaults("kea6", demo, interfaces) do
@@ -131,6 +132,7 @@ defmodule GaoSenseWeb.ServiceDraft do
     params = if service in ~w(dnsmasq kea), do: Map.put_new(params, "domain", ""), else: params
 
     params = if service == "dnsmasq", do: Map.put_new(params, "dhcp6", []), else: params
+    params = if service == "unbound", do: Map.put_new(params, "blocked", []), else: params
 
     case encode(service, params, :stored) do
       {:ok, _} -> params
@@ -159,6 +161,7 @@ defmodule GaoSenseWeb.ServiceDraft do
     # Omit an empty optional suffix to preserve the previous wire format and hash.
     params = if fields["domain"] == "", do: Map.delete(fields, "domain"), else: fields
     params = if fields["dhcp6"] == [], do: Map.delete(params, "dhcp6"), else: params
+    params = if fields["blocked"] == [], do: Map.delete(params, "blocked"), else: params
     json = JSON.encode!(params)
 
     if byte_size(json) <= 4096,
@@ -168,15 +171,33 @@ defmodule GaoSenseWeb.ServiceDraft do
     _ -> {:error, "Check the required fields, names, addresses and durations."}
   end
 
-  defp unique_records?(%{"hosts" => hosts, "forwards" => forwards}) do
+  defp unique_records?(%{"hosts" => hosts, "forwards" => forwards, "blocked" => blocks}) do
     identities =
       for row <- hosts do
         name = row["domain"] |> String.downcase() |> String.trim_trailing(".")
         {name, String.contains?(row["address"], ":")}
       end
 
+    existing = for row <- hosts ++ forwards, do: normalize(row)
+
+    Enum.reduce(blocks, ~w(localhost local arpa onion) ++ existing, fn row, names ->
+      name = normalize(row)
+
+      false =
+        Enum.any?(
+          names,
+          &(name == &1 or String.ends_with?(name, "." <> &1) or
+              String.ends_with?(&1, "." <> name))
+        )
+
+      [name | names]
+    end)
+
     (hosts != [] or forwards != []) and Enum.uniq(identities) == identities
   end
+
+  defp normalize(row),
+    do: row["domain"] |> String.downcase(:ascii) |> String.replace_suffix(".", "")
 
   defp valid?(group, rows, _) when is_map_key(@rows, group) do
     template = blank(group)

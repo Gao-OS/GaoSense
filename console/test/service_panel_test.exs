@@ -213,6 +213,92 @@ defmodule GaoSenseWeb.ServicePanelTest do
     refute approve(demo, "template_review").assigns.working
   end
 
+  test "DNS block changes require the dedicated operation and reject unrelated edits", %{panel: p} do
+    fields = Map.put(@record, "blocked", %{"0" => %{"domain" => "ads.example.test"}})
+    panel = event(p, "add", %{"group" => "blocked"})
+    assert render(panel) =~ "Blocked domains"
+
+    assert %{"blocked" => [%{"domain" => "ads.example.test"}]} =
+             JSON.decode!(review(panel, fields).assigns.review)
+
+    for name <- [
+          "example.test",
+          "printer.example.test",
+          "x.localhost",
+          "home.arpa",
+          "*",
+          "bad\nentry.test"
+        ] do
+      refute review(panel, put_in(fields, ["blocked", "0", "domain"], name)).assigns.review
+    end
+
+    previous = "server:\n    local-data: \"printer.example.test. 300 IN A 192.0.2.10\"\n"
+    block = "    local-zone: \"ads.example.test.\" always_nxdomain\n"
+
+    row = %{
+      "service" => "unbound",
+      "previous" => previous,
+      "content" => previous <> "server:\n" <> block
+    }
+
+    group = "unbound-quick"
+    args = ["template_review", group]
+    data = %{@template | "profiles" => [row]}
+    plan = p |> section("templates") |> event("template-select", %{"group" => group})
+    assert render(plan) =~ "exactly one blocked domain"
+    checked = plan |> approve("template_review") |> reply(TemplatePlan.decode(args, data))
+    assert render(checked) =~ "Block × 1"
+    assert render(checked) =~ "NXDOMAIN"
+    assert approve(checked, "template_apply").assigns.working
+    assert :error = TemplatePlan.command("template_apply", "unbound", checked.assigns.checked)
+    assert {:error, :unknown} = TemplatePlan.decode(["template_review", "unbound"], data)
+    two = %{row | "content" => row["content"] <> String.replace(block, "ads.", "other.")}
+    assert {:error, :unknown} = TemplatePlan.decode(args, %{data | "profiles" => [two]})
+
+    assert {:ok, _} =
+             TemplatePlan.decode(~w(template_review unbound-blocklist), %{
+               data
+               | "profiles" => [two]
+             })
+
+    mixed = %{row | "previous" => String.replace(previous, "300", "900")}
+
+    assert {:error, :unknown} =
+             TemplatePlan.decode(~w(template_review unbound-blocklist), %{
+               data
+               | "profiles" => [mixed]
+             })
+  end
+
+  test "DHCP capacity review counts inclusive ranges without counting reservations as leases" do
+    alias GaoSenseWeb.ServiceImpact
+    old = "dhcp-range=tag:igb0,set:gaosense,192.0.2.100,192.0.2.199,255.255.255.0,600\n"
+
+    new =
+      old <>
+        "dhcp-range=tag:igb0,set:gaosense6,2001:db8:1::100,2001:db8:1::1ff,64,600\ndhcp-host=02:00:00:00:00:01,set:gaosense,tag:igb0,192.0.2.35,host,600\n"
+
+    assert ["IPv6 capacity 0 → 256", "Reservations 0 → 1"] ==
+             ServiceImpact.compare("dnsmasq", %{previous: old, content: new})
+
+    kea =
+      JSON.encode!(%{
+        "Dhcp4" => %{
+          "subnet4" => [
+            %{
+              "pools" => [
+                %{"pool" => "192.0.2.10 - 192.0.2.19"},
+                %{"pool" => "192.0.2.30 - 192.0.2.39"}
+              ]
+            }
+          ]
+        }
+      })
+
+    assert ["IPv4 capacity 0 → 20"] == ServiceImpact.compare("kea", %{previous: "", content: kea})
+    assert [] == ServiceImpact.compare("kea", %{previous: "bad data", content: kea})
+  end
+
   test "DNS withdrawal only accepts a nonempty deployed Unbound fragment and no replacement", %{
     panel: p
   } do

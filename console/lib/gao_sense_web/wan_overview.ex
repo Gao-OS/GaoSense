@@ -95,6 +95,45 @@ defmodule GaoSenseWeb.WanOverview do
               a in ~w(up down unknown degraded) and b in ~w(up down unknown degraded),
        do: %{status: sel, checked_at: t, primary: a, backup: b}
 
+  # Group, rule and link numbers refer to positions in the reviewed
+  # grant. Never display raw identifiers, socket paths or PF input.
+  defp routing(
+         %{"status" => status, "checked_at" => t, "links" => links, "groups" => groups} = data
+       )
+       when map_size(data) == 4 and t in @unix and length(links) in 2..4 and
+              length(groups) in 1..8 do
+    true = Enum.all?(links, &(&1 in ~w(up down unknown degraded)))
+    rows = Enum.map(groups, &group(&1, length(links)))
+    rules = Enum.flat_map(rows, & &1.rules)
+    true = length(rules) <= 16 and Enum.sort(rules) === Enum.to_list(1..length(rules))
+
+    expected =
+      cond do
+        Enum.all?(rows, &(&1.active == [])) -> "blocked"
+        Enum.any?(rows, &(&1.active == [])) -> "partial"
+        true -> "ready"
+      end
+
+    true = status == expected
+    %{status: status, checked_at: t, links: links, groups: rows}
+  end
+
+  defp group(%{"rules" => rules, "active" => pool} = data, n)
+       when map_size(data) == 2 and length(rules) in 1..16 and length(pool) <= n do
+    true = Enum.sort(rules) == rules
+
+    active =
+      Enum.map(pool, fn %{"link" => i, "tier" => t, "weight" => w} = m ->
+        true = map_size(m) == 3 and i in 1..n and t in 1..4 and w in 1..8
+        %{link: i, tier: t, weight: w}
+      end)
+
+    true = Enum.uniq_by(active, & &1.link) == active
+    true = length(Enum.uniq_by(active, & &1.tier)) <= 1
+    true = Enum.sum_by(active, & &1.weight) <= 16
+    %{active: active, rules: rules}
+  end
+
   defp valid_response?(["wan_overview"], status),
     do: status in ~w(pending disabled paused withdrawn bound error)
 

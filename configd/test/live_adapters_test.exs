@@ -55,6 +55,14 @@ defmodule GaoSense.Configd.LiveAdaptersTest do
         Process.put(:served, Process.get(:runtime))
         {:ok, ""}
 
+      {:unbound, "zones"} ->
+        extra =
+          if Process.get(:served) != nil and Process.get(:served) == Process.get(:expected_block),
+            do: "ads.example.test. always_nxdomain\n",
+            else: ""
+
+        {:ok, Process.get(:zones, "localhost. static\n" <> extra)}
+
       {:unbound, "hosts"} ->
         send(self(), :hosts_checked)
         {:ok, Process.delete(:stale_hosts) || Process.get(:hosts, "")}
@@ -157,6 +165,42 @@ defmodule GaoSense.Configd.LiveAdaptersTest do
     assert_received :hosts_checked
     Process.delete(:hosts)
     assert :ok = UnboundLive.rollback(sub, "", old)
+  end
+
+  test "Unbound refuses foreign child or duplicate zones and proves active and retired blocks", %{
+    sub: sub,
+    dns: dns
+  } do
+    sub = unbound(sub)
+
+    {:ok, %{content: blocked}} =
+      ServiceProfile.render(
+        "unbound",
+        Map.put(@dns, "blocked", [%{"domain" => "ads.example.test"}]),
+        @xml
+      )
+
+    Process.put(:expected_block, digest(blocked))
+    assert {:ok, first} = UnboundLive.preflight(sub, "", dns, @xml)
+    assert :ok = UnboundLive.activate(sub, "", dns, first)
+
+    for invalid <- ["", "x.ads.example.test. static", "ads.example.test. always_nxdomain", "bad"] do
+      Process.put(:zones, invalid)
+      assert {:error, _} = UnboundLive.preflight(sub, dns, blocked, @xml)
+    end
+
+    Process.delete(:zones)
+    assert {:ok, context} = UnboundLive.preflight(sub, dns, blocked, @xml)
+    assert :ok = UnboundLive.activate(sub, dns, blocked, context)
+    Process.put(:zones, "localhost. static\n")
+    assert {:error, _} = UnboundLive.preflight(sub, blocked, dns, @xml)
+    Process.delete(:zones)
+    assert {:ok, context} = UnboundLive.preflight(sub, blocked, dns, @xml)
+    assert :ok = UnboundLive.activate(sub, blocked, dns, context)
+    assert UnboundLive.blocks_active?(sub, blocked, dns)
+    assert :ok = UnboundLive.rollback(sub, blocked, dns)
+    refute UnboundLive.blocks_active?(sub, blocked, dns)
+    assert :ok = UnboundLive.rollback(sub, dns, blocked)
   end
 
   test "Unbound withdrawal verifies both copies and rejects surviving records and forwarders",

@@ -128,16 +128,19 @@ Listing a module gives it no execution rights.
 
 ## Compiled rc targets
 
-The release embeds eight [EEx templates](../configd/priv/templates) for ten
-rc files. Only eight boolean conditions survive XML projection. The Kea
-template selects between two fixed setup values by testing for the installed
-`/usr/local/opnsense/scripts/kea/setup.sh`. The 26.7 layout uses
-`pluginctl -c kea_sync`. No script runs.
+The release embeds ten [EEx templates](../configd/priv/templates) for all
+twelve rc.conf.d files in the two pinned core trees. The presence of
+`/usr/local/opnsense/scripts/kea/setup.sh` selects the newer layout for
+Kea and supervised Suricata. The 26.7 layout uses `pluginctl -c kea_sync`
+and daemonized Suricata. No script runs. Check those two files in preview
+if the appliance mixes versions.
 
 | Namespace under OPNsense | Bundle files | Condition |
 | --- | --- | --- |
 | Captiveportal | `captiveportal` | Any enabled zone |
 | Dnsmasq | `dnsmasq` | Legacy enable flag |
+| Hostdiscovery | `hostwatch` | Enable, promiscuous mode, IPv4 and IPv6 expiry, assigned interfaces and private exclusions |
+| IDS | `suricata` | Enable, verbosity, pcap interfaces, netmap or divert mode with up to 16 listeners |
 | IPFW | `ipfw` | Any enabled zone or enabled shaper rule |
 | Kea | `kea` | DHCPv4 or DHCPv6 enabled with assigned interfaces in the same family |
 | Monit | `monit` | General enable flag |
@@ -147,14 +150,23 @@ template selects between two fixed setup values by testing for the installed
 
 The socket accepts `template.reload` or `template.cleanup` with one namespace
 such as `OPNsense/Kea` or `OPNsense.Kea`. For a subset, pass a single
-comma-separated selector such as `OPNsense.Monit,OPNsense.Kea`. Up to eight
+comma-separated selector such as `OPNsense.Monit,OPNsense.Kea`. Up to ten
 distinct IDs are accepted, in order, with no spaces, repeated IDs, mixed-in
 wildcards or empty elements. The literal selector `OPNsense.*`
-selects exactly the ten compiled rc files. No pattern or path lookup is
+selects exactly the twelve compiled rc files. No pattern or path lookup is
 performed. Reload uses the **last import** and stages mode-0600 previews in
 `/var/db/gaosense-configd`. Netflow also stages `rc.flowd.preview` and
 `rc.flowd_aggregate.preview` using the independent collection flag. Group
 results include `outputs`. Named requests retain their primary fields.
+
+The import retains eight boolean conditions plus typed options for IDS
+and Hostdiscovery. The socket allows up to 32 previously imported device
+names per service. Hostwatch expiry intervals range from 3,600 to
+2,147,483,647 seconds. Direct unmapped pcap devices and Hostwatch network
+exclusions require the root-only bundle. Exclusions are limited to 32
+numeric CIDRs and 1,024 bytes, and never enter the import. A reload that
+needs unavailable options fails as a group before staging. Cleanup still
+works without those options.
 
 The writer checks the whole set before reload or cleanup, rejecting symlinks,
 hard links and unexpected modes or owners. An I/O failure during a group
@@ -170,7 +182,7 @@ single-link `/conf/config.xml` in mode 0600 or 0640 and a safe parent directory.
 History and restore work without the XML. The CLI takes an exclusive FreeBSD
 lock for every operation. It accepts no input or destination paths.
 
-1. Run `gaosense-template preview`. Inspect all ten files and record
+1. Run `gaosense-template preview`. Inspect all twelve files and record
    `revision` and `sha256`. The digest binds that revision, the exact XML
    bytes and the rendered generation. The generation ID alone identifies
    file content and cannot authorize publication.
@@ -191,7 +203,8 @@ generation. A single rename publishes `current.json` with the active revision
 and history after the new files and directories are synchronized. A crash
 before this switch leaves the prior selection active. The next invocation
 validates retained content before removing known staging files and discarded
-generations. If the switch returns `unconfirmed`, inspect history before
+generations. Existing ten-file generations retain their original hashes and
+can be restored. The next publication generates twelve files. If the switch returns `unconfirmed`, inspect history before
 retrying. Missing metadata alongside existing generations or corrupt content
 blocks further publication. Preserve the private directory for investigation.
 
@@ -201,8 +214,9 @@ blocks further publication. Preserve the private directory for investigation.
 Jinja2 and both full pinned source trees used by the action migration report.
 After `MIX_ENV=test mix compile` in `configd`, run
 `python3 test/compare_templates.py` at the project root. The test compares
-installed counts against upstream and matches rendered bytes for both tree
-samples and enabled and disabled fixtures. The release has no Python dependency.
+installed counts against upstream and checks all rc targets byte for byte.
+Both trees use their sample XML, enabled and disabled fixtures and three
+IDS modes with Hostwatch options, for 72 comparisons per tree. The release has no Python dependency.
 
 [ExUnit tests](../configd/test/template_bundle_test.exs) exercise stale
 approvals, interruption after staging, restart cleanup, rollback with the

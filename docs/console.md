@@ -138,6 +138,9 @@ for a timed network trial. Saving a draft leaves running services unchanged.
 For Dnsmasq or Kea DHCPv4, set **DHCP domain name** to advertise a domain such as
 `lan.example.test` to clients. Leave it empty to omit the option. Review
 the draft and check the rendered configuration before saving or deploying.
+When comparing generated profiles, the console shows changes in the number
+of pool addresses and reservations. Capacity counts both endpoints of each
+dynamic pool. It does not estimate free leases or include delegated prefixes.
 
 ## Service trials
 
@@ -168,6 +171,38 @@ To remove managed Unbound records and forwarders, obtain the
 Select **Withdraw Unbound overrides**, then **Review removal**. Check
 every deletion before choosing **Withdraw for 60s**. Verify client DNS
 before confirming. The saved draft remains available for a later trial.
+
+### Managed DNS blocks
+
+Start with a deployed Unbound profile. In **Manage → DNS & DHCP**, keep its
+records and forwarders unchanged, edit **Blocked domains**, then validate
+and save the draft. Up to 16 distinct DNS domains fit within the 4 KiB
+profile limit. Each entry blocks the whole subtree for every client of
+this resolver. Wildcards, overlapping names, local system domains and
+conflicting managed records are rejected.
+
+In addition to the service and Web trial grants, a local administrator
+must install a root-owned 0600 file named
+`/var/run/gaosense-gateway/enable-dns-blocklist` containing
+`dns-blocklist-v1` followed by one newline. Remove this temporary
+grant when finished. Under **Manage → Service trials**, choose one of
+these operations.
+
+| Operation | Allowed change | Checked action |
+| --- | --- | --- |
+| **Change one DNS block** | Add or remove one domain | `unbound.dnsblquick` |
+| **Replace DNS blocklist** | Replace the full managed set, including clearing it | `unbound.dnsbl` |
+
+Review every domain. Try the change for 60 seconds and verify a blocked
+name returns NXDOMAIN and an unrelated record still resolves. The watchdog
+checks the running local zones after reload. Cancellation, timeout or a
+failed check restores the previous profile and retains the saved draft.
+Removing a block permits normal resolution subject to other DNS policies.
+Clear the managed list before withdrawing the Unbound profile.
+
+Both operations use local EEx output. They do not download feeds, modify
+stock OPNsense lists or execute imported commands. Ordinary immediate
+deployments and grouped trials cannot add or remove managed blocks.
 
 ## Dynamic IPv6
 

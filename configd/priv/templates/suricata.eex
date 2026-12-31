@@ -1,0 +1,12 @@
+<%= if opts do %>suricata_setup="/usr/local/opnsense/scripts/suricata/setup.sh"
+suricata_enable="YES"
+<%= if supervised do %>suricata_flags=" " # prevent -D default in rc.d script
+<% else %>suricata_flags="-D"
+<% end %><%= if opts["verbosity"] != "" do %>suricata_flags="${suricata_flags} -<%= opts["verbosity"] %>"
+<% end %><%= case opts["mode"] do %><% "netmap" -> %># IPS mode, switch to netmap
+suricata_netmap="YES"<% "divert" -> %># IPS mode, divert sockets
+suricata_divertport="8000"
+suricata_flags="${suricata_flags} <%= Enum.join(List.duplicate("-d 8000", opts["listeners"] - 1), " ") %>"<% "pcap" -> %># IDS mode, pcap live mode
+suricata_interface="<%= Enum.join(opts["interfaces"], " ") %>"<% end %><%= if supervised do %>
+
+rc_supervise -S USR2<% end %><% else %>suricata_enable="NO"<% end %>

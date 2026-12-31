@@ -31,8 +31,9 @@ defmodule GaoSense.Configd.LiveCommand do
 
   def run(:unbound_group), do: execute("/usr/bin/id", ["-g", "unbound"], "2")
 
-  def run({:unbound, verb}) when verb in ~w(context current check reload forwards hosts remove),
-    do: unbound([verb])
+  def run({:unbound, verb})
+      when verb in ~w(context current check reload forwards hosts zones remove),
+      do: unbound([verb])
 
   def run({:install, source}) do
     if Regex.match?(

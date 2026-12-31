@@ -168,6 +168,14 @@ defmodule GaoSense.Configd.CatalogRead do
   end
 
   @doc false
+  def trust_export(definition, read \\ &read/1) do
+    case GaoSense.Configd.Actions.mode("system.trust.ext_sources", definition) do
+      :partial -> GaoSense.Configd.TrustSources.export(read)
+      _ -> {:error, :denied}
+    end
+  end
+
+  @doc false
   def read_rulesets, do: read(:rulesets)
 
   defp read(:opendns) do

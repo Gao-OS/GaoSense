@@ -301,6 +301,63 @@ defmodule GaoSense.Configd.ReportActionsTest do
     end
   end
 
+  test "the operator export preserves external certificate rows, text-mode IDs and descriptions",
+       %{defs: defs} do
+    name = "system.trust.ext_sources"
+    options = [key: {:namedCurve, :secp256r1}, digest: :sha256]
+    identity = :public_key.pkix_test_data(%{root: options, intermediates: [], peer: options})
+    pem = :public_key.pem_encode([{:Certificate, identity[:cert], :not_encrypted}])
+    crlf = String.replace(pem, "\n", "\r\n")
+    conf = "[location]\nbase = /usr/local/md/domains\npattern = pubcert.pem\n"
+
+    read = fn
+      :trust_sources ->
+        [{"alpha.conf", conf <> "description = Lab certificate"}, {"beta.conf", conf}]
+
+      :public_certificates ->
+        send(self(), :read)
+        [crlf, pem <> pem]
+    end
+
+    assert {:ok, [first, bundle, another, _]} = CatalogRead.trust_export(defs[name], read)
+    assert_received :read
+    refute_received :read
+
+    assert first == %{
+             cert: pem,
+             id: Base.encode16(:erlang.md5(pem), case: :lower),
+             descr: "Lab certificate"
+           }
+
+    assert another == %{first | descr: "beta"}
+    assert bundle.id == Base.encode16(:erlang.md5(pem <> pem), case: :lower)
+    assert bundle.cert == pem <> pem
+
+    deny = fn _ -> flunk("unexpected read") end
+
+    assert {:error, :denied} =
+             CatalogRead.trust_export(%{defs[name] | source: "actions_other.conf"}, deny)
+
+    assert {:error, :invalid_parameters} = CatalogRead.invoke(name, ["opnsense"], deny)
+    assert {:error, :denied} = Filter.invoke(name, ["opnsense"], defs, deny)
+
+    assert {:error, :denied} =
+             CatalogRead.trust_export(defs[name], fn :trust_sources ->
+               [{"alpha.conf", conf}, {"other.conf", "[location]\nbase=/other\npattern=.*"}]
+             end)
+
+    extra =
+      :public_key.pem_encode([{:Certificate, identity[:cert] <> "trailing", :not_encrypted}])
+
+    for body <- [pem <> "-----BEGIN PRIVATE KEY-----", extra, String.duplicate(pem, 9)] do
+      assert {:error, :invalid_response} =
+               CatalogRead.trust_export(defs[name], fn
+                 :trust_sources -> [{"alpha.conf", conf}]
+                 :public_certificates -> [body]
+               end)
+    end
+  end
+
   test "public catalogs select only reviewed fields, never paths, credentials or other environment variables" do
     read = fn
       {:environment, "LANG"} ->

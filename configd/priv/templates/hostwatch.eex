@@ -1,0 +1,9 @@
+<%= if opts do %>hostwatch_enable="YES"
+hostwatch_flags="-c -S"
+<%= unless opts["promisc"] do %>hostwatch_flags="${hostwatch_flags} -p"
+<% end %><%= if opts["expire4"] do %>hostwatch_flags="${hostwatch_flags} -E '<%= opts["expire4"] %>'"
+<% end %><%= if opts["expire6"] do %>hostwatch_flags="${hostwatch_flags} -e '<%= opts["expire6"] %>'"
+<% end %>hostwatch_pidfile="/var/run/hostwatch/hostwatch.pid"
+<%= if networks != [] do %>hostwatch_skip_nets="<%= Enum.join(networks, " ") %>"
+<% end %><%= if opts["interfaces"] do %>hostwatch_interfaces="<%= Enum.join(opts["interfaces"], " ") %>"
+<% end %>hostwatch_setup="/usr/local/opnsense/scripts/interfaces/setup_hostwatch.sh"<% else %>hostwatch_enable="NO"<% end %>

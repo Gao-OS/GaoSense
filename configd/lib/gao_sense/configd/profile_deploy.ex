@@ -8,6 +8,7 @@ defmodule GaoSense.Configd.ProfileDeploy do
   alias GaoSense.Configd.{
     ChangeAudit,
     DnsmasqLive,
+    DNSPolicy,
     IPv6Live,
     KeaLive,
     PrivateFiles,
@@ -94,9 +95,9 @@ defmodule GaoSense.Configd.ProfileDeploy do
   defp valid?([name]), do: is_map_key(@drivers, name)
   defp valid?(names), do: ProfileGroups.batch?(names)
 
-  defp preflight(store, drafts) do
+  defp preflight(store, drafts, mode \\ nil) do
     if length(drafts) == 1 or ServiceProfile.compatible_group?(drafts) do
-      check_all(store, drafts)
+      check_all(store, drafts, mode)
     else
       {:error, :invalid_parameters}
     end
@@ -106,13 +107,14 @@ defmodule GaoSense.Configd.ProfileDeploy do
     enabled?(sub) and (sub.name == "kea" or IPv6Live.static_allowed?(sub))
   end
 
-  defp check_all(store, drafts) do
+  defp check_all(store, drafts, mode) do
     Enum.reduce_while(drafts, {:ok, []}, fn draft, {:ok, acc} ->
       sub = member(store, draft.name)
       adapter = driver(sub)
 
       with true <- static_enabled?(sub),
            {:ok, old, nil} <- journal(sub),
+           true <- allowed_change?(sub, old, draft, mode),
            :ok <- PrivateFiles.temporary(sub.dir, draft.content, &sub.check.(draft.name, &1)),
            {:ok, context} when is_binary(context) <-
              adapter.preflight(sub, old, draft.content, draft.xml) do
@@ -133,6 +135,13 @@ defmodule GaoSense.Configd.ProfileDeploy do
       end
     end)
   end
+
+  defp allowed_change?(%{name: "unbound"} = sub, old, draft, mode) do
+    DNSPolicy.allowed?(old, draft.content, mode) and
+      (is_nil(mode) or ProfileStore.reproducible?(sub, draft.xml, old))
+  end
+
+  defp allowed_change?(_, _, _, mode), do: is_nil(mode)
 
   defp fresh?(store, [first | _] = plans) do
     store.read.() == {:ok, first.xml} and
@@ -157,13 +166,21 @@ defmodule GaoSense.Configd.ProfileDeploy do
   @doc false
   def bundle_prepare(_, [], _, _), do: {:ok, []}
 
-  def bundle_prepare(store, names, xml, candidate) do
+  def bundle_prepare(store, names, xml, candidate),
+    do: prepare_group(store, names, xml, candidate, nil)
+
+  @doc false
+  def blocklist_prepare(store, xml, mode) do
+    prepare_group(store, ["unbound"], xml, xml, mode)
+  end
+
+  defp prepare_group(store, names, xml, candidate, mode) do
     with true <- valid?(names),
          :ok <- PrivateFiles.directory(store),
          {:ok, drafts} <- ProfileStore.candidates(store, names, xml),
          true <- ServiceProfile.compatible_group?(drafts),
          :ok <- compatible_candidate(store, names, drafts, xml, candidate),
-         {:ok, plans} <- preflight(store, drafts),
+         {:ok, plans} <- preflight(store, drafts, mode),
          true <- Enum.all?(plans, &(&1.new != &1.old)),
          true <- fresh?(store, plans) do
       {:ok, plans}
@@ -185,6 +202,7 @@ defmodule GaoSense.Configd.ProfileDeploy do
          {:ok, [draft]} <- ProfileStore.candidates(store, ["unbound"], xml),
          true <- static_enabled?(sub),
          {:ok, old, nil} when old != "" <- journal(sub),
+         true <- DNSPolicy.allowed?(old, "", nil),
          true <- ProfileStore.reproducible?(sub, xml, old),
          {:ok, context} <- adapter.preflight(sub, old, "", xml),
          plan = %{
@@ -321,7 +339,8 @@ defmodule GaoSense.Configd.ProfileDeploy do
 
         enabled?(sub) and journal(sub) == {:ok, old, nil} and
           PrivateFiles.read(Path.join(sub.dir, "current.conf"), sub.uid, @max) == {:ok, new} and
-          match?({:ok, _}, adapter.preflight(sub, new, new, xml))
+          match?({:ok, _}, adapter.preflight(sub, new, new, xml)) and
+          (adapter != UnboundLive or UnboundLive.blocks_active?(sub, old, new))
       end)
     else
       _ -> false

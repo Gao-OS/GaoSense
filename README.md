@@ -55,11 +55,22 @@ All screenshots use sample data.
 
 ## OPNsense compatibility
 
-Version 0.23.0 adds [monitored IPv4 policy routing](docs/uplink-routing.md).
-The watchdog can direct a narrowly scoped flow through one of two monitored
-gateways. The Duskmoon console displays health and selection independently
-of [DHCPv6-PD failover](docs/wan-prefix.md#primary-and-backup). OPNsense
+Version 0.24.0 adds [weighted IPv4 gateway groups](docs/uplink-routing.md).
+A root grant can bind up to 16 exact policies to eight groups across two to
+four monitored links. Each group selects its own priority tier. PF balances
+new connections across eligible members by weight. The Duskmoon console
+shows group membership and health independently of
+[DHCPv6-PD failover](docs/wan-prefix.md#primary-and-backup). OPNsense
 retains the default route and surrounding policy.
+
+Review a [draft port forward](docs/firewall-analysis.md) against earlier
+translations and the inbound rules for its translated ports. Review DNS
+and DHCP changes in the service panel. Two new approval paths support
+local Unbound blocklist replacement and single-domain updates.
+The [Elixir template engine](docs/templates.md) now covers all twelve
+stock rc.conf.d targets in both pinned trees, including Hostdiscovery and IDS.
+The [FreeBSD lab](docs/uplink-routing.md#verification) also exercises
+weighted TCP delivery and recovery after abrupt writer loss.
 
 Use [Test a packet](docs/console.md#testing-a-packet-against-a-draft) to
 follow a draft through port forwarding, inbound filtering and outbound NAT
@@ -161,7 +172,7 @@ See the [native read contracts](docs/native-reads.md) for the data sources and l
 All 366 baseline names now have a handler. This includes five
 [offline reports](docs/native-reads.md#offline-action-reports) that consume
 existing results. The 134 local previews show impact without applying
-changes. Ten also gate selected live operations
+changes. Twelve also gate selected live operations
 through the watchdog. Coverage includes partial implementations and previews. Local CLI counts privileged
 operations, including the subset also available through Web approvals.
 CI checks all 366 definitions and the [migration report](docs/action-migration.md).

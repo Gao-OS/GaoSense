@@ -99,6 +99,37 @@ defmodule GaoSenseWeb.PolicyOrder do
     if ranges == [], do: {:dynamic, name}, else: ranges
   end
 
+  # At any destination port shared by the two rows, how much of the
+  # client selection can this earlier entry match? Compare large source
+  # aliases once per pair rather than once for every translated port.
+  @doc false
+  def port_scope(earlier, row) do
+    cond do
+      earlier.interface != row.interface or earlier.family != row.family or
+          earlier.protocol not in ["any", row.protocol] ->
+        :disjoint
+
+      Enum.any?([:ports, :source_ports, :destination, :source], fn field ->
+        disjoint?(earlier[field], row[field])
+      end) ->
+        :disjoint
+
+      covers?(%{earlier | ports: :any}, row) ->
+        :covers
+
+      true ->
+        :review
+    end
+  end
+
+  defp disjoint?(a, b) when is_list(a) and is_list(b) do
+    Enum.all?(a, fn {lo, hi} ->
+      Enum.all?(b, fn {first, last} -> hi < first or last < lo end)
+    end)
+  end
+
+  defp disjoint?(_, _), do: false
+
   defp covers?(earlier, rule) do
     earlier.interface == rule.interface and earlier.family == rule.family and
       earlier.protocol in ["any", rule.protocol] and

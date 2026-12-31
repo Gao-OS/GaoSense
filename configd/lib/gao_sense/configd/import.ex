@@ -65,6 +65,7 @@ defmodule GaoSense.Configd.Import do
            config:
              Config.summary(tree)
              |> Map.put(:templates, GaoSense.Configd.Templates.inputs(tree))
+             |> Map.put(:rc_options, GaoSense.Configd.RcTemplates.inputs(tree))
              |> Map.put(:read_options, Map.put(opts, :stock_system_267, stock)),
            actions: Actions.summary(actions)
          },

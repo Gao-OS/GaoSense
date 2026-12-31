@@ -93,6 +93,12 @@ defmodule GaoSense.Configd.Filter do
     end
   end
 
+  # Never expose public PEM payloads through invoke/4, Configd or the web API.
+  defp operation("system.trust.ext_sources" = name, ["opnsense"], definitions) do
+    Process.flag(:sensitive, true)
+    GaoSense.Configd.CatalogRead.trust_export(definitions[name])
+  end
+
   # Only the root launcher can consume a template from stdin or stage a
   # key file. Neither the reader nor any report calls these operations.
   defp operation(name, args, definitions) do

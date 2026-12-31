@@ -17,7 +17,8 @@ defmodule GaoSense.Configd.ServiceProfile do
   @templates Path.expand("../../../priv/templates", __DIR__)
   EEx.function_from_file(:defp, :unbound, Path.join(@templates, "service_unbound.eex"), [
     :hosts,
-    :forwards
+    :forwards,
+    :blocked
   ])
 
   EEx.function_from_file(:defp, :dnsmasq, Path.join(@templates, "service_dnsmasq.eex"), [:pool])
@@ -128,8 +129,9 @@ defmodule GaoSense.Configd.ServiceProfile do
     do: compile("unbound", %{"hosts" => [host], "forwards" => []}, tree)
 
   defp compile("unbound", %{"hosts" => hosts, "forwards" => forwards} = fields, tree)
-       when map_size(fields) == 2 and length(hosts) <= 16 and length(forwards) <= 8 and
+       when map_size(fields) in 2..3 and length(hosts) <= 16 and length(forwards) <= 8 and
               (hosts != [] or forwards != []) do
+    true = Map.drop(fields, ~w(hosts forwards blocked)) == %{}
     hosts = Enum.map(hosts, &record/1)
     local = local_addresses(tree) ++ local_ipv6(tree)
     forwards = Enum.map(forwards, &forward(&1, local))
@@ -139,7 +141,8 @@ defmodule GaoSense.Configd.ServiceProfile do
     false = registered?(tree, names)
     false = existing_zone?(tree, Enum.map(forwards, & &1.domain))
 
-    unbound(hosts, forwards)
+    blocked = blocklist(Map.get(fields, "blocked", []), names, tree)
+    unbound(hosts, forwards, blocked)
   end
 
   defp compile(service, %{"start" => _, "end" => _} = fields, tree)
@@ -195,6 +198,46 @@ defmodule GaoSense.Configd.ServiceProfile do
     }
 
     if service == "kea", do: kea(pool), else: dnsmasq(pool)
+  end
+
+  # Reject a policy which could shadow the appliance, a managed record,
+  # an imported override or another domain in this same list.
+  defp blocklist([], _, _), do: []
+
+  defp blocklist(rows, names, tree) when length(rows) <= 16 do
+    blocks =
+      Enum.map(rows, fn %{"domain" => text} = row when map_size(row) == 1 ->
+        domain(text)
+      end)
+      |> Enum.sort()
+
+    zones =
+      for path <- [
+            ~w(system),
+            ~w(OPNsense unboundplus hosts host),
+            ~w(OPNsense unboundplus aliases alias),
+            ~w(OPNsense unboundplus dots dot),
+            ~w(OPNsense unboundplus domains domain)
+          ],
+          entry <- Config.select(tree, path),
+          field(entry, "enabled") != "0",
+          zone = field(entry, "domain"),
+          zone not in [nil, "", "."],
+          do: canonical(zone)
+
+    protected = ~w(localhost local arpa onion) ++ names ++ zones
+
+    Enum.reduce(blocks, protected, fn name, existing ->
+      false =
+        Enum.any?(existing, fn other ->
+          name == other or String.ends_with?(name, "." <> other) or
+            String.ends_with?(other, "." <> name)
+        end)
+
+      [name | existing]
+    end)
+
+    blocks
   end
 
   @label ~r/\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/

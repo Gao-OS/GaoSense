@@ -269,6 +269,69 @@ defmodule GaoSenseWeb.NetworkPanelTest do
     assert render(changed) =~ "Update references to WebPorts"
   end
 
+  test "port-forward review follows edits, undo, and primes only a server-selected packet", %{
+    panel: p
+  } do
+    draft =
+      p
+      |> section("policy")
+      |> add("rules", %{
+        "interface" => "wan",
+        "action" => "pass",
+        "destination" => "192.0.2.10",
+        "source" => "any",
+        "port" => "443"
+      })
+      |> add("forwards", %{
+        "interface" => "wan",
+        "source" => "203.0.113.7",
+        "source_port" => "5050"
+      })
+      |> event("review")
+
+    assert [%{status: "pass"}] = draft.assigns.forward_review
+    assert render(draft) =~ "Filters after forwarding"
+    args = %{"nonce" => draft.assigns.gate.nonce, "index" => "0", "port" => "1"}
+
+    for i <- ["-1", "1", "1a", "1000", [], nil] do
+      assert event(draft, "packet-forward", %{args | "index" => i}) == draft
+    end
+
+    assert event(draft, "packet-forward", %{args | "nonce" => "stale"}) == draft
+
+    form = event(draft, "packet-forward", args)
+    assert form.assigns.gate == draft.assigns.gate
+    assert form.assigns.review == draft.assigns.review
+    assert form.assigns.plan == draft.assigns.plan
+
+    assert %{
+             "ingress" => "wan",
+             "egress" => "",
+             "source" => "203.0.113.7",
+             "source_port" => "5050",
+             "destination" => "198.51.100.1",
+             "port" => "8443"
+           } =
+             fields = form.assigns.trace.fields
+
+    assert is_nil(form.assigns.trace.steps)
+    checked = event(form, "packet-test", Map.put(args, "packet", fields))
+    assert [%{status: :redirect}, %{status: "pass"}, _] = checked.assigns.trace.steps
+
+    removed = event(checked, "remove", %{"kind" => "rules", "index" => "0"})
+    assert [%{status: :unmatched}] = removed.assigns.forward_review
+    assert is_nil(removed.assigns.trace)
+    refute render(removed) =~ "Test port 8443"
+    restored = event(removed, "undo-policy", %{"nonce" => removed.assigns.gate.nonce})
+    assert restored.assigns.forward_review == draft.assigns.forward_review
+    assert event(restored, "packet-forward", args) == restored
+    importing = event(draft, "inspect-policy", %{"json" => draft.assigns.review})
+    refute render(importing) =~ "Filters after forwarding"
+
+    assert event(importing, "packet-forward", %{args | "nonce" => importing.assigns.gate.nonce}) ==
+             importing
+  end
+
   test "testing a packet stays local, follows draft order and invalidates on edits and snapshot changes",
        %{panel: p, snapshot: snapshot} do
     draft =

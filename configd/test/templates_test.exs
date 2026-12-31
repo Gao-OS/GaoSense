@@ -200,14 +200,21 @@ defmodule GaoSense.Configd.TemplatesTest do
     assert File.ls!(dir) == ["rc.ipfw.preview"]
   end
 
-  test "the exact dotted selector stages all ten and preserves unrelated files", %{directory: dir} do
+  test "the exact dotted selector stages all twelve and preserves unrelated files", %{
+    directory: dir
+  } do
     File.write!(Path.join(dir, "rc.custom.preview"), "keep")
 
     assert {:ok, %{outputs: rows}} =
-             Templates.invoke("template.reload", ["OPNsense.*"], %{templates: @enabled}, dir)
+             Templates.invoke(
+               "template.reload",
+               ["OPNsense.*"],
+               %{templates: @enabled, rc_options: %{"hostwatch" => false, "suricata" => false}},
+               dir
+             )
 
-    assert length(rows) == 10
-    assert length(Enum.uniq_by(rows, & &1.file)) == 10
+    assert length(rows) == 12
+    assert length(Enum.uniq_by(rows, & &1.file)) == 12
 
     for row <- rows do
       path = Path.join(dir, row.file)

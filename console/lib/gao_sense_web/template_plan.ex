@@ -1,6 +1,6 @@
 defmodule GaoSenseWeb.TemplatePlan do
   @moduledoc "Session-local review of a timed deployment. Proofs and tickets never enter HTML."
-  alias GaoSense.Configd.ProfileGroups
+  alias GaoSense.Configd.{DNSPolicy, ProfileGroups}
   alias GaoSenseWeb.ServicePlan
 
   @derive {Inspect, only: [:group, :revision, :deadline]}
@@ -17,7 +17,7 @@ defmodule GaoSenseWeb.TemplatePlan do
       )
       when map_size(data) == 4 and is_list(rows) and is_integer(rev) and rev >= 0 do
     with true <- ProfileGroups.template?(group) and token?(proof) and proof != sha,
-         names = if(group == "unbound-withdraw", do: ["unbound"], else: String.split(group, ",")),
+         names = ProfileGroups.services(group),
          true <- length(rows) == length(names) do
       profiles =
         Enum.zip_with(names, rows, fn name, row ->
@@ -28,6 +28,11 @@ defmodule GaoSenseWeb.TemplatePlan do
 
           {:ok, %{allowed: true} = change} =
             ServicePlan.decode(command, Map.put(row, "sha256", sha))
+
+          if name == "unbound" do
+            mode = if DNSPolicy.action(group), do: group
+            true = DNSPolicy.allowed?(change.previous, change.content, mode)
+          end
 
           {name, change}
         end)

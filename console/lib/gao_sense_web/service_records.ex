@@ -1,7 +1,8 @@
 defmodule GaoSenseWeb.ServiceRecords do
   @moduledoc false
   use Phoenix.Component
-  alias GaoSenseWeb.ServicePlan
+  alias GaoSenseWeb.{ServiceImpact, ServicePlan}
+  import DuskmoonPhoenix.Component.DataDisplay.Badge, only: [dm_badge: 1]
   import DuskmoonPhoenix.Component.DataDisplay.Table, only: [dm_table: 1]
   import GaoSenseWeb.OperatorApproval, only: [approval: 1]
 
@@ -147,11 +148,11 @@ defmodule GaoSenseWeb.ServiceRecords do
               </p>
               <div :for={{service, change} <- @checked.profiles}>
                 <h3>{label(@profiles, service)} · Live → saved</h3>
-                <.comparison change={change} id={"profile-diff-" <> service} />
+                <.comparison service={service} change={change} id={"profile-diff-" <> service} />
               </div>
             <% else %>
               <h3>{if @review == :deploy, do: "Live → saved profile", else: "Changes on restore"}</h3>
-              <.comparison change={@checked} id="profile-diff" />
+              <.comparison service={@profile} change={@checked} id="profile-diff" />
             <% end %>
             <p>Review SHA-256 <code>{@checked.digest}</code></p>
           </div>
@@ -199,8 +200,13 @@ defmodule GaoSenseWeb.ServiceRecords do
   end
 
   def comparison(assigns) do
+    assigns = assign(assigns, :impact, ServiceImpact.compare(assigns[:service], assigns.change))
+
     ~H"""
     <div>
+      <div :if={@impact != []} class="plan-buttons" aria-label="Profile changes">
+        <.dm_badge :for={label <- @impact} variant="neutral" soft>{label}</.dm_badge>
+      </div>
       <p :if={@change.previous == @change.content}>The files are identical.</p>
       <p :if={@change.previous == ""}>No previous file.</p>
       <div class="profile-text profile-diff" id={@id}>

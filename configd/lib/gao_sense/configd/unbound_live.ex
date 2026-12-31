@@ -5,7 +5,7 @@ defmodule GaoSense.Configd.UnboundLive do
   copies must match the reviewed predecessor. A rollback may encounter a
   partially installed pair and only accepts either side of the transaction.
   """
-  alias GaoSense.Configd.{LiveCommand, PrivateFiles}
+  alias GaoSense.Configd.{DNSPolicy, LiveCommand, PrivateFiles}
   import GaoSense.Configd.PFPreviewCLI, only: [digest: 1]
   import Bitwise, only: [band: 2]
 
@@ -30,7 +30,8 @@ defmodule GaoSense.Configd.UnboundLive do
          :ok <- current(env, [old]),
          {:ok, hashes} <- env.run.({:unbound, "context"}),
          true <- hashes != "",
-         :ok <- healthy(env, old) do
+         :ok <- healthy(env, old),
+         true <- old == new or zones_match?(env, old, [new]) do
       {:ok, digest([xml, 0, hashes, 0, new])}
     else
       {:error, _} = err -> err
@@ -165,11 +166,47 @@ defmodule GaoSense.Configd.UnboundLive do
          lines = String.split(data, "\n") |> Enum.map(&String.split/1),
          true <- Enum.all?(zones, &forward?(lines, &1)),
          false <- Enum.any?(removed_zones, &forward?(lines, &1)),
-         true <- absent?(env, removed_hosts) do
+         true <- absent?(env, removed_hosts),
+         true <- zones_match?(env, bytes, replaced) do
       :ok
     else
       _ -> {:error, :unavailable}
     end
+  end
+
+  @doc false
+  def blocks_active?(sub, old, new), do: zones_match?(adapter(sub), new, [old])
+
+  # Verify the live answer policy, including the absence of withdrawn zones.
+  # Never send a test lookup for a blocked or newly unblocked name upstream.
+  defp zones_match?(env, desired, replaced) do
+    expected = DNSPolicy.names(desired)
+    checked = Enum.uniq(expected ++ Enum.flat_map(replaced, &DNSPolicy.names/1))
+
+    if checked == [] do
+      true
+    else
+      with {:ok, text} when text != "" <- env.run.({:unbound, "zones"}) do
+        live =
+          for line <- String.split(text, "\n", trim: true) do
+            [name, type] = String.split(line)
+            {name |> String.downcase(:ascii) |> String.replace_suffix(".", ""), type}
+          end
+
+        # Include any more specific zones. A foreign entry would override
+        # a subtree block. Replacing a managed parent with a child is valid.
+        observed =
+          Enum.filter(live, fn {zone, _} ->
+            Enum.any?(checked, &(zone == &1 or String.ends_with?(zone, "." <> &1)))
+          end)
+
+        Enum.sort(observed) == Enum.sort(Enum.map(expected, &{&1, "always_nxdomain"}))
+      else
+        _ -> false
+      end
+    end
+  rescue
+    _ -> false
   end
 
   defp records(data) do

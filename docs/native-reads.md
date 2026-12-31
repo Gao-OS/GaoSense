@@ -172,7 +172,22 @@ and `.*\.pem$` with an optional leading `^`. Configured regular expressions
 never run. Directory and file ownership and permissions are checked.
 The limits are 32 entries per directory, 32 files total, 32 KiB per file
 and eight certificates per file. Mixed bundles are rejected. No private
-key decoding, certificate payload, subject names or file paths are exposed.
+key decoding, certificate payload, subject names or file paths are exposed
+through the socket.
+
+For a local migration, run `gaosense-filter system.trust.ext_sources opnsense`
+as root. The matched action definition is mandatory. This CLI-only export
+returns public PEM and descriptions, which may identify internal domains.
+Keep the output private. Each matching file has the stock `cert`, `descr`
+and `id` fields. As in the pinned Python reader the ID is the lowercase
+MD5 of the PEM after text newline conversion. It is a compatibility key
+only. Use the inventory's SHA-256 fingerprint to identify DER content.
+
+An unsupported manifest or invalid certificate blocks the entire export.
+Only simple location assignments and literal descriptions up to 256 bytes
+without control characters or percent interpolation are accepted. The
+32-file limit includes duplicate memberships and encoded JSON is limited
+to 512 KiB. This command never changes a trust store.
 
 ## System and catalog reads
 

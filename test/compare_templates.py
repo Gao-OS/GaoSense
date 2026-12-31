@@ -61,13 +61,14 @@ def compare(index, fixture, paths):
         env = upstream._j2_env
         env.globals["helpers"] = engine.template_helpers.Helpers(data)
         actual = dict(result)
-        assert len(actual) == 10
+        assert len(actual) == 12
         matched = set()
         for name in listing:
             for source, destination in upstream.list_module(name)["+TARGETS"].items():
                 target = Path(destination)
-                if target.parent != Path("/etc/rc.conf.d") or target.name not in actual:
+                if target.parent != Path("/etc/rc.conf.d"):
                     continue
+                assert target.name in actual, f"Missing rc renderer for {target}"
                 template = f"{name}/{source}"
                 content = env.get_template(template).render(data)
                 # OPNsense appends a missing final newline when the source has it.
@@ -77,7 +78,7 @@ def compare(index, fixture, paths):
                 assert actual[target.name] == content, f"Mismatch for {template} ({path.name})"
                 matched.add(target.name)
         assert matched == actual.keys()
-    print(f"{fixture.parent.name}: {len(rows)} namespaces, {10 * len(paths)} rc files verified")
+    print(f"{fixture.parent.name}: {len(rows)} namespaces, {12 * len(paths)} rc files verified")
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -97,6 +98,24 @@ with tempfile.TemporaryDirectory() as tmp:
             <TrafficShaper><pipes><pipe><enabled>{enabled}</enabled></pipe></pipes></TrafficShaper>
             <Kea><dhcp6><general><enabled>{enabled}</enabled><interfaces>lan</interfaces>
               </general></dhcp6></Kea>
+          </OPNsense>
+        </opnsense>""")
+        paths.append(path)
+    for mode in ("netmap", "divert", "pcap"):
+        path = Path(tmp) / f"ids-{mode}.xml"
+        path.write_text(f"""<opnsense>
+          <interfaces><wan><if>igb0</if></wan><lan><if>igb1</if></lan></interfaces>
+          <OPNsense>
+            <IDS><general>
+              <enabled>1</enabled><mode>{mode}</mode><divert_listeners>3</divert_listeners>
+              <interfaces>wan,lan,igb2</interfaces><verbosity>vv</verbosity>
+            </general></IDS>
+            <Hostwatch><general>
+              <enabled>1</enabled><promisc>{int(mode == "divert")}</promisc>
+              <expire4_interval>3600</expire4_interval><expire6_interval>7200</expire6_interval>
+              <interface>lan,missing,wan</interface>
+              <skip_nets>192.0.2.0/24,2001:db8::/48</skip_nets>
+            </general></Hostwatch>
           </OPNsense>
         </opnsense>""")
         paths.append(path)

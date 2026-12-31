@@ -108,7 +108,7 @@ def run(uid, mode):
     # The private test input is piped from the guest root shell, never argv.
     check(mode in ("trial", "activate", "rollback", "live", "revoked", "wan", "wan-disabled",
                    "template-disabled", "template-cancel", "withdraw-disabled", "withdraw-cancel",
-                   "pd-refresh", "pd-drain", "pd-revoked"))
+                   "blocks-disabled", "blocks-cancel", "pd-refresh", "pd-drain", "pd-revoked"))
     password = sys.stdin.readline().rstrip("\n")
     login = sys.stdin.readline().rstrip("\n")
     policy = sys.stdin.read()
@@ -123,6 +123,41 @@ def run(uid, mode):
             print(f"\nGS-STEP Operator check returned {data}", flush=True)
         check(result == "ok")
         return data
+
+    if mode.startswith("blocks-"):
+        if mode == "blocks-disabled":
+            check(request(password, ["template_review", "unbound-quick"]) == ("error", "denied"))
+            return
+
+        original = ok("profile_history", "unbound")["params"]
+
+        def save(fields):
+            payload = json.dumps(fields)
+            sha = ok("profile_plan", "unbound", payload)["sha256"]
+            ok("profile_publish", "unbound", sha, payload)
+
+        for group, target, names in (
+            ("unbound-quick", "unbound.dnsblquick", ["blocked.example.test"]),
+            ("unbound-blocklist", "unbound.dnsbl", ["blocked.example.test", "ads.example.test"]),
+        ):
+            save(dict(original, blocked=[dict(domain=d) for d in names]))
+            check(request(password, ["profile_preview", "unbound"]) == ("error", "denied"))
+            view = ok("template_review", group)
+            row, = view["profiles"]
+            check(row["service"] == "unbound" and "local-zone:" not in row["previous"])
+            check(row["content"].count("always_nxdomain") == len(names))
+            args = ["template_apply", group, view["sha256"], view["review"]]
+            trial = ok(*args)
+            check(ok("status")["pending"]["target"] == target)
+            for name in names:
+                dns = subprocess.run(["/usr/bin/drill", "@127.0.0.1", "child." + name, "A"],
+                                     stdout=subprocess.PIPE, timeout=5, check=False)
+                check(b"rcode: NXDOMAIN" in dns.stdout)
+            check(ok("cancel", trial["id"]) == "cancelled")
+            check(request(password, args) == ("error", "stale_preview"))
+            check("always_nxdomain" in ok("profile_history", "unbound")["current"])
+        save(original)
+        return
 
     if mode.startswith("withdraw-"):
         group = "unbound-withdraw"

@@ -47,7 +47,7 @@ local = for row <- rows, ActionRegistry.support(row) == :local, do: row.name
 
 counts = Enum.frequencies_by(local, &ActionRegistry.local_scope/1)
 trial_gates = Enum.filter(local, &ActionRegistry.trial_gate?/1)
-10 = length(trial_gates)
+12 = length(trial_gates)
 true = Enum.all?(trial_gates, &(ActionRegistry.local_scope(&1) in [:network, :maintenance]))
 
 published = for name <- matched, ActionRegistry.lookup(name).handler == :published, do: name
@@ -109,6 +109,7 @@ summary = """
   of one missing unassigned device. Alias refresh and new IPv6 events also gate
   managed PF and WAN changes. DNS and DHCP configuration definitions gate the WAN service transaction.
   `dns.reload` gates withdrawal of GaoSense-managed Unbound overrides. It does not regenerate host files.
+  `unbound.dnsbl` and `unbound.dnsblquick` gate reviewed local domain blocklist changes.
   Each of these #{length(trial_gates)} definitions counts once.
   The [maintenance tools](../configd#maintenance-previews) add #{counts.maintenance} previews covering packages, storage, PF, ARP, VPN, SSH, accounts, data retention and DHCP.
   Local change previews also cover DNS, link events, pending assignments, diagnostic jobs, NetFlow,
@@ -181,7 +182,7 @@ The two-argument route deletion definition has its own strict match and the same
 
 Of #{length(rows)} baseline definitions, #{length(matched)} have a handler. The #{length(local)} local entries include #{counts.services} service operations,
 #{counts.reads} reads, #{counts.offline} offline reports, #{counts.network + counts.maintenance} CLI previews, #{counts.gateway} gateway operations, #{counts.keygen} private key generators and #{counts.transform} portal conversion. #{length(trial_gates)} preview definitions also check live operations.
-These cover managed Unbound override removal, bridge, LAGG, VIP, router advertisements, loopback repair, WAN prefix changes, managed alias updates and WAN DNS and DHCP service changes.
+These cover managed Unbound override removal and local blocklist trials, bridge, LAGG, VIP, router advertisements, loopback repair, WAN prefix changes, managed alias updates and WAN DNS and DHCP service changes.
 The five [offline reports](native-reads.md#offline-action-reports) read a completed `firmware.audit`
 or summarize operator imports for `firmware.feed`, `system.ha.services_cached`,
 `interface.portprobe` and `interface.traceroute`. They do not initiate an audit, fetch a feed,

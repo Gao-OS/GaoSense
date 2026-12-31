@@ -72,7 +72,8 @@
   of one missing unassigned device. Alias refresh and new IPv6 events also gate
   managed PF and WAN changes. DNS and DHCP configuration definitions gate the WAN service transaction.
   `dns.reload` gates withdrawal of GaoSense-managed Unbound overrides. It does not regenerate host files.
-  Each of these 10 definitions counts once.
+  `unbound.dnsbl` and `unbound.dnsblquick` gate reviewed local domain blocklist changes.
+  Each of these 12 definitions counts once.
   The [maintenance tools](../configd#maintenance-previews) add 119 previews covering packages, storage, PF, ARP, VPN, SSH, accounts, data retention and DHCP.
   Local change previews also cover DNS, link events, pending assignments, diagnostic jobs, NetFlow,
   alias refreshes, shaping, CARP, HA synchronization, Unbound, Web GUI restart and trust stores.
@@ -167,8 +168,8 @@ WireGuard restart, IDS update, IDS reload and portal session restriction changes
 The two-argument route deletion definition has its own strict match and the same watchdog constraints.
 
 Of 366 baseline definitions, 366 have a handler. The 197 local entries include 43 service operations,
-4 reads, 5 offline reports, 134 CLI previews, 7 gateway operations, 3 private key generators and 1 portal conversion. 10 preview definitions also check live operations.
-These cover managed Unbound override removal, bridge, LAGG, VIP, router advertisements, loopback repair, WAN prefix changes, managed alias updates and WAN DNS and DHCP service changes.
+4 reads, 5 offline reports, 134 CLI previews, 7 gateway operations, 3 private key generators and 1 portal conversion. 12 preview definitions also check live operations.
+These cover managed Unbound override removal and local blocklist trials, bridge, LAGG, VIP, router advertisements, loopback repair, WAN prefix changes, managed alias updates and WAN DNS and DHCP service changes.
 The five [offline reports](native-reads.md#offline-action-reports) read a completed `firmware.audit`
 or summarize operator imports for `firmware.feed`, `system.ha.services_cached`,
 `interface.portprobe` and `interface.traceroute`. They do not initiate an audit, fetch a feed,

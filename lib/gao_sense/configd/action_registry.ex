@@ -229,7 +229,8 @@ defmodule GaoSense.Configd.ActionRegistry do
        do: :maintenance
 
   def trial_gate?(name),
-    do: name in ~w(dns.reload interface.bridge.configure interface.lagg.configure
+    do:
+      name in ~w(dns.reload unbound.dnsbl unbound.dnsblquick interface.bridge.configure interface.lagg.configure
     interface.vip.configure radvd.configure interface.newipv6 filter.refresh_aliases
     interface.loopback.configure plugins.configure.dns plugins.configure.dhcp)
 

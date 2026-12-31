@@ -202,6 +202,8 @@ test "${#generation}" -eq 64
 bundle=/var/db/gaosense-templates/$generation
 test "$(stat -f '%u:%Lp' "$bundle/dnsmasq")" = 0:600
 grep -qx 'dnsmasq_skip="YES"' "$bundle/dnsmasq"
+grep -qx 'hostwatch_enable="NO"' "$bundle/hostwatch"
+grep -qx 'suricata_enable="NO"' "$bundle/suricata"
 if "$template" apply 0 "$sha"; then exit 1; fi
 "$template" restore 1 0 | grep -qF '"active":null'
 "$template" history | grep -qF "$generation"
@@ -284,6 +286,18 @@ NTPQ
   mkdir /usr/local/opnsense/service/templates/OPNsense/Monit
   printf '%s\n' 'monitrc:/usr/local/etc/monitrc' 'rc.conf.d:/etc/rc.conf.d/monit' > /usr/local/opnsense/service/templates/OPNsense/Monit/+TARGETS
   echo 'filter f_local_filter { program("filterlog"); };' > /usr/local/opnsense/service/templates/OPNsense/Syslog/local/filter.conf
+  certs=/usr/local/md
+  test ! -e "$certs" && test ! -L "$certs" || exit 1
+  mkdir -p "$certs/domains/lab"
+  pem="$certs/domains/lab/pubcert.pem"
+  awk '/^-----BEGIN CERTIFICATE-----/{copy=1} copy{print} /^-----END CERTIFICATE-----/{exit}' "$HEX_CACERTS_PATH" > "$pem"
+  printf '%s\n' '[location]' 'base=/usr/local/md/domains' 'pattern=pubcert.pem' > /usr/local/etc/ssl/ext_sources/lab.conf
+  cert_id=$(md5 -q "$pem")
+  test "${#cert_id}" -eq 32
+  /usr/local/sbin/gaosense-filter system.trust.ext_sources opnsense | grep -qF "$cert_id"
+  rm "$pem"
+  rmdir "$certs/domains/lab" "$certs/domains" "$certs"
+  echo "Verified root-only external certificate compatibility ID"
   printf '%s\n' '[location]' 'base=/nonexistent' 'pattern=example' > /usr/local/etc/ssl/ext_sources/lab.conf
   echo '<ruleset><location url="https://example.invalid"/><files><file>lab.rules</file></files></ruleset>' > /usr/local/opnsense/scripts/suricata/metadata/rules/lab.xml
   echo 'MA-L,001122,"Example, Inc.",Example Street' > /usr/local/opnsense/contrib/ieee/oui.csv

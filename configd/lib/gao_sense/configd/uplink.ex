@@ -31,12 +31,12 @@ defmodule GaoSense.Configd.Uplink do
   end
 
   def new(nil), do: nil
-  def new(ctx), do: %{ctx: ctx, history: %{}, report: @disabled}
+  def new(ctx), do: %{ctx: ctx, history: %{}, report: @disabled, installed: false}
   def status(nil), do: @disabled
   def status(s), do: s.report
   defp grant(ctx), do: Path.join(ctx.dir, "enable-uplink.json")
   defp journal(ctx), do: Path.join(ctx.dir, "uplink-owned.json")
-  defp read(ctx), do: PrivateFiles.read(grant(ctx), ctx.uid, 2048)
+  defp read(ctx), do: PrivateFiles.read(grant(ctx), ctx.uid, 16_384)
 
   def tick(%{ctx: ctx} = s, allowed) do
     with :ok <- PrivateFiles.directory(ctx) do
@@ -80,7 +80,8 @@ defmodule GaoSense.Configd.Uplink do
       end
 
     sample = UplinkPolicy.sample(cfg, down, ctx.read)
-    next = UplinkPolicy.advance(last, sample)
+    next = UplinkPolicy.advance(last, sample, cfg)
+    report = UplinkPolicy.report(cfg, next)
     rule = UplinkPolicy.render(cfg, next.selected)
 
     valid = fn ->
@@ -91,11 +92,16 @@ defmodule GaoSense.Configd.Uplink do
     with {:ok, parent} <- parent(ctx),
          {:ok, actual} <- owned(ctx),
          true <- valid.(),
-         {:ok, sha} <- install(ctx, actual, parent, rule, next.selected, valid, last) do
+         {:ok, sha} <- install(ctx, actual, parent, rule, report.status, valid, last) do
       report =
-        Map.merge(sample, %{status: next.selected, checked_at: System.system_time(:second)})
+        Map.put(report, :checked_at, System.system_time(:second))
 
-      %{s | history: Map.merge(next, %{key: key, at: now, sha: sha}), report: report}
+      %{
+        s
+        | installed: true,
+          history: Map.merge(next, %{key: key, at: now, sha: sha, body: rule}),
+          report: report
+      }
     else
       {:error, :invalid_hooks} -> revoked(s)
       _ -> error(s)
@@ -112,7 +118,9 @@ defmodule GaoSense.Configd.Uplink do
       with :ok <- PrivateFiles.directory(ctx),
            {:ok, known} <- recorded(ctx) do
         if known == [] do
-          :ok
+          # Losing a journal does not establish that a previously
+          # installed pass disappeared. Never flush an unowned child.
+          if not s.installed or live(ctx) == {:ok, digest("")}, do: :ok, else: :unconfirmed
         else
           with {:ok, current} <- owned(ctx),
                {:ok, _} <- install(ctx, current, nil, @empty, :drain, fn -> true end, %{}),
@@ -180,29 +188,40 @@ defmodule GaoSense.Configd.Uplink do
          do: hash(rules)
   end
 
-  defp hash(output) do
-    case output |> FilterData.verbose() |> String.trim() do
-      "" ->
-        {:ok, digest("")}
+  # Hash the entire ordered ruleset. Only accept a dry run with one
+  # matching action per generated row, including an empty withdrawal.
+  defp hash(output, expected \\ nil) do
+    text = output |> FilterData.verbose() |> String.trim()
+    rows = String.split(text, "\n", trim: true)
+    true = length(rows) <= 16 and Enum.all?(rows, &String.starts_with?(&1, ["pass ", "block "]))
+    true = is_nil(expected) or actions(text) == actions(expected)
+    {:ok, digest(text)}
+  end
 
-      rule ->
-        true = not String.contains?(rule, "\n") and String.starts_with?(rule, ["pass ", "block "])
-        {:ok, digest(rule)}
-    end
+  defp actions(text) do
+    Regex.scan(~r/^(pass|block) /m, text, capture: :all_but_first)
   end
 
   defp pf(ctx, args), do: ctx.run.("/sbin/pfctl", args)
 
-  defp install(_ctx, current, _parent, _body, goal, _, %{selected: goal, sha: current}),
+  defp install(_ctx, current, _parent, body, _goal, _, %{body: body, sha: current}),
     do: {:ok, current}
 
   defp install(ctx, current, parent, body, goal, valid, _last) do
     PrivateFiles.temporary(ctx.dir, body, fn file ->
       with {:ok, output} <- pf(ctx, @base ++ ["-o", "none", "-nvf", file]),
-           {:ok, want} <- hash(output),
+           {:ok, want} <- hash(output, body),
            true <- if(goal == :drain, do: want == digest(""), else: want != digest("")) do
         if current == want do
-          {:ok, want}
+          # A recovery may find a completed filter swap but an unfinished
+          # journal. Retire the old digest before publishing the selection.
+          with true <- valid.(),
+               true <- is_nil(parent) or parent(ctx) == {:ok, parent},
+               {:ok, ^current} <- owned(ctx) do
+            confirm(ctx, want)
+          else
+            _ -> {:error, :drift}
+          end
         else
           # A process death or a lost command reply may leave either state.
           # Record both *after* proving ownership and before invoking pfctl.
@@ -210,7 +229,7 @@ defmodule GaoSense.Configd.Uplink do
             with {:ok, ^current} <- owned(ctx),
                  true <- is_nil(parent) or parent(ctx) == {:ok, parent},
                  true <- valid.(),
-                 {:ok, ^body} <- PrivateFiles.read(file, ctx.uid, 1024),
+                 {:ok, ^body} <- PrivateFiles.read(file, ctx.uid, 16_384),
                  :ok <- PrivateFiles.replace(journal(ctx), JSON.encode!([1, current, want])),
                  true <- valid.(),
                  true <- is_nil(parent) or parent(ctx) == {:ok, parent},
@@ -218,15 +237,8 @@ defmodule GaoSense.Configd.Uplink do
               _ = pf(ctx, @base ++ ["-o", "none", "-f", file])
 
               case live(ctx) do
-                {:ok, ^want} ->
-                  # After verification only this generation is ours.
-                  case PrivateFiles.replace(journal(ctx), JSON.encode!([1, want, want])) do
-                    :ok -> {:ok, want}
-                    _ -> {:error, :unconfirmed}
-                  end
-
-                _ ->
-                  {:error, :unconfirmed}
+                {:ok, ^want} -> confirm(ctx, want)
+                _ -> {:error, :unconfirmed}
               end
             else
               _ -> {:error, :drift}
@@ -237,5 +249,12 @@ defmodule GaoSense.Configd.Uplink do
         _ -> {:error, :invalid_policy}
       end
     end)
+  end
+
+  defp confirm(ctx, want) do
+    case PrivateFiles.replace(journal(ctx), JSON.encode!([1, want, want])) do
+      :ok -> {:ok, want}
+      _ -> {:error, :unconfirmed}
+    end
   end
 end

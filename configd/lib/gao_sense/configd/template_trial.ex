@@ -6,6 +6,7 @@ defmodule GaoSense.Configd.TemplateTrial do
   """
   alias GaoSense.Configd.{
     Actions,
+    DNSPolicy,
     Import,
     LiveCommand,
     NetworkConfig,
@@ -27,13 +28,16 @@ defmodule GaoSense.Configd.TemplateTrial do
 
   @invalid {:error, :invalid_parameters}
   @withdraw "unbound-withdraw"
+  @blocks DNSPolicy.groups()
   @empty digest("")
 
   def prepare(%{profiles: %{live: _}, audit: audit} = s, group)
       when not is_nil(audit) and byte_size(group) in 1..32 do
-    names = if group == @withdraw, do: ["unbound"], else: String.split(group, ",")
+    names = ProfileGroups.services(group)
 
-    with true <- ProfileGroups.bundle?(names) and (group != @withdraw or s.origin == :web),
+    with true <-
+           ProfileGroups.bundle?(names) and
+             (not ProfileGroups.web_only?(group) or s.origin == :web),
          {:ok, catalog} <- catalog(s, names, group),
          {:ok, xml} <- NetworkConfig.snapshot(s.source),
          {:ok, plans} <- plans(s.profiles, names, group, xml),
@@ -50,9 +54,11 @@ defmodule GaoSense.Configd.TemplateTrial do
       }
 
       op =
-        if group == @withdraw,
-          do: Map.put(op, "retained_draft", digest(hd(plans).retained_draft)),
-          else: op
+        cond do
+          group == @withdraw -> Map.put(op, "retained_draft", digest(hd(plans).retained_draft))
+          group in @blocks -> Map.put(op, "blocklist", group)
+          true -> op
+        end
 
       sha = hash({:template_v1, revision, op, Enum.map(plans, & &1.review)})
       profiles = for p <- plans, do: %{service: p.sub.name, previous: p.old, content: p.new}
@@ -70,6 +76,10 @@ defmodule GaoSense.Configd.TemplateTrial do
   def prepare(_, _), do: {:error, :denied}
 
   defp plans(store, ["unbound"], @withdraw, xml), do: ProfileDeploy.withdraw_unbound(store, xml)
+
+  defp plans(store, ["unbound"], mode, xml) when mode in @blocks,
+    do: ProfileDeploy.blocklist_prepare(store, xml, mode)
+
   defp plans(store, names, _, xml), do: ProfileDeploy.bundle_prepare(store, names, xml, xml)
 
   def reviewed(s, group, sha) do
@@ -117,6 +127,13 @@ defmodule GaoSense.Configd.TemplateTrial do
     end
   end
 
+  defp grant(s, mode) when mode in @blocks do
+    with {:ok, template} <- grant(s, "unbound"),
+         {:ok, blocklist} <- marker(s, "enable-dns-blocklist", "dns-blocklist-v1\n") do
+      {:ok, {template, blocklist}}
+    end
+  end
+
   defp grant(s, _), do: marker(s, "enable-template-web", "template-web-v1\n")
 
   defp marker(%{path: journal, profiles: %{uid: uid}}, name, expected) do
@@ -137,7 +154,7 @@ defmodule GaoSense.Configd.TemplateTrial do
   defp marker(_, _, _), do: {:error, :denied}
 
   defp permitted?(%{template_grant: nil, record: %{pending: op}}),
-    do: not Map.has_key?(op, "retained_draft")
+    do: not ProfileGroups.web_only?(group(op))
 
   defp permitted?(s), do: grant(s, group(s.record.pending)) == {:ok, s.template_grant}
 
@@ -146,6 +163,11 @@ defmodule GaoSense.Configd.TemplateTrial do
 
   def validate(%{"publishing" => true} = op),
     do: validate(Map.delete(op, "publishing"))
+
+  def validate(%{"blocklist" => mode, "profiles" => [["unbound", old, _]]} = op)
+      when mode in @blocks and old != @empty and map_size(op) == 6 do
+    validate(Map.delete(op, "blocklist"))
+  end
 
   def validate(
         %{
@@ -191,20 +213,28 @@ defmodule GaoSense.Configd.TemplateTrial do
 
   defp names(op), do: Enum.map(op["profiles"], &hd/1)
   defp group(%{"retained_draft" => _}), do: @withdraw
+  defp group(%{"blocklist" => mode}), do: mode
   defp group(op), do: Enum.join(names(op), ",")
   def target(%{"retained_draft" => _}), do: "unbound.withdraw"
+  def target(%{"blocklist" => mode}), do: DNSPolicy.action(mode)
   def target(op), do: Enum.join(names(op), ".")
 
   defp catalog(s, names, group) do
     required = names |> Enum.flat_map(&Map.fetch!(@contracts, &1)) |> Enum.uniq()
 
-    required = if group == @withdraw, do: ["dns.reload" | required], else: required
+    required =
+      cond do
+        group == @withdraw -> ["dns.reload" | required]
+        group in @blocks -> [DNSPolicy.action(group) | required]
+        true -> required
+      end
 
     with {:ok, defs} <- Import.inventory(s.directory),
          :partial <- Actions.mode("template.reload", defs["template.reload"]),
          true <-
            Enum.all?(required, fn
-             action when action in ~w(radvd.configure dns.reload) ->
+             action
+             when action in ~w(radvd.configure dns.reload unbound.dnsbl unbound.dnsblquick) ->
                Actions.mode(action, defs[action]) == :local
 
              action ->

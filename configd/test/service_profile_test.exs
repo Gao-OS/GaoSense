@@ -27,6 +27,46 @@ defmodule GaoSense.Configd.ServiceProfileTest do
 
   defp render(service, params, xml \\ @xml), do: ServiceProfile.render(service, params, xml)
 
+  test "local DNS blocks are canonical, disjoint and cannot shadow a gateway or override" do
+    record = %{"domain" => "printer.lan.test", "address" => "192.168.1.22", "ttl" => "60"}
+
+    profile = %{
+      "hosts" => [record],
+      "forwards" => [%{"domain" => "corp.test", "address" => "192.168.1.22"}]
+    }
+
+    render = fn names ->
+      ServiceProfile.render(
+        "unbound",
+        Map.put(profile, "blocked", Enum.map(names, &%{"domain" => &1})),
+        @xml
+      )
+    end
+
+    assert {:ok, a} = render.(["Z.ads.test.", "a.ads.test"])
+    assert {:ok, ^a} = render.(["a.ads.test", "z.ads.test"])
+    assert a.content =~ ~s(local-zone: "a.ads.test." always_nxdomain)
+    assert {:ok, prev} = ServiceProfile.render("unbound", profile, @xml)
+    assert {:ok, ^prev} = render.([])
+
+    for bad <- [
+          ["foo"],
+          ["router.example.test"],
+          ["printer.lan.test"],
+          ["lan.test"],
+          ["bad.corp.test"],
+          ["evil.local"],
+          ["x.localhost"],
+          ["home.arpa"],
+          ["bad.test", "BAD.test."],
+          ["bad.test", "more.bad.test"],
+          ["x.test\nserver:"],
+          Enum.map(1..17, &"ads#{&1}.test")
+        ] do
+      assert {:error, :invalid_parameters} = render.(bad)
+    end
+  end
+
   test "Unbound renders a single absolute local A record" do
     assert {:ok, %{service: "unbound", content: content}} = render("unbound", @host)
 

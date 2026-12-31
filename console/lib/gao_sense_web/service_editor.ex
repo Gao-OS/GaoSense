@@ -148,6 +148,11 @@ defmodule GaoSenseWeb.ServiceEditor do
       {"Domain overrides", "override",
        "Forward all queries for this domain to the specified resolver."}
 
+  defp labels("blocked"),
+    do:
+      {"Blocked domains", "block",
+       "Each domain includes its subdomains. Start with a deployed profile, change only this list and save the draft. Use Service trials to try it."}
+
   defp labels("pools"),
     do: {"Address pools", "pool", "Choose unused ranges on this interface’s static IPv4 subnet."}
 
@@ -178,6 +183,8 @@ defmodule GaoSenseWeb.ServiceEditor do
       {"domain", "Domain", 254, "corp.example.org"},
       {"address", "Resolver IPv4 or IPv6", 39, "2001:db8::53"}
     ]
+
+  defp inputs("blocked"), do: [{"domain", "Domain to block", 254, "ads.example.test"}]
 
   defp inputs("pools"),
     do: [

@@ -647,6 +647,19 @@ template_trials() (
         test "$(sha256 -q "$xml")" = "$before"
     done
     step "Verified live EEx timeout rollback and confirmed DNS change"
+
+    step "Checking isolated Unbound blocklist trials"
+    blocks=/var/run/gaosense-gateway/enable-dns-blocklist
+    test ! -e "$blocks" && test ! -L "$blocks" || exit 1
+    printf '%s\n' template-web-v1 > "$grant"
+    cat "$operator" "$secret" | client _gaosense blocks-disabled
+    printf '%s\n' dns-blocklist-v1 > "$blocks"
+    cat "$operator" "$secret" | client _gaosense blocks-cancel
+    rm "$blocks" "$grant"
+    check_dual_dns 192.168.1.11
+    test ! -e "$root/transaction.json"
+    test "$(sha256 -q "$xml")" = "$before"
+    step "Verified single and full local DNS blocks, NXDOMAIN and rollback"
 )
 deploy_kea() {
     step "Preparing independent DHCPv4 on the disposable LAN"

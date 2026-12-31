@@ -455,10 +455,10 @@ API remains available for existing callers.
 
 `template.list` enumerates installed modules and counts distinct target
 sources. The browser exposes the inventory only. The socket also supports
-`template.reload` and `template.cleanup` for one of eight compiled namespaces,
-a comma-separated subset or all ten rc previews with the literal selector `OPNsense.*`.
+`template.reload` and `template.cleanup` for one of ten compiled namespaces,
+a comma-separated subset or all twelve rc previews with the literal selector `OPNsense.*`.
 Netflow includes the capture and both collection files. The separate root command
-`gaosense-template` publishes and restores ten files together in a private,
+`gaosense-template` publishes and restores twelve files together in a private,
 versioned directory. It leaves live rc files and services untouched.
 For timed deployment of compiled service profiles, use
 `gaosense-gateway template_plan` and `template_trial` as root.
@@ -487,7 +487,7 @@ The private import file includes the XML digest to bind report samples to the im
 
 During import the full tree and command metadata stay in the one-shot reader. The exported
 fields are the import time, hostname, domain, top-level section count, interface
-IDs, devices, enabled flags, eight template conditions, action names,
+IDs, devices, enabled flags, eight template conditions, validated IDS and Hostdiscovery options, action names,
 normalized types, presence of a `%s` parameter and the support level. Absent or ambiguous identity fields
 produce null. No generic XML accessor is exposed over the socket.
 

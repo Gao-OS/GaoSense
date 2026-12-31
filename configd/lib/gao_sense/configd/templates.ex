@@ -1,17 +1,19 @@
 defmodule GaoSense.Configd.Templates do
   @moduledoc """
-  Compile rc.conf.d snippets into the release. Only boolean conditions from
-  the XML enter EEx. The socket stages private previews. The separately
+  Compile rc.conf.d snippets into the release. EEx only receives validated
+  fields from the XML. The socket stages private previews. The separately
   locked local operator can publish a whole private bundle.
   """
   require EEx
   import Bitwise, only: [band: 2]
-  alias GaoSense.Configd.{Catalog, Config, PrivateFiles, TemplateInventory}
+  alias GaoSense.Configd.{Catalog, Config, PrivateFiles, RcTemplates, TemplateInventory}
 
   @source Path.expand("../../../priv/templates", __DIR__)
   @targets %{
     "OPNsense/Captiveportal" => "captiveportal",
     "OPNsense/Dnsmasq" => "dnsmasq",
+    "OPNsense/Hostdiscovery" => "hostwatch",
+    "OPNsense/IDS" => "suricata",
     "OPNsense/IPFW" => "ipfw",
     "OPNsense/Kea" => "kea",
     "OPNsense/Monit" => "monit",
@@ -23,6 +25,8 @@ defmodule GaoSense.Configd.Templates do
   @aliases Map.new(@names, fn path -> {String.replace(path, "/", "."), path} end)
   @files Enum.sort(["flowd", "flowd_aggregate" | Map.values(@targets)])
   def files, do: @files
+  # The old generation fingerprint still authenticates the exact ten files.
+  def generation?(names), do: names == @files or names == @files -- ~w(hostwatch suricata)
 
   EEx.function_from_file(:defp, :captiveportal, Path.join(@source, "captiveportal.eex"), [
     :enabled
@@ -117,19 +121,41 @@ defmodule GaoSense.Configd.Templates do
     with %{templates: flags} when is_map(flags) <- config,
          true <- Enum.all?(Catalog.template_keys(), &is_boolean(flags[&1])) do
       setup = kea_setup?()
-      {:ok, for({file, key} <- targets, do: {file, {:ok, render(key, flags, setup)}})}
+
+      render = fn
+        key when key in ["hostwatch", "suricata"] ->
+          RcTemplates.render(key, config.rc_options, setup)
+
+        key ->
+          render(key, flags, setup)
+      end
+
+      {:ok, for({file, key} <- targets, do: {file, {:ok, render.(key)}})}
     else
       _ -> {:error, :unavailable}
     end
+  rescue
+    _ -> {:error, :unavailable}
   end
 
-  # The 26.7 release used pluginctl. The pinned newer tree installs setup.sh.
+  # The 26.7 layout uses pluginctl and daemonized Suricata. The pinned
+  # newer tree installs setup.sh and enables rc_supervise for Suricata.
   # Only test the presence of the fixed path, never read or run the script.
   defp kea_setup?, do: File.regular?("/usr/local/opnsense/scripts/kea/setup.sh")
 
   def bundle(tree, setup \\ kea_setup?()) when is_boolean(setup) do
     flags = inputs(tree)
-    for name <- @files, do: [name, render(name, flags, setup)]
+    options = RcTemplates.inputs(tree, :operator)
+
+    for name <- @files do
+      case name do
+        key when key in ["hostwatch", "suricata"] ->
+          [key, RcTemplates.render(key, options, setup, tree)]
+
+        _ ->
+          [name, render(name, flags, setup)]
+      end
+    end
   end
 
   defp render("captiveportal", flags, _), do: captiveportal(flags.captiveportal)
