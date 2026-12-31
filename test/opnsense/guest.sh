@@ -659,7 +659,7 @@ template_trials() (
     check_dual_dns 192.168.1.11
     test ! -e "$root/transaction.json"
     test "$(sha256 -q "$xml")" = "$before"
-    step "Verified single and full local DNS blocks, NXDOMAIN and rollback"
+    step "Verified NXDOMAIN and rollback for single and full DNS blocklist trials"
 )
 deploy_kea() {
     step "Preparing independent DHCPv4 on the disposable LAN"

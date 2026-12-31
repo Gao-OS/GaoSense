@@ -109,6 +109,7 @@ def guest(vm, phase, directory, kvm, links=None):
             f"/bin/sh /tmp/gslab/guest.sh {phase} {accel} || {{ echo; echo GS-ERROR; }}'\r")
     until = time.monotonic() + (680 if kvm else 1750)
     armed = False
+    checked_blocks = False
     while True:
         result = vm.expect([r"\nGS-STEP ([a-zA-Z0-9._ /-]{1,120})\r*\n",
                             rf"\nGS-DONE {phase}\r*\n", r"\nGS-ERROR\r*\n"],
@@ -119,6 +120,8 @@ def guest(vm, phase, directory, kvm, links=None):
             client = re.fullmatch(r"DHCP client on vtnet([01])(?: remaining ([0-9]+))?", label)
             if label == "Unconfirmed LAN alias present for power cut":
                 armed = True
+            if label == "Verified NXDOMAIN and rollback for single and full DNS blocklist trials":
+                checked_blocks = True
             if links and label in ("WAN exchange b", "WAN exchange c", "WAN exchange ab01"):
                 try:
                     links.exchange(vm, label.split()[-1])
@@ -143,6 +146,8 @@ def guest(vm, phase, directory, kvm, links=None):
         elif result == 1:
             if phase == "first" and not armed:
                 raise RuntimeError("missing power loss checkpoint")
+            if phase == "second" and not checked_blocks:
+                raise RuntimeError("missing DNS blocklist rollback checkpoint")
             vm.expect(r"#\s", timeout=30)
             return
         else:
