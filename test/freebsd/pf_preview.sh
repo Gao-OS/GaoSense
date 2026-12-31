@@ -89,24 +89,32 @@ jexec "$gw" /sbin/pfctl -e
 connect_from 192.168.1.2
 if connect_from 192.0.2.2; then exit 1; fi
 connect_from 192.168.1.2
-# Hold one connection open across the preview. There is no other client
-# capable of opening an established session in this isolated network.
-jexec "$lan" nc -4 -d -n -w 15 -s 192.168.1.2 192.168.1.1 443 >/dev/null &
+# Track only the long-lived socket. The preceding short connections may
+# still be visible while PF processes their last FINs on a busy guest.
+jexec "$lan" nc -4 -d -n -w 60 -p 24024 -s 192.168.1.2 192.168.1.1 443 >/dev/null &
 peer_pid=$!
 established() {
-    jexec "$gw" /sbin/pfctl -s states | grep -F 'ESTABLISHED:ESTABLISHED'
+    jexec "$gw" /sbin/pfctl -P -s states |
+        grep -F '192.168.1.2:24024 ' | grep -F 'ESTABLISHED:ESTABLISHED'
+}
+session_error() {
+    echo "Isolated TCP preservation check failed: $1" >&2
+    jexec "$gw" /sbin/pfctl -P -s states >&2 || true
+    exit 1
 }
 tries=0
 until session=$(established); do
+    kill -0 "$peer_pid" || session_error "client exited before preview"
     tries=$((tries + 1))
-    test "$tries" -lt 25
+    test "$tries" -lt 100 || session_error "no established connection"
     sleep 0.1
 done
-impact=$(jexec "$gw" /usr/local/sbin/gaosense-filter filter.flush.states)
-printf '%s\n' "$impact" | grep -qF '"preview":true'
-printf '%s\n' "$impact" | grep -Eq '"affected":[1-9][0-9]*'
-test "$session" = "$(established)"
-kill -TERM "$peer_pid"
+impact=$(jexec "$gw" /usr/local/sbin/gaosense-filter filter.flush.states) ||
+    session_error "preview command failed"
+printf '%s\n' "$impact" | grep -qF '"preview":true' || session_error "missing preview flag"
+printf '%s\n' "$impact" | grep -Eq '"affected":[1-9][0-9]*' || session_error "no affected state"
+test "$session" = "$(established)" || session_error "established connection changed"
+kill -TERM "$peer_pid" || session_error "client exited during preview"
 wait "$peer_pid" || true
 echo "Verified PF impact preview preserves the established TCP session"
 jexec "$gw" /sbin/pfctl -d
