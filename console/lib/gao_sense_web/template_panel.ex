@@ -11,7 +11,8 @@ defmodule GaoSenseWeb.TemplatePanel do
       assign(assigns,
         running: TemplatePlan.running?(assigns.plan),
         withdraw: assigns.group == "unbound-withdraw",
-        reservations: assigns.group == KeaReservations.group(),
+        reservations: assigns.group in KeaReservations.groups(),
+        ipv6: assigns.group == KeaReservations.group("kea6"),
         blocklist: not is_nil(DNSPolicy.action(assigns.group))
       )
 
@@ -68,7 +69,7 @@ defmodule GaoSenseWeb.TemplatePanel do
               Your saved draft stays available.
             </p>
             <p :if={@reservations} class="plan-error">
-              Kea will restart on this subnet. Verify each MAC address, reserved IP and hostname.
+              Kea will restart on this subnet. Verify each {if @ipv6, do: "DUID", else: "MAC address"}, reserved IP and hostname.
               A conflicting active lease prevents confirmation.
             </p>
             <p :if={@blocklist} class="plan-error">
@@ -90,7 +91,7 @@ defmodule GaoSenseWeb.TemplatePanel do
           <% end %>
         <% else %>
           <p :if={@reservations}>
-            Change only static bindings on the running Kea DHCPv4 service.
+            Change only static bindings on the running Kea {if @ipv6, do: "DHCPv6", else: "DHCPv4"} service.
             Leave pools, lease time and DNS unchanged. The gateway requires a separate reservation grant.
           </p>
           <p :if={@withdraw}>Review the active Unbound overrides before removing them.
@@ -148,7 +149,7 @@ defmodule GaoSenseWeb.TemplatePanel do
         <p>Review SHA-256 <code>{@plan.digest}</code></p>
         <div :for={{name, change} <- @plan.profiles}>
           <h3>{group_label(@profiles, name)}</h3>
-          <.bindings :if={@reservations} change={change} />
+          <.bindings :if={@reservations} service={name} change={change} />
           <ServiceRecords.comparison id={"template-diff-#{name}"} service={name} change={change} />
         </div>
       </section>
@@ -157,13 +158,13 @@ defmodule GaoSenseWeb.TemplatePanel do
   end
 
   defp bindings(assigns) do
-    rows = KeaReservations.edits(assigns.change.previous, assigns.change.content)
+    rows = KeaReservations.edits(assigns.change.previous, assigns.change.content, assigns.service)
     assigns = assign(assigns, :rows, rows)
 
     ~H"""
     <dl aria-label="Changed reservations">
       <div :for={row <- @rows} class="plan-row">
-        <dt><code>{row.mac}</code></dt>
+        <dt><code>{row[:mac] || row[:duid]}</code></dt>
         <dd :if={row.old}>Before · {row.old.ip} · {row.old.host}</dd>
         <dd :if={row.new}>After · {row.new.ip} · {row.new.host}</dd>
       </div>
@@ -171,6 +172,7 @@ defmodule GaoSenseWeb.TemplatePanel do
     """
   end
 
+  defp group_label(_, "kea6-reservations"), do: "Edit Kea IPv6 reservations"
   defp group_label(_, "kea-reservations"), do: "Edit Kea IPv4 reservations"
   defp group_label(_, "unbound-quick"), do: "Change one DNS block"
   defp group_label(_, "unbound-blocklist"), do: "Replace DNS blocklist"

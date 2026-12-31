@@ -191,6 +191,25 @@ defmodule GaoSense.Configd.ActionRegistry do
                  })
                end)
 
+  # Grant eligibility is shared by the edit listener and the console.
+  # Ordinary service discovery never grants mutation authority.
+  @extra_web %{
+    "cron" => ~w(restart),
+    "netflow.aggregate" => ~w(start restart stop),
+    "syslog" => ~w(start restart reload)
+  }
+  @web_services for(
+                  {name, {_, verbs}} <- @services,
+                  name != "unbound",
+                  into: %{},
+                  do: {name, verbs -- ["status"]}
+                )
+                |> Map.merge(@extra_web)
+  @grants for {name, verbs} <- @extra_web, verb <- verbs, do: name <> "." <> verb
+
+  def web_services, do: @web_services
+  def web_service?(name, verb), do: verb in Map.get(@web_services, name, [])
+  def web_grants, do: @grants
   def services, do: @services
   def names, do: Map.keys(@definitions) |> Enum.sort()
   def lookup(name), do: Map.get(@definitions, name)
@@ -205,8 +224,8 @@ defmodule GaoSense.Configd.ActionRegistry do
     end
   end
 
-  defp local_handler(h) when h in [:service, :operator_service], do: :services
-  defp local_handler(h) when h in [:keygen, :transform, :offline], do: h
+  defp local_handler(h) when h in [:service, :operator_service, :ssh_service], do: :services
+  defp local_handler(h) when h in [:keygen, :transform], do: h
   defp local_handler(:gateway), do: :gateway
   defp local_handler(:network_preview), do: :network
 

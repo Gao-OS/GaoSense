@@ -55,15 +55,23 @@ All screenshots use sample data.
 
 ## OPNsense compatibility
 
-Version 0.25.0 adds [Kea reservation trials](docs/templates.md) with a
-separate grant, lease conflict checks and a 60-second rollback window.
+Version 0.26.0 extends [Kea reservation trials](docs/templates.md#editing-kea-ipv6-reservations)
+to DHCPv6 addresses. The gateway can persist up to 16 [packet tests](docs/firewall-analysis.md)
+and check them again before applying and confirming a firewall change.
+A local administrator can grant seven extra [service actions](opnsense/sysutils/gaosense#service-approvals-and-audit)
+individually. OpenSSH controls require a local grant for one verb and the
+reviewed configuration digest. Four [offline reports](docs/native-reads.md#offline-action-reports)
+now have a separate publication path.
+The extended [routing tests](docs/uplink-routing.md) exercise four links and eight groups.
+
+Kea reservation trials require a separate grant and check for lease conflicts.
+Unconfirmed changes roll back after 60 seconds.
 After initial deployment, review binding changes separately from pool and
 other DHCP settings. The [firewall editor](docs/firewall-analysis.md#replaying-packet-tests)
 can replay up to 16 packet tests against a draft. The WAN panel now explains
 each group's current selection and shows the path for every rule.
 
-Five more actions are readable from Configd. Review the last completed
-firmware audit count and opt in to [operator reports](docs/native-reads.md#operator-selected-reports)
+Use Configd to review the last completed firmware audit count and opt in to [operator reports](docs/native-reads.md#operator-selected-reports)
 for group membership counts, capture statistics, DNS and blocklist results.
 Private EEx generations now include Kea and Flowd configuration files.
 Rerun `gaosense-import` after upgrading and republish reports in use.
@@ -177,14 +185,14 @@ See the [native read contracts](docs/native-reads.md) for the data sources and l
 
 | [Pinned baseline](docs/action-migration.md) | Count | Scope |
 | --- | ---: | --- |
-| Native | 171 | Includes system alerts, safe action environment values, bounded CPU and traffic streams, installed template inventory, 55 standard reports and one optional [operator-published traffic report](opnsense/sysutils/gaosense#operator-published-reports) and three firmware cache reads. Also covers lease, IDS, NetFlow and PF data, firmware metadata, NTP and RRD reads, IDS rulesets, SSH algorithm inventory, diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
+| Native | 175 | Includes system alerts, safe action environment values, bounded CPU and traffic streams, installed template inventory, 59 report-backed reads and one optional [operator-published traffic report](opnsense/sysutils/gaosense#operator-published-reports) and three firmware cache reads. Also covers lease, IDS, NetFlow and PF data, firmware metadata, NTP and RRD reads, IDS rulesets, SSH algorithm inventory, diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
 | Partial | 3 | Trust sources, template reload and cleanup |
-| Local CLI | 192 | 43 service operations, 4 offline reports, 134 previews, 7 gateway operations, 3 private key staging actions and 1 portal template conversion |
+| Local CLI | 188 | 46 service operations, 131 previews, 7 gateway operations, 3 private key staging actions and 1 portal template conversion |
 | Catalog only | 0 | Unrecognized or modified definitions still default to catalog only |
 
 All 366 baseline names now have a handler. This includes five
 [offline reports](docs/native-reads.md#offline-action-reports) that consume
-existing results. The 134 local previews show impact without applying
+existing results. The 131 local previews show impact without applying
 changes. Twelve also gate selected live operations
 through the watchdog. Coverage includes partial implementations and previews. Local CLI counts privileged
 operations, including the subset also available through Web approvals.
@@ -192,7 +200,7 @@ CI checks all 366 definitions and the [migration report](docs/action-migration.m
 A [separate check](test/release_actions.exs) compares the [26.7 core tag](https://github.com/opnsense/core/tree/821598263289e177b40971600f06f5a91d9faef3/src/opnsense/service/conf/actions.d).
 Its inventory includes 352 entries in `actions.d` and seven in the parent
 `actions_service.conf`. Of those 359 definitions, 352 match handlers
-(165 native, 3 partial, 184 local). Fourteen registered names are absent from that release.
+(168 native, 3 partial, 181 local). Fourteen registered names are absent from that release.
 Installed plugins and updates can change the on-device totals. The boot lab
 prints aggregate counts from the installed files.
 The [local operator tools](opnsense/sysutils/gaosense#local-operator-commands)

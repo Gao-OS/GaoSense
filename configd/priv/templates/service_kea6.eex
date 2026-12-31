@@ -10,6 +10,9 @@
       "subnet": "<%= pool.network %>/64",
       "pools": [{"pool": "<%= pool.first %> - <%= pool.last %>"}],
       "pd-pools": <%= JSON.encode!(pool.delegation) %>,
+<%= if pool.reservations != [] do %>
+      "reservations": <%= JSON.encode!(pool.reservations) %>,
+<% end %>
       "option-data": [{"name": "dns-servers", "data": "<%= pool.dns %>"}]
     }]
   }

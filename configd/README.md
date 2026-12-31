@@ -39,7 +39,7 @@ kernel data or legacy output compatibility.
 | `interface.show.sockets`, `interface.dump.sockstat` | Per-row protocol, state and queue telemetry for visible kernel sockets or descriptors. Peer addresses, ports and processes are omitted. |
 | `interface.settings.gen_duid` | Generate four DUID forms using an unambiguous ARP match or a local MAC on a miss. No client file is installed. |
 | `services.list` | Independent of import. Discover installed programs from the fixed registry. Operations describe capabilities, subject to definition checks. |
-| `*.status` for eight [registered names](../docs/action-migration.md#native-171) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
+| `*.status` for eight [registered names](../docs/action-migration.md#native-175) | Fixed rc.d status read. Missing processes under restricted visibility can return unknown. |
 | `captiveportal.status`, `ipsec.status`, `netflow.aggregate.status`, `radvd.status`, `unbound.status` | Check the service PID and kernel process name. Missing processes under restricted visibility return unknown. The listener never opens Unbound's control channel. |
 | `ntpd.status`, `health.fetch NAME`, `ids.list.alertlogs` | Numeric NTP peer view, an hour of RRD averages for one exact report name, or file sizes and timestamps for Suricata alert logs. No alert contents. |
 | `firmware.local`, `firmware.health` | Local package metadata, or installed core version comparison and package locks. No update or integrity scan. |
@@ -55,7 +55,7 @@ kernel data or legacy output compatibility.
 | `firmware.license PACKAGE` | Up to 16 readable installed license files from the package metadata. No online lookups. |
 | `firmware.remote [PACKAGE]`, `firmware.tiers [PACKAGE]` | Cached package versions and origins or numeric tier annotations. Select one exact package on large repositories. No update or mirror access. |
 | `firmware.check`, `firmware.connection`, `firmware.probe` | Use retained firmware state. No network check or mirror access. |
-| [Published reports](lib/gao_sense/configd/published.ex) | 55 [report actions](../docs/action-migration.md#optional-report-snapshots) from a root export or the [optional gateway sampler](#report-sampler). Check `sampled_at` (Unix milliseconds) and `origin`. Samples expire after 30 seconds, except `policy` at five minutes. See [operator instructions](../opnsense/sysutils/gaosense#operator-published-reports). |
+| [Published reports](lib/gao_sense/configd/published.ex) | 59 [report actions](../docs/action-migration.md#optional-report-snapshots) from a root export or the [optional gateway sampler](#report-sampler). Check `sampled_at` (Unix milliseconds) and `origin`. Most samples expire after 30 seconds. Policy data lasts five minutes. Archived results last 5 to 1,800 seconds. See [operator instructions](../opnsense/sysutils/gaosense#operator-published-reports). |
 | [Passive reports](lib/gao_sense/configd/passive.ex) | Twenty local reads also run under Configd. Kea uses readable memfile CSVs, never the control socket. Dnsmasq returns only expiry and address. Job, NAT, PF, IDS, portal and NetFlow summaries require access under the daemon UID. A private or missing source returns unavailable. Keep the original permissions. |
 | `health.list`, `system.list.nameservers` | Installed RRD names and topics or numeric resolver addresses from resolv.conf. No report data, gateway mapping or search domains. |
 | `zfs.snapshot.supported`, `system.sensors` | Root filesystem ZFS support or sorted temperature sensor names. Also available through the operator CLI. |
@@ -77,7 +77,8 @@ three-second timeout and a 64 KiB output limit.
 
 Of five [offline reports](../docs/native-reads.md#offline-action-reports),
 the ordinary listener can read the count from a completed firmware audit.
-Only the CLI can read the four short-lived operator imports. These actions never contact a peer or accept destinations.
+Root can share four more bounded summaries with `gaosense-filter publish-report ACTION` on standard input.
+The private `cache-report` command still shares nothing. These actions never contact a peer or accept destinations.
 
 ### Service changes
 
@@ -107,11 +108,11 @@ The watchdog only accepts its own typed IPv4 operation. The 26.7
 `filter.list.non_mvc_rules` query returns a labeled legacy XML subset
 without running PHP plugins.
 
-The [local-only](../lib/gao_sense/configd/reconcile_registry.ex) and
+The [operator](../lib/gao_sense/configd/reconcile_registry.ex) and
 [maintenance](../lib/gao_sense/configd/maintenance_registry.ex) registries add the following operations to `gaosense-service SERVICE OPERATION`.
-They use already generated service files. The watchdog denies these
-verbs to Web callers even with valid operator credentials. A successful restart
-can still interrupt clients.
+They use already generated service files. These verbs are local by default.
+Only the [seven listed operations](../opnsense/sysutils/gaosense#service-approvals-and-audit)
+can also be granted individually on the edit socket. A successful restart can interrupt clients.
 
 | Service | Local operations | Verification |
 | --- | --- | --- |
@@ -121,6 +122,11 @@ can still interrupt clients.
 | `netflow.aggregate` | start, restart, stop | `flowd_aggregate` rc.d status after allowing the aggregator to fork |
 | `syslog` | start, restart, reload, stop | `syslog-ng` rc.d status |
 | `radvd` | start, restart, stop | Validate `/var/etc/radvd.conf` before start or restart. Check process identity against the root-owned PID file. |
+
+The three OpenSSH operations use a separate [local adapter](lib/gao_sense/configd/open_ssh.ex).
+A matching imported definition or Web password cannot authorize them. Use a recovery
+console and follow the [local grant procedure](../opnsense/sysutils/gaosense#local-openssh-control).
+Inspect the outcome before retrying an interrupted restart. The operation can leave the listener stopped.
 
 ### Local diagnostic reads
 
@@ -206,7 +212,7 @@ fields. Import the appliance configuration first. Create a regular file at
 for example `gateways` and `bpf` on separate lines. Start or restart the gateway.
 The parent directory must be root-owned and only writable by root. Invalid,
 duplicate or unknown groups, links and unsafe permissions disable sampling.
-Listing any manual group (`traffic`, `capture`, `dns`, `dnsbl`) disables sampling. A root
+Listing any manual group (`traffic`, `capture`, `dns`, `dnsbl`, `feed`, `ha`, `probe`, `trace`) disables sampling. A root
 operator must run `gaosense-filter publish-traffic LIST` separately for
 each host rate report. This makes numeric host addresses and rates visible
 to the service accounts. The sampler cannot start packet collection.
@@ -267,7 +273,7 @@ The console and Configd sockets cannot stage keys or convert uploads.
 
 ### Maintenance previews
 
-Use `gaosense-filter ACTION [ARG]` locally as root. These 119 previews set
+Use `gaosense-filter ACTION [ARG]` locally as root. The 116 maintenance actions and three OpenSSH service previews set
 `preview` to true. They take no locks, change no live state and never
 return an apply ticket. They cannot establish whether an operation will
 succeed. Recheck on the appliance before making any independent change.

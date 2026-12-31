@@ -6,7 +6,7 @@ defmodule GaoSenseWeb.OperatorApproval do
     ~H"""
     <form
       method="post"
-      id={"approval-#{@gate.nonce}"}
+      id={"approval-#{assigns[:prefix]}#{@gate.nonce}"}
       class="edit-approval"
       phx-submit="approve"
       phx-target={@target}

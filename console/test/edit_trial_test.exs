@@ -174,6 +174,71 @@ defmodule GaoSenseWeb.EditTrialTest do
     refute render(reply(trial, {:error, "private gateway output"})) =~ "private gateway output"
   end
 
+  test "independent packet library requires comparison, authenticated replacement and fresh validation",
+       %{panel: p, state: state} do
+    panel = p |> ready() |> section("policy") |> submit(%{"source" => "any", "port" => "23"})
+
+    test = %{
+      "ingress" => "lan",
+      "egress" => "",
+      "protocol" => "tcp",
+      "source" => "192.0.2.15",
+      "destination" => "192.0.2.8",
+      "source_port" => "12345",
+      "port" => "23",
+      "expect" => %{"filter" => "block"}
+    }
+
+    {:ok, catalog} = GaoSense.PacketTests.snapshot(5, [test])
+    assert render(panel) =~ "Compare gateway tests"
+    approval = %{"replace_saved" => "yes"}
+    refute decision(panel, "packet_save", approval).assigns.gate.working
+    waiting = decision(panel, "packet_read")
+    assert waiting.assigns.gate.working == "packet_read"
+    {:ok, away} = NetworkPanel.update(%{state | active: false}, waiting)
+    refute reply(away, {:ok, catalog}).assigns.gate.packets
+    saved = reply(waiting, exchange(["packet_read"], [1, "ok", catalog]))
+    refute inspect(saved.assigns.gate) =~ "192.0.2.15"
+    assert render(saved) =~ "Clear gateway tests"
+    refute decision(saved, "packet_save").assigns.gate.working
+    assert event(saved, "load-gateway-tests", %{"nonce" => "stale"}) == saved
+    loaded = event(saved, "load-gateway-tests", %{"nonce" => saved.assigns.gate.nonce})
+    assert loaded.assigns.suite.results == [[]]
+    assert loaded.assigns.suite.cases == [test]
+    refute loaded.assigns.gate.packets
+    refute decision(loaded, "packet_save", approval).assigns.gate.working
+    reviewed = event(loaded, "review", %{})
+    assert reviewed.assigns.review
+    refute reviewed.assigns.review =~ "192.0.2.15"
+    compiled = reviewed |> decision("plan") |> reply({:ok, @digest})
+    # A cached green result must never suffice to admit a mismatched draft.
+    swap = put_in(compiled.assigns.suite.cases, [put_in(test, ["expect", "filter"], "pass")])
+    assert swap.assigns.suite.results == [[]]
+    refute decision(swap, "firewall").assigns.gate.working
+
+    denied =
+      reply(
+        decision(compiled, "firewall"),
+        exchange(["firewall"], [1, "error", "packet_tests_failed"])
+      )
+
+    assert render(denied) =~ "Saved packet tests failed"
+    clear = decision(saved, "packet_save", Map.put(approval, "cases", [test]))
+    assert clear.assigns.gate.working == "packet_save"
+    assert render(reply(clear, {:error, :stale})) =~ "Compare them again"
+    {:ok, empty} = GaoSense.PacketTests.snapshot(6, [])
+    assert clear.assigns.gate.summary == empty["sha256"]
+    assert render(reply(clear, {:ok, empty})) =~ "Gateway tests updated"
+    refute reply(clear, {:ok, catalog}).assigns.gate.packets
+    assert {:error, :unknown} = exchange(["packet_read"], [1, "ok", Map.put(catalog, "extra", 1)])
+    compared = reply(decision(loaded, "packet_read"), {:ok, empty})
+    assert render(compared) =~ "Save to gateway"
+    {:ok, updated} = GaoSense.PacketTests.snapshot(7, [test])
+    write = decision(compared, "packet_save", approval)
+    assert write.assigns.gate.summary == updated["sha256"]
+    assert reply(write, {:ok, updated}).assigns.gate.packets == updated
+  end
+
   test "reading a checkpoint requires separate approval and explicit draft replacement", %{
     panel: p
   } do

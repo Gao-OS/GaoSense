@@ -1,6 +1,10 @@
 defmodule GaoSense.Configd.ReportGroups do
   @moduledoc "Publication membership and maximum sample age shared by Configd and Phoenix."
   @groups %{
+    "feed" => ~w(firmware.feed),
+    "ha" => ~w(system.ha.services_cached),
+    "probe" => ~w(interface.portprobe),
+    "trace" => ~w(interface.traceroute),
     "pf" =>
       ~w(filter.diag.info filter.diag.state_size filter.diag.table_size filter.list.tables filter.list.pfsync filter.list.rule_ids filter.rule.stats),
     "policy" =>
@@ -44,9 +48,16 @@ defmodule GaoSense.Configd.ReportGroups do
 
   # Only a local operator may select a job, domain or interface list.
   # Neither a sampler marker nor a socket argument may select these inputs.
-  def manual?(group), do: group in ~w(traffic capture dns dnsbl)
+  def archive?(group), do: group in ~w(feed ha probe trace)
+  def manual?(group), do: archive?(group) or group in ~w(traffic capture dns dnsbl)
   def groups, do: @groups
   def group(name), do: Map.fetch!(@by_action, name)
   def age_limit("policy"), do: 300
+
+  def age_limit(group) when group in ~w(feed ha probe trace) do
+    [name] = Map.fetch!(@groups, group)
+    GaoSense.Configd.OfflineRegistry.lifetime(name)
+  end
+
   def age_limit(group) when is_map_key(@groups, group), do: 30
 end

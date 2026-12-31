@@ -46,8 +46,13 @@ uplink_checks() {
                 {:ok, data} ->
                   if match?({:ok, _}, result) do
                     {:ok, peer} = result
-                    lost = String.trim(data) in ["all",name]
-                    :gen_tcp.send(peer,name <> " 400 20 " <> if(lost,do: "100\n",else: "0\n"))
+                    loss = case String.trim(data) do
+                      "all" -> 100
+                      ^name -> 100
+                      "slow" when name == "GS23A" -> 20
+                      _ -> 0
+                    end
+                    :gen_tcp.send(peer, "#{name} 400 20 #{loss}\n")
                     :gen_tcp.close(peer)
                   end
                   {:cont,nil}
@@ -97,15 +102,32 @@ JSON
     pid=$(cat /var/run/gaosense-gateway-child.pid)
     start=$(date +%s)
     sample_path
+    # Degradation alone leaves an active member in place. Wait for the
+    # reported health, not a fixed delay relative to the writer timer.
+    healthy=$(pf -P -a gaosense_uplink -sr)
+    set_health slow
+    await_health '"links":["degraded","up"]'
+    test "$(printf '%s\n' "$report" | grep -oF '"reason":"degraded"' | wc -l)" -eq 2
+    test "$healthy" = "$(pf -P -a gaosense_uplink -sr)"
+    check_endpoint "$wan"
+    set_health up
+    await_health '"links":["up","up"]'
+    check_changes 1 1 1
     for iteration in $(jot "$cycles"); do
-        echo "Uplink traffic cycle $iteration"
-        set_health GS23A
-        await_path ready 198.51.100.9
-        check_endpoint "$backup"
-        if [ "$iteration" -eq 1 ]; then
-            check_endpoint "$backup" 9289
-            # A single healthy path serves all three rules, but each
-            # group's reason differs. Check the verified writer view.
+        # Alternate the affected path. Only the first rule prefers A and
+        # only the third prefers B. The weighted pool must follow both.
+        if [ "$((iteration % 2))" -eq 1 ]; then
+            impaired=GS23A survivor=$backup standby=198.51.100.9 restored=$wan preferred=192.0.2.9 row=1 port=9288
+        else
+            impaired=GS23B survivor=$wan standby=192.0.2.9 restored=$backup preferred=198.51.100.9 row=3 port=9290
+        fi
+        echo "Uplink traffic cycle $iteration withdrawing $impaired"
+        set_health "$impaired"
+        await_path ready "$standby" "$row"
+        check_endpoint "$survivor" "$port"
+        if [ "$iteration" -le 2 ]; then
+            check_endpoint "$survivor" 9289
+            # One path serves all three rules. The groups disagree on why.
             report=$(control uplink_status)
             for reason in fallback reduced preferred; do
                 printf '%s\n' "$report" | grep -qF "\"reason\":\"$reason\""
@@ -114,10 +136,14 @@ JSON
         fi
         sample_path
         set_health up
-        await_path ready 192.0.2.9
-        check_endpoint "$wan"
+        await_path ready "$preferred" "$row"
+        check_endpoint "$restored" "$port"
         sample_path
     done
+    # Count only verified membership changes, including initial activation.
+    # Both single-path groups hold their preference on the other link loss.
+    check_changes "$((1+2*((cycles+1)/2)))" "$((1+2*cycles))" "$((1+2*(cycles/2)))"
+    echo "Verified degradation, alternating loss and independent group counters"
     set_health all
     await_path blocked 'block '
     control uplink_status | grep -qF '"reason":"outage"'
@@ -180,12 +206,28 @@ set_health() {
     mv "$run/lab-health.next" "$run/lab-health"
 }
 
+await_health() {
+    for n in $(jot 30); do
+        report=$(control uplink_status)
+        if printf '%s\n' "$report" | grep -qF "$1"; then return 0; fi
+        sleep 1
+    done
+    diagnose
+}
+
+check_changes() {
+    report=$(control uplink_status)
+    changes=$(printf '%s\n' "$report" | grep -oE '"changes":[0-9]+' | cut -d: -f2 | paste -sd ' ' -)
+    echo "Uplink changes in grant order $changes"
+    test "$changes" = "$1 $2 $3"
+}
+
 await_path() {
     for n in $(jot 75); do
-        # Match only the first policy. Other groups can use the opposite
+        # Match the affected policy. Other groups can use the opposite
         # gateway in the same generation.
         rules=$(pf -P -a gaosense_uplink -sr)
-        if printf '%s\n' "$rules" | sed -n '1p' | grep -qF "$2"; then
+        if printf '%s\n' "$rules" | sed -n "${3:-1}p" | grep -qF "$2"; then
             case "$1" in
                 ready) test "$(printf '%s\n' "$rules" | grep -c '^pass ')" -eq 3 || { sleep 1; continue; } ;;
                 blocked) test "$(printf '%s\n' "$rules" | grep -c '^block ')" -eq 3 || { sleep 1; continue; } ;;
@@ -233,6 +275,11 @@ check_distribution() {
 
 sample_path() {
     test "$pid" = "$(cat /var/run/gaosense-gateway-child.pid)"
+    # Every reported switch must have settled on one digest. An interrupted
+    # swap with different old and new digests is not confirmed.
+    awk -F'"' 'NR != 1 || NF != 5 || $2 != $4 || length($2) != 64 {exit 1}
+        END {if (NR != 1) exit 1}' "$run/uplink-owned.json"
+    test "$parent" = "$(pf -P -sr; pf -P -sn)"
     rss=$(ps -p "$pid" -o rss= | tr -d ' ')
     fds=$(procstat -f "$pid" | awk '$3 ~ /^[0-9]+$/ {n++} END {print n+0}')
     test "$fds" -gt 0 && test "$rss" -gt 0 || exit 1

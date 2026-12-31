@@ -1,10 +1,11 @@
 defmodule GaoSenseWeb.PacketSuite do
   @moduledoc """
-  Session-only packet expectations. Reordering equivalent rules is allowed.
+  Working packet expectations. Reordering equivalent rules is allowed.
   Compare translated addresses, ports and source port policy independently
   of the explanatory text or rule numbers in a trace.
   """
   alias GaoSenseWeb.PolicyTrace
+  alias GaoSense.PacketTests
 
   @derive {Inspect, only: [:error]}
   defstruct cases: [], results: nil, error: nil
@@ -31,8 +32,7 @@ defmodule GaoSenseWeb.PacketSuite do
         fail(suite, "This packet already has a test.")
 
       true ->
-        expect =
-          for step <- steps, step.status != :skipped, into: %{}, do: {key(step), value(step)}
+        expect = PacketTests.capture(steps)
 
         check(suite, suite.cases ++ [Map.put(fields, "expect", expect)], plan, interfaces)
     end
@@ -53,7 +53,7 @@ defmodule GaoSenseWeb.PacketSuite do
   def load(suite, bytes, plan, interfaces) when is_binary(bytes) and byte_size(bytes) <= @bytes do
     case decode(bytes) do
       tests when length(tests) in 1..@limit ->
-        case Enum.find_index(tests, &(not valid?(&1))) do
+        case Enum.find_index(tests, &(not PacketTests.case?(&1))) do
           nil -> check(suite, tests, plan, interfaces)
           index -> fail(suite, "Test #{index + 1} needs packet fields and valid expectations.")
         end
@@ -80,50 +80,19 @@ defmodule GaoSenseWeb.PacketSuite do
     _ -> nil
   end
 
-  defp valid?(%{"expect" => %{"filter" => action} = expect} = row)
-       when action in ~w(pass block none) do
-    (row["protocol"] != "icmp" or
-       not (Map.has_key?(row, "port") or Map.has_key?(row, "source_port"))) and
-      Enum.all?(expect, fn
-        {"filter", _} ->
-          true
+  def matched?(%{cases: []}), do: true
 
-        {"forward", "none"} ->
-          true
+  def matched?(%{results: results, cases: cases}) when is_list(results),
+    do: length(results) == length(cases) and Enum.all?(results, &(&1 == []))
 
-        {"forward", %{"target" => ip, "port" => port} = target} ->
-          map_size(target) == 2 and port in 1..65_535 and ipv4?(ip)
+  def matched?(_), do: false
 
-        {"nat", value} ->
-          action == "pass" and row["egress"] != "" and nat?(value)
-
-        _ ->
-          false
-      end)
-  end
-
-  defp valid?(_), do: false
-
-  defp nat?("none"), do: true
-
-  defp nat?(%{"target" => ip, "port_mode" => mode} = target),
-    do: map_size(target) == 2 and mode in ~w(auto static) and ipv4?(ip)
-
-  defp nat?(_), do: false
-
-  defp ipv4?(text) when is_binary(text) and byte_size(text) in 7..15,
-    do: match?({:ok, {_, _, _, _}}, :inet.parse_strict_address(String.to_charlist(text)))
-
-  defp ipv4?(_), do: false
-
+  def run(%{cases: []} = suite, _, _), do: invalidate(suite)
   def run(suite, plan, interfaces), do: check(suite, suite.cases, plan, interfaces)
 
   defp check(suite, tests, plan, interfaces) do
-    packets = Enum.map(tests, &Map.delete(&1, "expect"))
-
-    case PolicyTrace.run(plan, interfaces, packets) do
-      {:ok, paths} ->
-        results = Enum.zip_with(tests, paths, &compare(&1["expect"], &2))
+    case PacketTests.check(tests, plan, interfaces) do
+      {:ok, results} ->
         %__MODULE__{cases: tests, results: results}
 
       {:error, nil, reason} ->
@@ -135,19 +104,4 @@ defmodule GaoSenseWeb.PacketSuite do
   end
 
   defp fail(suite, reason), do: %{invalidate(suite) | error: reason}
-
-  defp compare(expect, steps) do
-    for step <- steps,
-        step.status == :unknown or
-          (Map.has_key?(expect, key(step)) and expect[key(step)] != value(step)) do
-      %{stage: key(step), expected: expect[key(step)], actual: value(step), step: step}
-    end
-  end
-
-  defp key(%{group: "forwards"}), do: "forward"
-  defp key(%{group: "rules"}), do: "filter"
-  defp key(%{group: "nat"}), do: "nat"
-
-  defp value(%{translation: translated}), do: translated
-  defp value(%{status: status}), do: to_string(status)
 end

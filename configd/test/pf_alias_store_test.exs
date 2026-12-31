@@ -110,6 +110,68 @@ defmodule GaoSense.Configd.PFAliasStoreTest do
     end
   end
 
+  test "packet library checks the operator, bounded schema, file identity and stale writers",
+       %{store: store} do
+    alias GaoSense.Configd.PFLibrary
+    {:ok, %{"sha256" => key}} = PFLibrary.read(store, :packets)
+
+    item = %{
+      "ingress" => "lan",
+      "egress" => "",
+      "source" => "192.0.2.5",
+      "destination" => "192.0.2.1",
+      "protocol" => "icmp",
+      "expect" => %{"filter" => "none"}
+    }
+
+    body = JSON.encode!([item])
+    file = Path.join(store.dir, "packets.json")
+
+    call = fn password, args ->
+      EditControl.handle(
+        JSON.encode!([1, password, args]),
+        &(&1 == "operator"),
+        &{:ok, &1},
+        nil,
+        nil
+      )
+      |> JSON.decode!()
+    end
+
+    for args <- [["packet_read"], ["packet_save", key, body]] do
+      assert [1, "error", "denied"] = call.("wrong", args)
+      assert [1, "ok", ^args] = call.("operator", args)
+    end
+
+    assert [1, "error", "invalid_request"] =
+             call.("operator", ["packet_save", key, String.duplicate("a", 16_385)])
+
+    for bad <- [
+          body <> "{}",
+          String.replace(body, ~s("filter":), ~s("filter":"pass","filter":)),
+          JSON.encode!(List.duplicate(item, 17)),
+          JSON.encode!([Map.put(item, "hidden", "payload")]),
+          JSON.encode!([%{item | "source" => "private.example"}]),
+          String.duplicate(" ", 16_385)
+        ] do
+      assert {:error, _} = PFLibrary.save(store, :packets, key, bad)
+      refute File.exists?(file)
+    end
+
+    {:ok, %{"sha256" => saved} = initial} = PFLibrary.save(store, :packets, key, body)
+    assert Bitwise.band(File.stat!(file).mode, 0o7777) == 0o600
+    {:ok, replacement} = GaoSense.PacketTests.snapshot(4, [item])
+    stage = during_stage(fn _ -> PrivateFiles.replace(file, JSON.encode!(replacement)) end)
+    assert {:error, :stale_revision} = PFLibrary.save(store, :packets, saved, "[]", stage)
+    assert {:ok, ^replacement} = PFLibrary.read(store, :packets)
+    refute replacement == initial
+    copy = file <> ".bak"
+    File.rename!(file, copy)
+    File.ln_s!(copy, file)
+    assert {:error, :storage} = PFLibrary.read(store, :packets)
+    assert {:error, :storage} = PFLibrary.save(store, :packets, replacement["sha256"], "[]")
+  end
+
   test "the edit socket requires operator authentication and never accepts an alias trial",
        %{key: key} do
     call = fn secret, args ->

@@ -141,6 +141,9 @@ defmodule GaoSenseWeb.EditClient do
         [1, "error", "unavailable"] ->
           {:error, :service_unavailable}
 
+        [1, "error", "packet_tests_failed"] ->
+          {:error, :packet_tests_failed}
+
         [1, "error", "storage"] ->
           {:error, :storage}
 
@@ -191,6 +194,10 @@ defmodule GaoSenseWeb.EditClient do
        do: {:ok, %{revision: Integer.to_string(rev), durable: durable}}
 
   defp decode("status", _), do: {:error, :busy}
+
+  defp decode(verb, data) when verb in ~w(packet_read packet_save) do
+    if GaoSense.PacketTests.valid?(data), do: {:ok, data}, else: {:error, :unknown}
+  end
 
   defp decode(verb, data) when verb in ~w(alias_read alias_save) do
     if GaoSense.AliasCatalog.valid?(data), do: {:ok, data}, else: {:error, :unknown}

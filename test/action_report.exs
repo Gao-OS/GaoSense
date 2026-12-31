@@ -21,7 +21,7 @@ rows = Actions.summary(definitions)
 366 = length(rows)
 true = Enum.all?(rows, &ActionRegistry.valid?/1)
 
-%{native: 171, partial: 3, local: 192} =
+%{native: 175, partial: 3, local: 188} =
   Enum.frequencies_by(rows, &ActionRegistry.support/1)
 
 matched = for row <- rows, ActionRegistry.support(row) != :catalog, do: row.name
@@ -46,6 +46,8 @@ table = Enum.map_join(topics, "\n", fn {name, list} -> table_row.(name, list) en
 local = for row <- rows, ActionRegistry.support(row) == :local, do: row.name
 
 counts = Enum.frequencies_by(local, &ActionRegistry.local_scope/1)
+%{services: 46, maintenance: 116, network: 15, gateway: 7, keygen: 3, transform: 1} = counts
+true = Enum.all?(ActionRegistry.web_grants(), &(ActionRegistry.local_scope(&1) == :services))
 trial_gates = Enum.filter(local, &ActionRegistry.trial_gate?/1)
 12 = length(trial_gates)
 true = Enum.all?(trial_gates, &(ActionRegistry.local_scope(&1) in [:network, :maintenance]))
@@ -63,6 +65,7 @@ publication_table =
 
     command =
       case group do
+        group when group in ~w(feed ha probe trace) -> "publish-report #{hd(names)}"
         "traffic" -> "publish-traffic LIST"
         "capture" -> "publish-capture UUID"
         name when name in ~w(dns dnsbl) -> "publish-#{name} DOMAIN"
@@ -118,7 +121,7 @@ summary = """
   `dns.reload` gates withdrawal of GaoSense-managed Unbound overrides. It does not regenerate host files.
   `unbound.dnsbl` and `unbound.dnsblquick` gate reviewed local domain blocklist changes.
   Each of these #{length(trial_gates)} definitions counts once.
-  The [maintenance tools](../configd#maintenance-previews) add #{counts.maintenance} previews covering packages, storage, PF, ARP, VPN, SSH, accounts, data retention and DHCP.
+  The [maintenance tools](../configd#maintenance-previews) add #{counts.maintenance} previews covering packages, storage, PF, ARP, VPN, accounts, data retention and DHCP.
   Local change previews also cover DNS, link events, pending assignments, diagnostic jobs, NetFlow,
   alias refreshes, shaping, CARP, HA synchronization, Unbound, Web GUI restart and trust stores.
   The 15 additional change reviews cover legacy interface changes, DNS and DHCP plugin impact,
@@ -132,7 +135,10 @@ summary = """
   update blockers, changelog files, effective Suricata rule counts, IPFW counters and CRL references.
   Core log retention covers system, filter, dhcpd, resolver, routing and vpn. NetFlow removal
   estimates use regular file metadata only.
-  Cron, IPsec, Captive Portal, NetFlow aggregate, Radvd and Syslog controls require a local operator.
+  A separate root grant can enable seven more Web operations for Cron, NetFlow aggregate and Syslog.
+  OpenSSH remains console-only. Its three lifecycle actions reuse a reviewed generated file and
+  still offer local impact previews. They count only as service operations.
+  IPsec, Captive Portal, Radvd, Unbound and Syslog stop remain local.
   The Unbound blocklist test evaluates one domain for a loopback client.
   Firmware metadata queries use local caches. Log streams return bounded samples and omit messages.
   Network and VPN reads project measurements and selected configuration fields without keys.
@@ -150,6 +156,9 @@ the resulting root-owned report, never trigger collection or contact the control
 | --- | ---: | --- |
 #{publication_table}
 
+Four archive groups require fresh standard input with `publish-report`. The `ha` group shares
+only running and total counts. The other three share projected results without endpoint,
+banner or hop data. No archive group takes part in the sampler.
 The `traffic`, `capture`, `dns` and `dnsbl` groups require manual input from root.
 For `traffic` the operator selects one to four enabled assignments
 and explicitly shares numeric host addresses and rates for 30 seconds. Peer pairs stay private.
@@ -193,10 +202,10 @@ WireGuard restart, IDS update, IDS reload and portal session restriction changes
 The two-argument route deletion definition has its own strict match and the same watchdog constraints.
 
 Of #{length(rows)} baseline definitions, #{length(matched)} have a handler. The #{length(local)} local entries include #{counts.services} service operations,
-#{counts.offline} offline reports, #{counts.network + counts.maintenance} CLI previews, #{counts.gateway} gateway operations, #{counts.keygen} private key generators and #{counts.transform} portal conversion. #{length(trial_gates)} preview definitions also check live operations.
+#{counts.network + counts.maintenance} CLI previews, #{counts.gateway} gateway operations, #{counts.keygen} private key generators and #{counts.transform} portal conversion. #{length(trial_gates)} preview definitions also check live operations.
 These cover managed Unbound override removal and local blocklist trials, bridge, LAGG, VIP, router advertisements, loopback repair, WAN prefix changes, managed alias updates and WAN DNS and DHCP service changes.
 The [offline reports](native-reads.md#offline-action-reports) include one native read of
-a completed `firmware.audit` and four local summaries of operator imports for `firmware.feed`, `system.ha.services_cached`,
+a completed `firmware.audit` and four native summaries of explicitly published operator imports for `firmware.feed`, `system.ha.services_cached`,
 `interface.portprobe` and `interface.traceroute`. They do not initiate an audit, fetch a feed,
 contact an HA peer or send diagnostic packets. Handler counts include these and previews.
 Each name appears once. Separate GaoSense operations such as system overview, service discovery,

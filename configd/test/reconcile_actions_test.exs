@@ -99,7 +99,7 @@ defmodule GaoSense.Configd.ReconcileActionsTest do
     end
   end
 
-  test "13 lifecycle additions are local even with valid edit authentication", %{tmp_dir: dir} do
+  test "13 lifecycle additions need a matching grant or local CLI", %{tmp_dir: dir} do
     services =
       for {name, :local, :operator_service, _} <- ReconcileRegistry.definitions(), do: name
 
@@ -111,8 +111,15 @@ defmodule GaoSense.Configd.ReconcileActionsTest do
       request = JSON.encode!([1, "valid", ["service", id, verb]])
       fail = fn _ -> flunk("unexpected web execution") end
 
-      assert [1, "error", "invalid_request"] =
-               EditControl.handle(request, fn _ -> true end, fail, fail) |> JSON.decode!()
+      if name in GaoSense.Configd.ActionRegistry.web_grants() do
+        reject = fn ["service", ^id, ^verb] -> {:error, :denied} end
+
+        assert [1, "error", "denied"] =
+                 EditControl.handle(request, fn _ -> true end, reject, fail) |> JSON.decode!()
+      else
+        assert [1, "error", "invalid_request"] =
+                 EditControl.handle(request, fn _ -> true end, fail, fail) |> JSON.decode!()
+      end
 
       deny = fn _, _ -> flunk("unexpected resolution") end
       assert {:error, :denied} = Services.manage(id, verb, dir, nil, :web, deny, deny)

@@ -4,10 +4,10 @@ defmodule GaoSenseWeb.EditTrial do
   one-use form nonce. Bind each request to the last server-side review.
   """
 
-  alias GaoSense.AliasCatalog
-  alias GaoSenseWeb.{DriftReport, EditClient, NetworkBundle, NetworkPlan, Source}
+  alias GaoSense.{AliasCatalog, PacketTests}
+  alias GaoSenseWeb.{DriftReport, EditClient, NetworkBundle, NetworkPlan, PacketSuite, Source}
 
-  @derive {Inspect, except: [:ticket, :bundle, :drift, :repair, :versions, :library]}
+  @derive {Inspect, except: [:ticket, :bundle, :drift, :repair, :versions, :library, :packets]}
   defstruct [
     :nonce,
     :revision,
@@ -18,6 +18,7 @@ defmodule GaoSenseWeb.EditTrial do
     :drift,
     :versions,
     :library,
+    :packets,
     :repair,
     :deadline,
     :working,
@@ -36,6 +37,7 @@ defmodule GaoSenseWeb.EditTrial do
         drift: nil,
         versions: nil,
         library: nil,
+        packets: nil,
         repair: nil
     }
   end
@@ -117,7 +119,8 @@ defmodule GaoSenseWeb.EditTrial do
   end
 
   defp request(action, %{section: "deployment", review: json} = a) when is_binary(json) do
-    with {:ok, ^json} <- NetworkBundle.export(a.bundle, a.plan, a.context) do
+    with {:ok, ^json} <- NetworkBundle.export(a.bundle, a.plan, a.context),
+         true <- not a.bundle.include_policy or packets_match?(a) do
       case {action, a.gate.bundle} do
         {"bundle_plan", nil} ->
           {:ok, ["bundle_plan", a.gate.revision, json], nil}
@@ -129,6 +132,37 @@ defmodule GaoSenseWeb.EditTrial do
         _ ->
           :ignore
       end
+    end
+  end
+
+  defp request("packet_read", %{
+         section: "policy",
+         candidate: nil,
+         review: nil,
+         editing: nil,
+         plan: %{"rules" => [_ | _]},
+         gate: %{durable: true}
+       }),
+       do: {:ok, ["packet_read"], nil}
+
+  defp request("packet_save", %{
+         section: "policy",
+         candidate: nil,
+         review: nil,
+         editing: nil,
+         plan: %{"rules" => [_ | _]},
+         suite: %PacketSuite{cases: tests},
+         replace_saved: "yes",
+         gate: %{
+           durable: true,
+           packets: %{"sha256" => key, "revision" => revision, "cases" => prior}
+         }
+       }) do
+    with true <- tests != prior,
+         {:ok, %{"sha256" => expected}} <- PacketTests.snapshot(revision + 1, tests) do
+      {:ok, ["packet_save", key, JSON.encode!(tests)], expected}
+    else
+      _ -> :ignore
     end
   end
 
@@ -187,7 +221,8 @@ defmodule GaoSenseWeb.EditTrial do
   end
 
   defp request(action, %{section: "policy", review: json} = a) when is_binary(json) do
-    with {:ok, ^json} <- NetworkPlan.export(a.plan, a.context.assignments) do
+    with {:ok, ^json} <- NetworkPlan.export(a.plan, a.context.assignments),
+         true <- packets_match?(a) do
       case {action, a.gate.digest} do
         {"plan", nil} ->
           {:ok, ["plan", json], nil}
@@ -203,6 +238,11 @@ defmodule GaoSenseWeb.EditTrial do
   end
 
   defp request(_, _), do: :ignore
+
+  # Re-evaluate server-owned cases, never an earlier green badge.
+  defp packets_match?(a) do
+    a.suite |> PacketSuite.run(a.plan, a.context.assignments) |> PacketSuite.matched?()
+  end
 
   def finish(%{working: verb}, {:ok, %{"items" => _} = report})
       when verb in ~w(drift drift_refresh),
@@ -242,6 +282,26 @@ defmodule GaoSenseWeb.EditTrial do
 
   def finish(%{working: "status"}, {:ok, %{revision: rev, durable: durable}}),
     do: %{new() | revision: rev, durable: durable}
+
+  def finish(%{working: verb, summary: expected} = s, {:ok, data})
+      when verb in ~w(packet_read packet_save) do
+    if PacketTests.valid?(data) and (verb == "packet_read" or data["sha256"] == expected) do
+      message = if verb == "packet_save", do: "Gateway tests updated. Running policy unchanged."
+      %{invalidate(s) | working: nil, summary: nil, packets: data, feedback: message}
+    else
+      new("Cannot verify the saved tests. Read the gateway copy again.")
+    end
+  end
+
+  def finish(%{working: "packet_save"}, {:error, :stale}),
+    do: new("Another change replaced the gateway tests. Compare them again.")
+
+  def finish(%{working: verb}, {:error, :storage}) when verb in ~w(packet_read packet_save),
+    do: new("Gateway tests unavailable. Check their integrity and permissions.")
+
+  def finish(_, {:error, :packet_tests_failed}),
+    do:
+      new("Saved packet tests failed or were unavailable. Compare gateway tests before retrying.")
 
   def finish(%{working: "alias_read"} = s, {:ok, data}) do
     if AliasCatalog.valid?(data),

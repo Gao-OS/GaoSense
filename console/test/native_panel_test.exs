@@ -175,12 +175,12 @@ defmodule GaoSenseWeb.NativePanelTest do
     refute html =~ "Live read firmware.audit"
   end
 
-  test "CLI-only reports and legacy impact reviews are never offered as native reads", %{
+  test "Legacy impact reviews are never offered as native reads", %{
     socket: socket
   } do
     rows =
       for name <-
-            ~w(openvpn.kill interface.legacy.apply interface.portprobe interface.traceroute system.ha.services_cached firmware.feed) do
+            ~w(openvpn.kill interface.legacy.apply) do
         %{options: opts} = GaoSense.Configd.ActionRegistry.lookup(name)
 
         %{
@@ -196,7 +196,6 @@ defmodule GaoSenseWeb.NativePanelTest do
       NativePanel.update(%{compat: %{@snapshot | actions: rows}, active: true}, socket)
 
     html = render(socket)
-    assert html =~ "Offline report only"
     assert html =~ "Local preview"
 
     for row <- rows do
@@ -209,6 +208,10 @@ defmodule GaoSenseWeb.NativePanelTest do
     socket: socket
   } do
     for {name, label} <- [
+          {"interface.portprobe", "Offline import · probe · 5 min"},
+          {"interface.traceroute", "Offline import · trace · 5 min"},
+          {"firmware.feed", "Offline import · feed · 30 min"},
+          {"system.ha.services_cached", "Offline import · ha · 5 s"},
           {"filter.diag.state_size", "Published · pf · 30 s"},
           {"interface.gateways.list", "Published · policy · 5 min"},
           {"filter.list.legacy_rules", "Published · policy · 5 min"},

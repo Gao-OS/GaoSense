@@ -49,7 +49,7 @@ defmodule GaoSense.Configd.PublishedTest do
 
   test "all cache and report actions need exact signatures and never authorize publication or service operations",
        ctx do
-    assert map_size(ctx.defs) == 58
+    assert map_size(ctx.defs) == 62
     assert {:ok, projection} = Import.publish(@xml, ctx.tmp_dir, ctx.path)
     assert {:ok, ^projection} = Import.load(ctx.path)
     assert {:ok, ^projection, identity} = Import.load_for_dispatch(ctx.path)
@@ -390,7 +390,7 @@ defmodule GaoSense.Configd.PublishedTest do
     groups =
       Map.drop(
         Published.groups(),
-        ~w(pf policy unbound states fingerprints internal tables activity events queries traffic membership capture dns dnsbl)
+        ~w(pf policy unbound states fingerprints internal tables activity events queries traffic membership capture dns dnsbl feed ha probe trace)
       )
 
     results =

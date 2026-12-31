@@ -235,6 +235,86 @@ defmodule GaoSense.Configd.PFAnchorTest do
   @fixture Path.expand("../../test/freebsd/policy-alias.json", __DIR__)
   @external_resource @fixture
   @portable File.read!(@fixture)
+  test "packet expectations survive restart and guard both PF admission and confirmation", ctx do
+    xml =
+      "<opnsense><interfaces><lan><enable/><if>igb0</if></lan><wan><enable/><if>igb1</if></wan></interfaces></opnsense>"
+
+    file = Path.join(ctx.tmp_dir, "config.xml")
+    File.write!(file, xml)
+    File.chmod!(file, 0o600)
+
+    devices = [
+      {~c"igb0", [flags: [:up], addr: {192, 168, 1, 1}]},
+      {~c"igb1", [flags: [:up], addr: {192, 0, 2, 1}]}
+    ]
+
+    {:ok, state} = Agent.start_link(fn -> devices end)
+    on_exit(fn -> if Process.alive?(state), do: Agent.stop(state) end)
+    disk = Map.put(store(ctx), :ifaddrs, fn -> {:ok, Agent.get(state, & &1)} end)
+
+    opts = [
+      source: %{path: file, uid: disk.uid},
+      checkpoint: disk,
+      audit: %{dir: Path.join(ctx.tmp_dir, "audit"), uid: disk.uid}
+    ]
+
+    {:ok, %{content: body}} = GaoSense.Configd.PFPreviewCLI.build(xml, @portable)
+    sha = digest(body)
+    Device.update(%{ctx: %{Device.ctx() | candidate: fn ^sha -> {:ok, body} end}})
+    pid = start(ctx, opts)
+    assert {:ok, %{"revision" => 0, "sha256" => key}} = request(pid, ["packet_read"])
+
+    sample = %{
+      "ingress" => "wan",
+      "egress" => "lan",
+      "protocol" => "tcp",
+      "source" => "192.0.2.9",
+      "source_port" => "50000",
+      "destination" => "192.0.2.1",
+      "port" => "9443",
+      "expect" => %{"forward" => %{"target" => "192.168.1.2", "port" => 8443}, "filter" => "pass"}
+    }
+
+    bad = JSON.encode!([put_in(sample, ["expect", "forward", "port"], 8444)])
+    tests = JSON.encode!([sample])
+
+    assert {:ok, %{"revision" => 1, "sha256" => changed}} =
+             Gateway.request(pid, ["packet_save", key, bad], :web)
+
+    assert {:ok, [%{"action" => "packet.save", "outcome" => "ok", "origin" => "web"} | _] = audit} =
+             request(pid, ["audit"])
+
+    refute inspect(audit) =~ "192.0.2"
+    assert {:error, :stale_revision} = request(pid, ["packet_save", key, tests])
+    assert {:error, :packet_tests_failed} = request(pid, ["firewall", "0", sha])
+    refute_received {:load, _}
+
+    assert {:ok, %{"revision" => 2, "sha256" => next} = catalog} =
+             request(pid, ["packet_save", changed, tests])
+
+    stop_supervised!(Gateway)
+    pid = start(ctx, opts)
+    assert {:ok, ^catalog} = Gateway.request(pid, ["packet_read"], :web)
+    assert {:ok, %{id: ticket}} = request(pid, ["firewall", "0", sha])
+    assert {:error, :busy} = request(pid, ["packet_save", next, "[]"])
+    Agent.update(state, fn _ -> [] end)
+    assert {:error, :packet_tests_failed} = request(pid, ["confirm", ticket])
+    assert Device.live() == ""
+    Agent.update(state, fn _ -> devices end)
+    assert {:ok, %{id: ticket}} = request(pid, ["firewall", "0", sha])
+    # A restore of an otherwise passing library must invalidate the trial.
+    assert {:ok, _} = GaoSense.Configd.PFLibrary.save(disk, :packets, next, "[]")
+    assert {:error, :packet_tests_failed} = request(pid, ["confirm", ticket])
+    assert Device.live() == ""
+    assert {:ok, %{id: ticket}} = request(pid, ["firewall", "0", sha])
+    assert {:ok, %{revision: 1}} = request(pid, ["confirm", ticket])
+    File.write!(Path.join(disk.dir, "packets.json"), "damaged")
+    assert {:error, :storage} = request(pid, ["packet_read"])
+    assert {:ok, %{id: ticket}} = request(pid, ["restore", "1"])
+    assert {:ok, %{revision: 2}} = request(pid, ["confirm", ticket])
+    assert Device.live() == ""
+  end
+
   test "alias catalog refresh follows typed dependencies and requires the current action and reviewed bytes",
        ctx do
     xml =

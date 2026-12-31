@@ -20,6 +20,10 @@ request = fn args ->
 end
 
 [1, "error", "invalid_request"] = request.(~w(service syslog stop))
+[1, "error", "invalid_request"] = request.(~w(service openssh restart))
+[1, "error", "denied"] = request.(~w(service netflow.aggregate restart))
+[1, "ok", %{"status" => "running"}] = request.(~w(service netflow.aggregate start))
+[1, "ok", %{"status" => "stopped"}] = request.(~w(service netflow.aggregate stop))
 [1, "error", "denied"] = request.(~w(report_live unbound.stats))
 [1, "error", "invalid_request"] = request.(~w(report_live filter.flush.states))
 
@@ -40,3 +44,7 @@ end
 ] = request.(["audit"])
 
 IO.puts("Verified approval socket, unprivileged service control and private audit")
+
+[1, "ok", %{"status" => "running"}] = request.(~w(service syslog start))
+[1, "ok", %{"status" => "running"}] = request.(~w(service syslog reload))
+IO.puts("Verified exact service grant and rejected unlisted verbs")

@@ -144,8 +144,8 @@ defmodule GaoSense.Configd.ProfileDeploy do
       (is_nil(mode) or ProfileStore.reproducible?(sub, draft.xml, old))
   end
 
-  defp allowed_change?(%{name: "kea"} = sub, old, draft, mode) do
-    KeaReservations.allowed?(old, draft.content, mode) and
+  defp allowed_change?(%{name: name} = sub, old, draft, mode) when name in ~w(kea kea6) do
+    KeaReservations.allowed?(old, draft.content, mode, name) and
       (is_nil(mode) or ProfileStore.reproducible?(sub, draft.xml, old))
   end
 
@@ -153,17 +153,20 @@ defmodule GaoSense.Configd.ProfileDeploy do
 
   # Do not query the control socket until the driver has verified ownership.
   # Recheck after review, immediately before activation and at confirmation.
-  defp leases_safe?(%{name: "kea"} = sub, old, new) when old != "" do
-    case KeaReservations.delta(old, new) do
+  defp leases_safe?(%{name: name} = sub, old, new) when old != "" and name in ~w(kea kea6) do
+    case KeaReservations.delta(old, new, name) do
       %{add: [], remove: []} ->
         true
 
       changes ->
-        fetch = Map.get(sub, :reservation_leases, fn -> LeaseView.read("kea") end)
+        fetch =
+          Map.get(sub, :reservation_leases, fn ->
+            if name == "kea6", do: LeaseView.addresses6(), else: LeaseView.read("kea")
+          end)
 
         case fetch.() do
           {:ok, %{leases: leases, truncated: false}} ->
-            KeaReservations.compatible?(changes, leases)
+            KeaReservations.compatible?(changes, leases, name)
 
           _ ->
             false
@@ -207,8 +210,8 @@ defmodule GaoSense.Configd.ProfileDeploy do
   end
 
   @doc false
-  def reservations_prepare(store, xml) do
-    prepare_group(store, ["kea"], xml, xml, KeaReservations.group())
+  def reservations_prepare(store, xml, name) when name in ~w(kea kea6) do
+    prepare_group(store, [name], xml, xml, KeaReservations.group(name))
   end
 
   defp prepare_group(store, names, xml, candidate, mode) do

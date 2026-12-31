@@ -252,6 +252,16 @@ control cancel "$ticket"
 original
 jexec "$gw" "$operator" plan < "$alias_plan"
 first=$(sha256 -q "$preview")
+# Bind the real LAN and WAN packet paths before the first successful trial.
+packet_sha=$(control packet_read | sed -n 's/.*"sha256":"\([0-9a-f]*\)".*/\1/p')
+test "${#packet_sha}" -eq 64
+control packet_save "$packet_sha" <<'TESTS' | grep -qF '"revision":1'
+[
+  {"ingress":"wan","egress":"lan","protocol":"tcp","source":"192.0.2.9","source_port":"50500","destination":"192.0.2.1","port":"9443","expect":{"forward":{"target":"192.168.1.2","port":8443},"filter":"pass","nat":"none"}},
+  {"ingress":"lan","egress":"wan","protocol":"tcp","source":"192.168.1.2","source_port":"50600","destination":"192.0.2.9","port":"8080","expect":{"filter":"pass","nat":{"target":"192.0.2.1","port_mode":"auto"}}}
+]
+TESTS
+test "$(stat -f '%u:%Lp' "$archive/packets.json")" = 0:600
 trial firewall 2 "$first"
 control confirm "$ticket"
 active
@@ -259,6 +269,15 @@ sed 's/"8443"/"8444"/' "$alias_plan" | jexec "$gw" "$operator" plan
 second=$(sha256 -q "$preview")
 test "$first" != "$second"
 if control firewall 3 "$first"; then exit 1; fi
+# This valid plan redirects to a different port. It must fail before PF
+# can change, even when the operator submits the correct program digest.
+if control firewall 3 "$second"; then exit 1; fi
+control status | grep -qF '"pending":null'
+active
+if printf '[]\n' | control packet_save "$packet_sha"; then exit 1; fi
+packet_sha=$(control packet_read | sed -n 's/.*"sha256":"\([0-9a-f]*\)".*/\1/p')
+printf '[]\n' | control packet_save "$packet_sha" | grep -qF '"revision":2'
+echo "Verified stored packet expectations, changed redirect refusal and explicit clear"
 trial firewall 3 "$second"
 if forwarded; then diagnose; fi
 jexec "$lan" nc -4 -d -l 8444 >/dev/null &
@@ -328,6 +347,6 @@ uplink_checks
 jexec "$gw" "$rc" onestop
 mv "$run" "$run.completed-pf-$$"
 cmp /conf/config.xml opnsense-fixtures/src/etc/config.xml.sample
-rm "$archive/confirmed" "$archive/aliases.json" "$marker"
+rm "$archive/confirmed" "$archive/aliases.json" "$archive/packets.json" "$marker"
 rmdir "$archive" "$dir"
 echo "Verified PF filter, outbound NAT, port forward, cancellation and snapshot restore"

@@ -151,12 +151,16 @@ defmodule GaoSense.Configd.EditControl do
       else: {:error, :invalid_request}
   end
 
+  defp dispatch(["packet_save", key, json] = args, request, _)
+       when byte_size(key) == 64 and byte_size(json) in 1..16_384,
+       do: request.(args)
+
   defp dispatch(["alias_save", key, json] = args, request, _)
        when byte_size(key) == 64 and byte_size(json) in 1..65_536,
        do: request.(args)
 
   defp dispatch([verb] = args, request, _)
-       when verb in ~w(alias_read policy_current policy_history),
+       when verb in ~w(packet_read alias_read policy_current policy_history),
        do: request.(args)
 
   defp dispatch(["policy_version", sha] = args, request, _) when byte_size(sha) == 64,
@@ -165,10 +169,9 @@ defmodule GaoSense.Configd.EditControl do
   defp dispatch(["service", name, verb] = args, request, _)
        when name != "unbound" and verb in ~w(start restart stop reload) and
               byte_size(name) in 1..32 do
-    case GaoSense.Configd.ActionRegistry.lookup(name <> "." <> verb) do
-      %{handler: :service, mode: :local} -> request.(args)
-      _ -> {:error, :invalid_request}
-    end
+    if GaoSense.Configd.ActionRegistry.web_service?(name, verb),
+      do: request.(args),
+      else: {:error, :invalid_request}
   end
 
   defp dispatch(["bundle_plan", rev, data] = args, request, _)

@@ -53,6 +53,10 @@ defmodule GaoSense.Configd.GatewayCLI do
     :exit, _ -> JSON.encode!([1, "error", "unconfirmed"])
   end
 
+  defp valid_args?(["packet_save", key, json]),
+    do:
+      is_binary(key) and byte_size(key) == 64 and is_binary(json) and byte_size(json) in 1..16_384
+
   defp valid_args?(["alias_save", key, json]),
     do:
       is_binary(key) and byte_size(key) == 64 and is_binary(json) and byte_size(json) in 1..65_536
@@ -83,8 +87,13 @@ defmodule GaoSense.Configd.GatewayCLI do
 
     case args do
       [command | _]
-      when command in ~w(profile_plan profile_publish bundle_plan bundle_trial alias_save) ->
-        limit = if command in ~w(bundle_plan bundle_trial alias_save), do: 65_536, else: 4096
+      when command in ~w(profile_plan profile_publish bundle_plan bundle_trial alias_save packet_save) ->
+        limit =
+          cond do
+            command == "packet_save" -> 16_384
+            command in ~w(bundle_plan bundle_trial alias_save) -> 65_536
+            true -> 4096
+          end
 
         case IO.binread(:stdio, limit + 1) do
           json when is_binary(json) and byte_size(json) in 1..limit//1 ->

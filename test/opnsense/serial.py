@@ -14,7 +14,7 @@ from contextlib import contextmanager
 import pexpect
 
 from dhcp import read, verify_lease
-from wan import Links
+from wan import Links, verify_reservation
 
 
 def qemu_args(kvm, wan=False):
@@ -111,6 +111,7 @@ def guest(vm, phase, directory, kvm, links=None):
     armed = False
     checked_blocks = False
     offered = checked_reservations = False
+    advertised6 = checked_reservations6 = False
     while True:
         result = vm.expect([r"\nGS-STEP ([a-zA-Z0-9._ /-]{1,120})\r*\n",
                             rf"\nGS-DONE {phase}\r*\n", r"\nGS-ERROR\r*\n"],
@@ -130,6 +131,12 @@ def guest(vm, phase, directory, kvm, links=None):
                 vm.send("GS-OFFER\r")
             if label == "Verified Kea reservation trial and rollback":
                 checked_reservations = offered
+            if label == "Check Kea6 reservation advertisement on vtnet6":
+                verify_reservation(os.path.join(directory, "ra.sock"))
+                advertised6 = True
+                vm.send("GS-ADVERTISE6\r")
+            if label == "Verified Kea6 address trial and rollback":
+                checked_reservations6 = advertised6
             if links and label in ("WAN exchange b", "WAN exchange c", "WAN exchange ab01"):
                 try:
                     links.exchange(vm, label.split()[-1])
@@ -158,6 +165,8 @@ def guest(vm, phase, directory, kvm, links=None):
                 raise RuntimeError("missing DNS blocklist rollback checkpoint")
             if phase == "second" and not checked_reservations:
                 raise RuntimeError("missing Kea reservation offer or rollback checkpoint")
+            if phase == "second" and not checked_reservations6:
+                raise RuntimeError("missing Kea6 reservation advertisement or rollback checkpoint")
             vm.expect(r"#\s", timeout=30)
             return
         else:

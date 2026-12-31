@@ -527,6 +527,153 @@ defmodule GaoSense.Configd.ProfileBatchTest do
       assert File.read!(path(ctx, "kea", "current.conf")) =~ "printer"
     end
 
+    @duid "00:03:00:01:02:00:00:00:00:42"
+    @binding6 %{"duid" => @duid, "address" => "2001:db8:6::42", "hostname" => "scanner"}
+    @review6 ~w(template_review kea6-reservations)
+    @clear6 {:ok, %{leases: [], truncated: false}}
+
+    defp save6(ctx, rows, lease \\ "3600") do
+      fields = %{
+        interface: "lan",
+        lease: lease,
+        delegation: [],
+        reservations: rows,
+        dhcp6: [%{start: "2001:db8:6::100", end: "2001:db8:6::1ff", dns: "2001:db8:6::1"}]
+      }
+
+      publish(ctx, "kea6", JSON.encode!(fields))
+    end
+
+    defp trial6(ctx) do
+      # The IPv4 marker grants no permission to change IPv6.
+      kea_grants(ctx)
+      assert {:ok, _} = request(ctx, triple(ctx))
+      save6(ctx, [@binding6])
+      {:ok, leases} = Agent.start_link(fn -> @clear6 end)
+      opts = put_in(ctx.opts, [:profiles, :reservation_leases], fn -> Agent.get(leases, & &1) end)
+      pid = writer(opts)
+      assert {:error, :denied} = Gateway.request(pid, @review6, :web)
+      marker = Path.join(ctx.tmp_dir, "enable-kea6-reservations")
+      :ok = PrivateFiles.replace(marker, "kea6-reservations-v1\n")
+      {pid, marker, leases}
+    end
+
+    defp apply6(pid) do
+      assert {:ok, %{sha256: sha, review: token, profiles: [%{service: "kea6"}]}} =
+               Gateway.request(pid, @review6, :web)
+
+      ["template_apply", "kea6-reservations", sha, token]
+    end
+
+    test "an IPv6 reservation requires a running server and cannot enter a regular deployment",
+         ctx do
+      save6(ctx, [@binding6])
+      :ok = PrivateFiles.replace(path(ctx, "kea6", "enable-live"), "kea6-v1\n")
+      assert {:error, :denied} = request(ctx, ~w(profile_preview kea6))
+      {pid, marker, _} = trial6(ctx)
+
+      assert {:error, :invalid_parameters} =
+               Gateway.request(pid, ~w(template_plan 0 kea6-reservations))
+
+      for cmd <- [
+            ~w(profile_preview kea6),
+            ~w(batch_preview kea6 radvd),
+            ~w(template_review kea6)
+          ] do
+        assert {:error, :denied} = Gateway.request(pid, cmd, :web)
+      end
+
+      assert {:error, :denied} = ProfileDeploy.bundle_prepare(ctx.store, ["kea6"], @xml, @xml)
+      args = apply6(pid)
+      File.chmod!(marker, 0o640)
+      assert {:error, :stale_preview} = Gateway.request(pid, args, :web)
+      File.chmod!(marker, 0o600)
+      save6(ctx, [@binding6], "7200")
+      assert {:error, :denied} = Gateway.request(pid, @review6, :web)
+      refute File.read!(path(ctx, "kea6")) =~ @duid
+    end
+
+    test "IPv6 trials preserve DHCPv6, RA and XML on rollback and bind approval to active leases",
+         ctx do
+      {pid, marker, data} = trial6(ctx)
+      original = File.read!(path(ctx, "kea6"))
+      ra = File.read!(path(ctx, "radvd"))
+      args = apply6(pid)
+      set = fn reply -> Agent.update(data, fn _ -> reply end) end
+
+      snapshot = fn duid, ip ->
+        {:ok, %{leases: [%{duid: duid, address: ip}], truncated: false}}
+      end
+
+      conflict = snapshot.("00:03:00:01:02:00:00:00:00:99", @binding6["address"])
+      set.(conflict)
+      assert {:error, :denied} = Gateway.request(pid, args, :web)
+
+      for bad <- [
+            conflict,
+            snapshot.(@duid, "2001:db8:6::99"),
+            {:error, :unavailable},
+            {:ok, %{leases: [], truncated: true}}
+          ] do
+        set.(bad)
+        assert {:error, :denied} = Gateway.request(pid, @review6, :web)
+      end
+
+      set.(@clear6)
+      args = apply6(pid)
+      assert {:ok, %{id: id}} = Gateway.request(pid, args, :web)
+
+      assert {:ok, %{pending: %{"target" => "kea6.reservations"}}} =
+               Gateway.request(pid, ["status"])
+
+      assert File.read!(path(ctx, "kea6")) =~ @duid
+      assert {:ok, :cancelled} = Gateway.request(pid, ["cancel", id], :web)
+      assert {:error, :stale_preview} = Gateway.request(pid, args, :web)
+      assert File.read!(path(ctx, "kea6")) == original
+
+      assert {:ok, %{id: expired}} = Gateway.request(pid, apply6(pid), :web)
+      send(pid, {:timeout, :sys.get_state(pid).timer, :expired})
+      assert {:ok, %{pending: nil, revision: 0}} = Gateway.request(pid, ["status"])
+      assert {:error, :invalid_ticket} = Gateway.request(pid, ["confirm", expired], :web)
+      assert File.read!(path(ctx, "kea6")) == original
+
+      assert {:ok, %{id: id}} = Gateway.request(pid, apply6(pid), :web)
+      set.(conflict)
+      assert {:error, :unconfirmed} = Gateway.request(pid, ["confirm", id], :web)
+      assert File.read!(path(ctx, "kea6")) == original
+      set.(@clear6)
+      assert {:ok, %{id: id}} = Gateway.request(pid, apply6(pid), :web)
+      set.(snapshot.(@duid, @binding6["address"]))
+      assert {:ok, %{revision: 1}} = Gateway.request(pid, ["confirm", id], :web)
+      save6(ctx, [])
+      assert {:error, :denied} = Gateway.request(pid, @review6, :web)
+      set.(@clear6)
+      assert {:ok, %{id: id}} = Gateway.request(pid, apply6(pid), :web)
+      File.rm!(marker)
+      assert {:error, :unconfirmed} = Gateway.request(pid, ["confirm", id], :web)
+      assert File.read!(path(ctx, "kea6")) =~ @duid
+      assert File.read!(path(ctx, "radvd")) == ra
+      assert File.read!(ctx.xml) == @xml
+      assert {:ok, entries} = ChangeAudit.list(ctx.audit)
+
+      for text <- [JSON.encode!(entries), File.read!(ctx.opts[:path])],
+          secret <- [@duid, "scanner", id] do
+        refute text =~ secret
+      end
+    end
+
+    test "Kea6 binding trial recovers on writer loss even if the grant is withdrawn", ctx do
+      {pid, marker, _} = trial6(put_in(ctx, [:opts, :profiles, :failure], {:crash, "kea6"}))
+      args = apply6(pid)
+      catch_exit(Gateway.request(pid, args, :web))
+      File.rm!(marker)
+      assert File.read!(path(ctx, "kea6")) =~ @duid
+      recovered = writer(ctx.opts)
+      assert {:ok, %{pending: nil, revision: 0}} = Gateway.request(recovered, ["status"])
+      refute File.read!(path(ctx, "kea6")) =~ @duid
+      assert File.read!(path(ctx, "kea6", "current.conf")) =~ @duid
+    end
+
     defp prepare_dns(ctx) do
       assert {:ok, _} = apply_pair(ctx, "dnsmasq", review(ctx, "dnsmasq"))
       # The retained draft need not be the currently deployed generation.

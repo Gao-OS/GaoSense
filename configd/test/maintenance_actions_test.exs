@@ -145,14 +145,21 @@ defmodule GaoSense.Configd.MaintenanceActionsTest do
     assert {:error, :denied} = Filter.invoke(name, [], changed, probe)
   end
 
-  test "the five installed service operations are denied on both web paths", %{tmp_dir: dir} do
+  test "the five installed service operations are denied by default", %{tmp_dir: dir} do
     for {name, :local, :operator_service, _} <- MaintenanceRegistry.definitions() do
       [id, verb] = String.split(name, ".")
       fail = fn _ -> flunk("unexpected execution") end
       request = JSON.encode!([1, "operator", ["service", id, verb]])
 
-      assert [1, "error", "invalid_request"] =
-               EditControl.handle(request, fn _ -> true end, fail, fail) |> JSON.decode!()
+      if name in GaoSense.Configd.ActionRegistry.web_grants() do
+        reject = fn ["service", ^id, ^verb] -> {:error, :denied} end
+
+        assert [1, "error", "denied"] =
+                 EditControl.handle(request, fn _ -> true end, reject, fail) |> JSON.decode!()
+      else
+        assert [1, "error", "invalid_request"] =
+                 EditControl.handle(request, fn _ -> true end, fail, fail) |> JSON.decode!()
+      end
 
       deny = fn _, _ -> flunk("unexpected resolution") end
       assert {:error, :denied} = Services.manage(id, verb, dir, nil, :web, deny, deny)

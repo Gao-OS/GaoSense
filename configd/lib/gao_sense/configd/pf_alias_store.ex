@@ -6,63 +6,13 @@ defmodule GaoSense.Configd.PFAliasStore do
   """
 
   alias GaoSense.AliasCatalog
-  alias GaoSense.Configd.{NetworkConfig, PFCheckpoint, PFPlan, PFPreviewCLI, PrivateFiles}
+  alias GaoSense.Configd.{NetworkConfig, PFCheckpoint, PFLibrary, PFPreviewCLI, PrivateFiles}
   import GaoSense.Configd.PFPreviewCLI, only: [digest: 1]
 
-  @max_bytes 66_000
+  def read(store), do: PFLibrary.read(store, :aliases)
 
-  defp path(store), do: Path.join(store.dir, "aliases.json")
-
-  def read(store) do
-    with :ok <- PFCheckpoint.directory(store) do
-      case PrivateFiles.read(path(store), store.uid, @max_bytes) do
-        :missing -> AliasCatalog.snapshot(0, [])
-        {:ok, bytes} -> decode(bytes)
-        _ -> {:error, :storage}
-      end
-    end
-  end
-
-  defp decode(bytes) do
-    with {:ok, %{"revision" => rev} = data} when is_integer(rev) and rev > 0 <-
-           PFPlan.decode(bytes),
-         true <- AliasCatalog.valid?(data) do
-      {:ok, data}
-    else
-      _ -> {:error, :storage}
-    end
-  end
-
-  # The gateway serializes all saves. Bind them to both contents and revision
-  # to reject stale writes even after intervening edits restore the same set.
-  def save(store, key, json, stage \\ &PrivateFiles.temporary/3) do
-    with {:ok, %{"sha256" => ^key, "revision" => revision, "aliases" => old} = prior} <-
-           read(store),
-         {:ok, rows} <- PFPlan.decode(json),
-         false <- rows == old,
-         {:ok, data} <- AliasCatalog.snapshot(revision + 1, rows),
-         bytes = JSON.encode!(data),
-         :ok <- stage.(store.dir, bytes, &publish(store, prior, bytes, &1)) do
-      if PrivateFiles.sync(store.dir) == :ok, do: {:ok, data}, else: {:error, :unconfirmed}
-    else
-      {:ok, _} -> {:error, :stale_revision}
-      true -> {:error, :unchanged}
-      error -> error
-    end
-  end
-
-  # Recheck the staged copy and the reviewed library after the potentially
-  # blocking fsync. A restore during staging must not be overwritten.
-  defp publish(store, prior, bytes, tmp) do
-    with {:ok, ^bytes} <- PrivateFiles.read(tmp, store.uid, @max_bytes),
-         {:ok, ^prior} <- read(store),
-         :ok <- File.rename(tmp, path(store)) do
-      :ok
-    else
-      {:ok, current} when is_map(current) -> {:error, :stale_revision}
-      _ -> {:error, :storage}
-    end
-  end
+  def save(store, key, json, stage \\ &PrivateFiles.temporary/3),
+    do: PFLibrary.save(store, :aliases, key, json, stage)
 
   def plan(_, _, nil), do: {:error, :no_snapshot}
 

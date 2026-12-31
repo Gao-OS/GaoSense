@@ -14,6 +14,7 @@ defmodule GaoSense.Configd.GatewayBundle do
     PFAnchor,
     PFCheckpoint,
     PFPreviewCLI,
+    PFRegression,
     ProfileDeploy,
     ProfileGroups
   }
@@ -189,7 +190,8 @@ defmodule GaoSense.Configd.GatewayBundle do
   defp stage_policy(_, _, nil, _), do: :ok
 
   defp stage_policy(s, op, policy, valid) do
-    with :ok <- BundleJournal.progress(s.profiles, op, length(op["network"]), true),
+    with true <- PFRegression.current?(s),
+         :ok <- BundleJournal.progress(s.profiles, op, length(op["network"]), true),
          true <- valid.(),
          do: s.firewall.apply(policy)
   end

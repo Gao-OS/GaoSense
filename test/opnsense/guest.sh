@@ -519,6 +519,41 @@ JSON
     rm "$root/unbound/enable-live" /root/gs-dns6.json /root/gs-bundle6.json
     step "Verified IPv6 route DNS DHCPv6 and RA rollback with unchanged XML"
 )
+reservation6_trial() (
+    step "Checking the Kea6 reservation grant"
+    grant=/var/run/gaosense-gateway/enable-template-web
+    reservations=/var/run/gaosense-gateway/enable-kea6-reservations
+    for file in "$grant" "$reservations"; do
+        test ! -e "$file" && test ! -L "$file" || exit 1
+    done
+    before=$(sha256 -q "$root/kea6/active.conf")
+    original=$(sha256 -q "$xml")
+    printf '%s\n' template-web-v1 > "$grant"
+    cat "$operator" "$secret" | client _gaosense reservations6-disabled
+    printf '%s\n' kea6-reservations-v1 > "$reservations"
+    ticket=$(cat "$operator" "$secret" | client _gaosense reservations6-start)
+    test "${#ticket}" = 48
+    grep -qF '2001:db8:6::42' "$root/kea6/active.conf"
+    # Only on the disconnected OPT3 test hub. Keep the parent unchanged and
+    # restore the empty test anchor before asking the watchdog to roll back.
+    empty_anchor
+    pfctl -a gaosense -f - <<'PF'
+pass quick on vtnet6 inet6 proto ipv6-icmp all no state
+pass quick on vtnet6 inet6 proto udp from any port { 546 547 } to any port { 546 547 } no state
+PF
+    step "Check Kea6 reservation advertisement on vtnet6"
+    read -r reply
+    pfctl -a gaosense -f - </dev/null
+    empty_anchor
+    test "$reply" = GS-ADVERTISE6
+    { cat "$operator" "$secret"; printf '%s' "$ticket"; } | client _gaosense reservations6-cancel
+    rm "$grant" "$reservations"
+    test "$(sha256 -q "$root/kea6/active.conf")" = "$before"
+    test "$(sha256 -q "$xml")" = "$original"
+    test ! -e "$root/transaction.json"
+    verify_ipv6_services
+    step "Verified Kea6 address trial and rollback"
+)
 deploy_ipv6_profiles() {
     root=/usr/local/etc/gaosense-services
     if ! ifconfig vtnet6 | grep -qF 'inet6 fe80:'; then
@@ -537,6 +572,7 @@ deploy_ipv6_profiles() {
         printf 'gaosense_%s_enable="YES"\n' "$name" > "/etc/rc.conf.d/gaosense_$name"
     done
     verify_ipv6_services
+    reservation6_trial
     step "Injecting one failed radvd start and checking live rollback"
     sed -i '' 's/"managed"/"assisted"/' /root/gs-radvd.json
     review=$(gaosense-gateway profile_plan radvd < /root/gs-radvd.json)

@@ -377,7 +377,7 @@ defmodule GaoSenseWeb.NetworkPanelTest do
            )
   end
 
-  test "a packet suite follows draft order, never accepts client verdicts at capture and stays out of approvals",
+  test "a packet suite follows draft order, never accepts client verdicts at capture and invalidates an open review",
        %{panel: p, snapshot: snapshot} do
     draft =
       p
@@ -396,15 +396,17 @@ defmodule GaoSenseWeb.NetworkPanelTest do
     assert render(checked) =~ "Save this path as a test"
 
     saved = event(checked, "packet-suite", capture)
-    assert saved.assigns.gate == gate
-    assert saved.assigns.review == draft.assigns.review
+    refute saved.assigns.gate.nonce == gate.nonce
+    refute saved.assigns.review
     assert saved.assigns.plan == draft.assigns.plan
     assert [%{"expect" => %{"filter" => "block"}}] = saved.assigns.suite.cases
     assert render(saved) =~ "1 of 1 matched"
     bytes = JSON.encode!(saved.assigns.suite.cases)
     load = %{"nonce" => gate.nonce, "op" => "load", "json" => bytes}
     assert event(draft, "packet-suite", load).assigns.suite == saved.assigns.suite
-    assert event(saved, "packet-toggle", capture).assigns.suite == saved.assigns.suite
+
+    assert event(saved, "packet-toggle", %{capture | "nonce" => saved.assigns.gate.nonce}).assigns.suite ==
+             saved.assigns.suite
 
     moved = event(saved, "down", %{"kind" => "rules", "index" => "0"})
     assert moved.assigns.suite.cases == saved.assigns.suite.cases
@@ -412,6 +414,10 @@ defmodule GaoSenseWeb.NetworkPanelTest do
     assert render(moved) =~ "Run again"
     assert event(moved, "packet-suite", load) == moved
     run = %{"nonce" => moved.assigns.gate.nonce, "op" => "run"}
+    blocked = event(moved, "review")
+    refute blocked.assigns.review
+    assert render(blocked) =~ "failed packet tests"
+    assert render(blocked) =~ "0 of 1 matched"
     failed = event(moved, "packet-suite", run)
     html = render(failed)
     assert html =~ "0 of 1 matched"
@@ -426,7 +432,8 @@ defmodule GaoSenseWeb.NetworkPanelTest do
     assert event(failed, "packet-suite", Map.merge(run, %{"op" => "remove", "index" => "0"})).assigns.suite.cases ==
              []
 
-    preview = event(saved, "inspect-policy", %{"json" => saved.assigns.review})
+    assert event(undone, "review").assigns.review == draft.assigns.review
+    preview = event(saved, "inspect-policy", %{"json" => draft.assigns.review})
     refute render(preview) =~ "Packet tests ·"
 
     assert event(preview, "packet-suite", %{run | "nonce" => preview.assigns.gate.nonce}) ==

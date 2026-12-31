@@ -697,6 +697,54 @@ defmodule GaoSense.Configd.GatewayBundleTest do
              Gateway.request(start(ctx), ["status"])
   end
 
+  test "packet tests guard a bundled policy before networking and on confirmation", ctx do
+    cp =
+      Map.put(ctx.cp, :ifaddrs, fn -> {:ok, [{~c"em0", [flags: [:up], addr: {192, 0, 2, 1}]}]} end)
+
+    pid = start(ctx, checkpoint: cp)
+    json = input()
+    digest = plan(pid, json)
+
+    row = %{
+      "ingress" => "lan",
+      "egress" => "",
+      "protocol" => "tcp",
+      "source" => "192.0.2.20",
+      "source_port" => "50000",
+      "destination" => "192.0.2.1",
+      "port" => "12345",
+      "expect" => %{"filter" => "pass"}
+    }
+
+    assert {:ok, %{"sha256" => sha}} = Gateway.request(pid, ["packet_read"])
+
+    assert {:ok, %{"sha256" => bad}} =
+             Gateway.request(pid, ["packet_save", sha, JSON.encode!([row])])
+
+    assert {:error, :packet_tests_failed} = Gateway.request(pid, ["bundle_plan", "0", json])
+
+    assert {:error, :packet_tests_failed} =
+             Gateway.request(pid, ["bundle_trial", "0", digest, json], :web)
+
+    refute_received {:apply, _}
+
+    assert {:ok, _} =
+             Gateway.request(pid, [
+               "packet_save",
+               bad,
+               JSON.encode!([put_in(row, ["expect", "filter"], "block")])
+             ])
+
+    ticket = trial(pid)
+    assert_received {:apply, "firewall"}
+    File.chmod!(Path.join(cp.dir, "packets.json"), 0o640)
+    assert {:error, :packet_tests_failed} = Gateway.request(pid, ["confirm", ticket])
+    assert_received {:undo, "firewall"}
+    assert_received {:undo, "vlan-add"}
+    assert File.read!(ctx.xml) == @xml
+    assert {:ok, nil} = PFCheckpoint.load(cp)
+  end
+
   test "timeout automatically undoes a network-only trial", ctx do
     pid = start(ctx, timeout_ms: 500)
     trial(pid, input(%{policy: nil, services: []}))

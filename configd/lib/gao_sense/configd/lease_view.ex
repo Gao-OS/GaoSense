@@ -4,7 +4,7 @@ defmodule GaoSense.Configd.LeaseView do
   database is controlled in part by clients. Never relay raw rows, identifiers,
   user context or malformed names to the console.
   """
-  alias GaoSense.Configd.{FilterData, Inspection}
+  alias GaoSense.Configd.{FilterData, Inspection, KeaReservations}
   @limit 128
   @label ~r/\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/i
 
@@ -18,6 +18,53 @@ defmodule GaoSense.Configd.LeaseView do
     {:ok, %{service: name, leases: Enum.take(leases, @limit), truncated: length(leases) > @limit}}
   catch
     _, _ -> {:error, :unavailable}
+  end
+
+  # This view is private to the writer. Never return lease DUIDs on the
+  # operator socket. Ignore delegated prefixes, which have a separate pool.
+  @doc false
+  def addresses6(probe \\ &Inspection.read/1, now \\ System.system_time(:second)) do
+    push = fn key, value, pairs ->
+      false = List.keymember?(pairs, key, 0)
+      [{key, value} | pairs]
+    end
+
+    {reply, :ok, ""} =
+      :json.decode(String.trim_trailing(probe.(:kea6)), :ok, %{object_push: push})
+
+    rows =
+      case reply do
+        %{"result" => 3} ->
+          [] = Map.get(Map.get(reply, "arguments", %{}), "leases", [])
+
+        %{"result" => 0, "arguments" => %{"leases" => rows}} when length(rows) <= 8192 ->
+          rows
+      end
+
+    leases = Enum.flat_map(rows, &address6(&1, now))
+    {:ok, %{leases: Enum.take(leases, @limit), truncated: length(leases) > @limit}}
+  catch
+    _, _ -> {:error, :unavailable}
+  end
+
+  defp address6(%{"type" => "IA_PD"}, _), do: []
+
+  defp address6(
+         %{"type" => type, "ip-address" => ip, "cltt" => start, "valid-lft" => seconds} = row,
+         now
+       )
+       when type in ~w(IA_NA IA_TA) and start in 0..253_402_300_799 and seconds in 0..0xFFFFFFFF do
+    state = Map.get(row, "state", 0)
+    true = state in 0..3
+
+    if state in [2, 3] or seconds == 0 or (seconds != 0xFFFFFFFF and start + seconds <= now) do
+      []
+    else
+      # A live decline or an ambiguous identity cannot prove availability.
+      true = state == 0 and KeaReservations.duid?(row["duid"])
+      {:ok, {_, _, _, _, _, _, _, _} = addr} = FilterData.ip(ip)
+      [%{address: to_string(:inet.ntoa(addr)), duid: String.downcase(row["duid"], :ascii)}]
+    end
   end
 
   defp dnsmasq(data, now) do

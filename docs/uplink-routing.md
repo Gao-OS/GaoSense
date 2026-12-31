@@ -182,13 +182,22 @@ It starts with a version 1 grant, then loads three rules with opposing
 preferences and a weighted pool. Six independent payloads must arrive
 exactly once, four on the first receiver and two on the second. The test
 repeats this after killing the writer and recovering from its journal.
-It checks that a single loss produces three different group decisions,
-that a total outage is reported and that writer restart resets history.
+A 20% loss signal on link A must mark both groups using it as degraded,
+keep the same PF rules and still pass a new TCP connection on A.
 
-The default run makes eight failover and failback cycles. It checks both
-receivers are listening during a dual outage, withdraws the grant and
-verifies the parent rules and routing table. It samples the writer PID,
-resident memory and descriptors on each switch. Peak RSS growth over
+The default run makes eight failover and failback cycles. Odd cycles take
+A out of service and even cycles take B out. The test checks the rule
+that prefers the impaired link, and tests the weighted rule against each
+surviving link. It checks for a settled two-digest journal and unchanged
+parent rules at each switch. Starting from one initial activation in each
+group, the switch counts must reach 9, 17 and 9. The weighted pool changes
+on every loss and recovery, while the other groups change only when their
+preferred path goes down or comes back.
+
+The test checks both receivers are listening during a dual outage, verifies
+that writer restart resets history, withdraws the grant and verifies the
+parent rules and routing table. It samples the writer PID, resident memory
+and descriptors on each switch. Peak RSS growth over
 64 MiB, over 24 additional descriptors or an unexpected restart fails
 the test. Health signals are simulated. Physical carrier loss and real
 ISP performance require a separate lab.
@@ -199,11 +208,36 @@ limit. For a standalone disposable lab, pass `GAOSENSE_UPLINK_VNET_CYCLES`
 (7–2000) to the existing isolated appliance harness. Do not invoke that
 harness on an installed gateway.
 
-For accelerated recovery coverage run the following from `configd/`.
-Both tests use simulated time and device I/O. Each 960-cycle run covers
-24 logical hours, independent of the wall clock.
+### Accelerated recovery checks
+
+Run from `configd/`. Both cycle settings accept 1 through 10,000.
+The checks use a simulated clock and device I/O with real private files.
 
 ~~~sh
 GAOSENSE_UPLINK_CYCLES=960 GAOSENSE_WAN_CYCLES=960 mix test \
-  test/uplink_test.exs test/wan_gateway_test.exs --max-cases 1
+  test/uplink_test.exs test/wan_gateway_test.exs --max-cases 1 --seed 1
 ~~~
+
+| Scenario | Seconds per cycle | Logical hours at 960 cycles |
+| --- | ---: | ---: |
+| IPv4 dual uplink, full outage and grant withdrawal | 90 | 24 |
+| IPv4 four uplinks, eight groups and sixteen rules | 180 | 48 |
+| IPv6 prefix renewal, renumbering and failover | 90 | 24 |
+
+The four-link test keeps the same grant across cycles. Each cycle injects
+short losses, a sustained loss on one link and an unknown result on another.
+A degraded sample interrupts a five-sample recovery. Both links must then
+qualify for six consecutive samples. During a complete outage, the test
+forces one PF load to fail and checks that the audit records an unknown
+outcome. Two cold starts reconstruct the controller from the journal,
+first after the failed load and then while forwarding over the surviving
+links. On alternate cycles the simulated PF adapter also loses successful
+load replies.
+
+The test checks all group paths, cumulative PF write count and file
+inventory every cycle. It limits the serialized controller history to
+16 KiB, the JSON status to 4 KiB, the journal to 192 bytes and the
+audit directory to 256 events. The log reports these history and
+status sizes and the retained event count at the first and last cycles
+and every 64 cycles. These serialized sizes measure retained state.
+Use the FreeBSD test above for process memory and descriptor measurements.

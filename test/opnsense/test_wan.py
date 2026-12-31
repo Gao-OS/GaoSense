@@ -4,7 +4,7 @@ import struct
 import unittest
 
 from wan import (BACKUP_CLIENT, BACKUP_SERVER, CLIENT, GROUP, MULTICAST, SERVER,
-                 advertisement, grant, ip, option, options, udp)
+                 MAC, advertisement, check_reservation, grant, ip, option, options, udp)
 
 
 class PeerTest(unittest.TestCase):
@@ -19,6 +19,21 @@ class PeerTest(unittest.TestCase):
         pseudo = data[22:54] + struct.pack("!II", len(payload), 17)
         total = sum(v[0] for v in struct.iter_unpack("!H", pseudo + payload))
         self.assertEqual(total % 65535, 0)
+
+    def test_advertise_is_bound_to_duid_address_iaid_and_lifetime(self):
+        addr = ip("2001:db8:6::42")
+        ia = struct.pack("!III", 42, 900, 1440) + option(5, addr + struct.pack("!II", 1800, 3600))
+        response = (b"\x02abc" + option(1, b"\x00\x03\x00\x01" + MAC)
+                    + option(2, SERVER) + option(3, ia))
+        self.assertTrue(check_reservation(response, b"abc"))
+        self.assertFalse(check_reservation(response, b"def"))
+        self.assertFalse(check_reservation(b"\x07" + response[1:], b"abc"))
+        for bad in (response.replace(addr, ip("2001:db8:6::100")),
+                    response.replace(MAC, bytes(6)),
+                    response.replace(ia, bytes(4) + ia[4:]),
+                    response[:-1] + b"\x00", response + option(3, ia)):
+            with self.assertRaises(RuntimeError):
+                check_reservation(bad, b"abc")
 
     def test_renewal_binds_router_transaction_and_previous_prefix(self):
         header = b"\x05abc" + option(1, CLIENT) + option(2, SERVER)

@@ -385,7 +385,10 @@ CHECK
   if /usr/local/sbin/gaosense-filter publish-dns ../bad; then exit 1; fi
   /usr/local/sbin/gaosense-filter publish membership | grep -qF '"published":1'
   /usr/local/sbin/gaosense-filter publish-capture 22bdc2c9-195b-460a-8213-bee40b418802 | grep -qF '"published":1'
-  for group in policy unbound membership capture; do
+  if /usr/local/sbin/gaosense-filter publish probe; then exit 1; fi
+  printf '%s\n' '{"payload":"private","message":"private"}' |
+    /usr/local/sbin/gaosense-filter publish-report interface.portprobe | grep -qF '"published":1'
+  for group in policy unbound membership capture probe; do
     report=/var/run/gaosense-reports-$group.json
     test "$(stat -f '%u:%g:%Lp' "$report")" = "0:$gid:640"
     if grep -q private "$report"; then exit 1; fi
@@ -408,6 +411,7 @@ configd_eval _gaosense '
   {:error, :unavailable} = GaoSense.Configd.Client.invoke("unbound.stats")
   {:error, :unavailable} = GaoSense.Configd.Client.invoke("auth.list.groups")
   {:error, :unavailable} = GaoSense.Configd.Client.invoke("interface.capture.view")
+  {:error, :unavailable} = GaoSense.Configd.Client.invoke("interface.portprobe")
 '
 rm /usr/local/sbin/dnsmasq /usr/local/sbin/unbound-control /usr/local/sbin/unbound-checkconf /tmp/pkg_upgrade.json
 rm /usr/local/bin/rrdtool /usr/local/sbin/ntpq /tmp/pkg_upgrade.progress
@@ -500,7 +504,13 @@ configd_eval _gaosense '
     end
   end)
 '
+extra=/var/run/gaosense-gateway/enable-service-web
+test ! -e "$extra" && test ! -L "$extra" || exit 1
+printf '%s\n' netflow.aggregate.start netflow.aggregate.stop syslog.start syslog.reload > "$extra"
+chmod 0600 "$extra"
 configd_eval _gaosense "$(cat "$root/test/freebsd/service_edits.exs")" < "$change"
+rm "$extra"
+"$operator" syslog stop
 rm "$marker"
 "$operator" kea start
 "$operator" kea stop
@@ -647,7 +657,7 @@ wait "$gateway_job" || failed=1
 test "$failed" -eq 0
 pkg delete -y os-gaosense
 test ! -e /var/run/gaosense-offline/interface.portprobe.json
-for report in pf policy unbound gateways bpf ipsec pools spd tunnels wireguard openvpn monit monitor netflow shaper syslog zfs states fingerprints internal tables activity events queries traffic capture dns dnsbl membership; do
+for report in pf policy unbound gateways bpf ipsec pools spd tunnels wireguard openvpn monit monitor netflow shaper syslog zfs states fingerprints internal tables activity events queries traffic capture dns dnsbl membership feed ha probe trace; do
   test ! -e "/var/run/gaosense-reports-$report.json"
 done
 test ! -e /usr/local/sbin/gaosense-gateway

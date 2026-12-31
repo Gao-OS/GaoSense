@@ -282,11 +282,11 @@ defmodule GaoSenseWeb.PolicyFlow do
         <span :if={@count > 0 and !@suite.results} class="pf-count" role="status">Run again</span>
       </div>
       <p :if={@count == 0}>
-        Save a checked packet above or paste tests below. Rerun them after a draft change.
+        Save a checked packet above or paste tests below. Policy review reruns these tests.
       </p>
       <p :if={@suite.error} class="plan-error" role="alert">{@suite.error}</p>
       <div :if={@count > 0}>
-        <p>Draft only · No traffic sent. Leaving the firewall editor clears these tests.</p>
+        <p>Draft only · No traffic sent. Policy review requires every test to match.</p>
         <div class="plan-buttons">
           <.dm_btn
             type="button"
@@ -343,6 +343,55 @@ defmodule GaoSenseWeb.PolicyFlow do
             </div>
           </li>
         </ol>
+      </div>
+      <div :if={@durable} class="plan-import" id="gateway-packet-tests">
+        <strong>Gateway packet tests</strong>
+        <p>Save tests separately to check future trials across sessions and reboots.
+          The watchdog rechecks them before applying and confirming a policy.</p>
+        <%= if @gate.packets do %>
+          <% saved = @gate.packets["cases"] %>
+          <p>{length(saved)} saved · Revision {@gate.packets["revision"]}</p>
+          <p :if={saved == @suite.cases}>Your tests match the saved set.</p>
+          <%= if saved != @suite.cases do %>
+            <details :if={saved != []}>
+              <summary>Inspect saved tests</summary>
+              <pre>{Jason.encode!(saved, pretty: true)}</pre>
+            </details>
+            <button
+              :if={saved != []}
+              type="button"
+              phx-click="load-gateway-tests"
+              phx-value-nonce={@nonce}
+              phx-target={@target}
+            >Replace session tests and run</button>
+            <.approval
+              gate={@gate}
+              prefix="packets-"
+              target={@target}
+              actions={[
+                {"packet_save", if(@count == 0, do: "Clear gateway tests", else: "Save to gateway")}
+              ]}
+            >
+              <fieldset class="policy-history">
+                <label>
+                  <input type="checkbox" name="replace_saved" value="yes" required />
+                  {if @count == 0,
+                    do: "Remove all saved tests from this gateway.",
+                    else:
+                      "Replace all saved tests with these #{@count} cases, including their IP addresses."}
+                </label>
+              </fieldset>
+            </.approval>
+          <% end %>
+          <button type="button" phx-click="reset" phx-target={@target}>Close comparison</button>
+        <% else %>
+          <.approval
+            gate={@gate}
+            prefix="packets-"
+            target={@target}
+            actions={[{"packet_read", "Compare gateway tests"}]}
+          />
+        <% end %>
       </div>
       <details class="plan-import">
         <summary>{if @count > 0, do: "View or replace tests", else: "Paste packet tests"}</summary>

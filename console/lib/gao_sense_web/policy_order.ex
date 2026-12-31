@@ -4,8 +4,6 @@ defmodule GaoSenseWeb.PolicyOrder do
   Report only complete coverage. Dynamic interface references are opaque.
   """
 
-  alias GaoSense.FirewallPlan
-
   def translations(plan), do: Map.new(~w(nat forwards), &{&1, check(plan, &1)})
 
   def check(plan, kind \\ "rules") do
@@ -20,84 +18,8 @@ defmodule GaoSenseWeb.PolicyOrder do
     end
   end
 
-  # Keep containment and the offline packet check on one representation.
-  @doc false
-  def entries(plan, kind) do
-    aliases = Map.new(plan["aliases"], &{&1["name"], &1["values"]})
-    plan[kind] |> Enum.map(&normalize(&1, aliases)) |> Enum.with_index()
-  end
-
-  @doc false
-  def number(ip) do
-    width = if tuple_size(ip) == 4, do: 8, else: 16
-    bytes = for word <- Tuple.to_list(ip), into: <<>>, do: <<word::size(width)>>
-    :binary.decode_unsigned(bytes)
-  end
-
-  defp normalize(rule, aliases) do
-    family = rule["family"] || "inet"
-    ports = port_ranges(rule["port"], aliases)
-
-    outcome =
-      cond do
-        rule["action"] ->
-          rule["action"]
-
-        rule["target_port"] ->
-          # A covered subrange translates identically when its offset matches.
-          [{listen, _}] = ports
-          [{target, _}] = port_ranges(rule["target_port"], aliases)
-          {values(aliases, rule["target"]), target - listen}
-
-        true ->
-          {values(aliases, rule["target"]), Map.get(rule, "port_mode", "auto")}
-      end
-
-    %{
-      action: outcome,
-      interface: rule["interface"],
-      family: family,
-      protocol: rule["protocol"] || "any",
-      source: address(rule["source"], family, aliases),
-      destination: address(rule["destination"] || rule["interface"] <> "ip", family, aliases),
-      ports: ports,
-      source_ports: port_ranges(rule["source_port"], aliases)
-    }
-  end
-
-  defp values(aliases, name), do: Map.get(aliases, name, [name])
-
-  defp port_ranges(name, _) when name in [nil, "any"], do: :any
-
-  defp port_ranges(name, aliases) do
-    # Combine consecutive spans so a range covered by adjacent members
-    # of a single alias is recognized without enumerating individual ports.
-    values(aliases, name)
-    |> Enum.map(&FirewallPlan.port_span/1)
-    |> Enum.sort()
-    |> Enum.reduce([], fn
-      {lo, hi}, [{first, last} | rest] when lo == last + 1 -> [{first, hi} | rest]
-      span, acc -> [span | acc]
-    end)
-  end
-
-  defp address("any", _, _), do: :any
-
-  defp address(name, family, aliases) do
-    # Aliases may mix IPv4 and IPv6. The compiler expands just one family.
-    ranges =
-      for item <- values(aliases, name),
-          String.contains?(item, ":") == (family == "inet6"),
-          [host | prefix] = String.split(item, "/"),
-          {:ok, ip} <- [:inet.parse_strict_address(String.to_charlist(host))] do
-        first = number(ip)
-        bits = if family == "inet6", do: 128, else: 32
-        size = if prefix == [], do: 1, else: Integer.pow(2, bits - String.to_integer(hd(prefix)))
-        {first, first + size - 1}
-      end
-
-    if ranges == [], do: {:dynamic, name}, else: ranges
-  end
+  defdelegate entries(plan, kind), to: GaoSense.PacketPath
+  defdelegate number(ip), to: GaoSense.PacketPath
 
   # At any destination port shared by the two rows, how much of the
   # client selection can this earlier entry match? Compare large source

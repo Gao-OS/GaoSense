@@ -114,6 +114,39 @@ previous deployment and leaves the draft available. Rollback cannot
 recall an issued lease. Neither the stock Kea configuration nor the
 lease database is edited by the watchdog.
 
+### Editing Kea IPv6 reservations
+
+Use the independent Kea DHCPv6 service on a static LAN or OPT /64.
+Start with an empty binding list so the gateway can verify the running
+service and its lease database before any address is reserved. Existing
+profiles with no reservations render exactly as before.
+
+1. Enable live deployment for `kea6` and Web trials. Root must also
+   create `/var/run/gaosense-gateway/enable-kea6-reservations` with the
+   same ownership and mode as `enable-template-web`. Write exactly
+   `kea6-reservations-v1` followed by one LF. The IPv4 grant is separate.
+2. Under **Manage → DNS & DHCP → Kea DHCPv6**, edit **Static IPv6
+   bindings**. The optional `reservations` list accepts up to 16 rows
+   within the 4 KiB profile limit. Each contains a `duid` (4–128 hex
+   octets separated by colons), an `address` outside the dynamic pool
+   and a single-label `hostname`. Each value must be unique. The editor
+   reserves one IA_NA address per DUID. The DNS server, router, virtual
+   IPs and imported reservations are excluded. Save the draft without
+   changing other settings, including delegated prefixes.
+3. Choose **Manage → Service trials → Edit Kea IPv6 reservations**.
+   Review each DUID and address change. Start the 60-second trial,
+   check the client's offered address and confirm or roll back.
+   Remove the grant when finished.
+
+The gateway queries `lease6-get-all` at review, before activation and at
+confirmation. It rejects an unavailable or incomplete snapshot, more than
+128 active address leases or a conflicting active DUID or address.
+A lease matching the new DUID and address can be confirmed. Prefix
+delegation leases are independent. The live lease identifiers stay inside
+the writer. The audit target is `kea6.reservations`. A rollback restores
+the deployed configuration and keeps the saved draft. It cannot recall
+an address already leased during the trial.
+
 ### Withdrawing managed Unbound overrides
 
 This Web operation covers the GaoSense Unbound portion of `dns.reload`.

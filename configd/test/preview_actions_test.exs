@@ -44,7 +44,7 @@ defmodule GaoSense.Configd.PreviewActionsTest do
     %{defs: defs}
   end
 
-  test "all 25 previews require the exact signature, stay local and never authorize a service", %{
+  test "all 25 previews stay local and only OpenSSH has a separate service path", %{
     defs: defs,
     tmp_dir: dir
   } do
@@ -55,7 +55,7 @@ defmodule GaoSense.Configd.PreviewActionsTest do
 
     for {name, row} <- defs do
       assert Actions.mode(name, row) == :local
-      refute Services.authorized?(name, row)
+      assert Services.authorized?(name, row) == String.starts_with?(name, "openssh.")
       assert Actions.mode(name, %{row | source: "actions_mine.conf"}) == :catalog
 
       for field <- ~w(command parameters type allowed_groups errors cache_ttl) do

@@ -97,7 +97,8 @@ defmodule GaoSense.Local do
     _ -> :error
   end
 
-  defp interface({name, opts}) do
+  @doc false
+  def interface({name, opts}) do
     status =
       case Enum.uniq(for {:flags, flags} <- opts, do: :up in flags) do
         [true] -> :running

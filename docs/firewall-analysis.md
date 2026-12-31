@@ -48,18 +48,64 @@ and, when checked, the source translation and port mode. An unresolved
 path cannot become a baseline.
 
 After changing an alias, editing a filter, reordering rules, replacing the
-draft or using Undo, choose **Run all tests**. Every packet starts with the
-same interface snapshot and no state. Renumbering a rule with the same
+draft or using Undo, choose **Run all tests** to inspect the result.
+**Review policy** also reruns all session tests. A failed or uncertain
+path stops review. Changing tests invalidates an open policy review.
+The console checks the cases again before compilation and a timed trial,
+including a deployment that carries this policy. Every packet starts
+with the same interface snapshot and no state. Renumbering a rule with the same
 effect preserves the result. A path that depends on a missing prefix or
 an ambiguous address needs review, even if the test only specifies a
 filter. Follow a numbered rule link to inspect its entry.
 **No match** leaves the decision to the parent and is distinct from a block.
 
-Use **Copy tests** to keep a set outside this session. The text includes
-the packet addresses. Leaving the editor, losing the session or receiving
-a changed interface snapshot clears the tests. Closing the single packet
-form leaves saved cases available. Testing never sends a packet, contacts
-Configd, changes an approval or includes test data in the policy export.
+The working set stays in this editor when you switch between Firewall
+and Deployment. Other sections, a new interface snapshot or a disconnected
+session can clear it. Use **Copy tests** for an external copy. The text
+includes packet addresses. Test data stays out of the policy export.
+Offline replay sends no traffic.
+
+### Keeping a gateway-wide set
+
+Enable [PF persistence](policy-history.md) and authenticated Web edits.
+After **Check status**, open a firewall draft with a filter and select
+**Compare gateway tests**. Enter the separate change password to inspect
+the saved revision. Choose **Replace session tests and run** to load it.
+Loading discards the session copy and leaves the gateway unchanged.
+
+To publish local cases, compare first, check the replacement box and
+approve **Save to gateway**. All subsequent portable PF trials on this
+gateway must satisfy the saved cases, including trials from other browsers,
+the root CLI, policy history, alias refresh and deployments. A test may
+intentionally express a requirement the current draft fails. Saving tests
+never changes a running rule. To remove the requirement, remove all
+session cases, compare, and explicitly approve **Clear gateway tests**.
+A stale save fails even when an intervening revision restored identical
+cases. After a lost response, compare again before retrying.
+
+The root CLI offers the same operations. `gaosense-gateway packet_read`
+returns the cases, revision and SHA-256. Feed the array alone to
+`gaosense-gateway packet_save SHA256` on standard input using the digest
+from the latest read. An empty array clears the set and advances its revision.
+The watchdog atomically replaces
+`/usr/local/etc/gaosense-policy/packets.json` (root, mode 0600) in the
+private PF directory. Treat the file and its backups as sensitive. The
+audit entry records the operation and outcome without packet addresses.
+
+Before a trial the watchdog reads the saved cases itself, reconstructs the
+exact candidate program and resolves logical interfaces from the appliance
+XML and current network addresses. For deployments it checks again after
+network staging and before loading PF. At confirmation it rechecks both
+the suite revision and the paths. A missing interface, uncertain result,
+changed expectation or unreadable library prevents application or triggers
+rollback. A nonempty set also refuses generated PF text without a portable
+plan. A gateway without persistence has only the session checks. A missing
+file starts at revision zero with no tests.
+
+Boot recovery, cancellation, expiry and the explicit **Restore previous
+firewall policy** operation remain available independently of the tests.
+The saved set does not constrain unrelated network-only changes, parent PF
+rules, or established connections. Verify connectivity before confirming.
 
 ### Supplying expected results
 

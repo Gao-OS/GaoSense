@@ -78,6 +78,47 @@ def receive(stream, deadline, port):
     raise TimeoutError("IPv6 peer deadline")
 
 
+def check_reservation(data, xid):
+    """Only accept ADVERTISE for this SOLICIT, DUID and IA_NA."""
+    if data[:4] != b"\x02" + xid:
+        return False
+    opts = options(data[4:])
+    ia = opts.get(3, b"")
+    if (opts.get(1) != b"\x00\x03\x00\x01" + MAC or not opts.get(2)
+            or len(ia) < 12 or ia[:4] != struct.pack("!I", 42)):
+        raise RuntimeError("unexpected DHCPv6 reservation identity")
+    address = options(ia[12:]).get(5, b"")
+    if (address[:16] != ip("2001:db8:6::42") or
+            address[16:24] != struct.pack("!II", 1800, 3600)):
+        raise RuntimeError("unexpected DHCPv6 reservation address or lifetime")
+    return True
+
+
+def verify_reservation(path):
+    # One disconnected client. No REQUEST or Rapid Commit, so a test
+    # reservation never persists as a new lease after cancellation.
+    xid = os.urandom(3)
+    msg = (b"\x01" + xid + option(1, b"\x00\x03\x00\x01" + MAC)
+           + option(8, b"\0\0") + option(3, struct.pack("!III", 42, 0, 0)))
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+        stream.connect(path)
+        deadline = time.monotonic() + 25
+        retry = 0
+        while time.monotonic() < deadline:
+            now = time.monotonic()
+            if now >= retry:
+                stream.sendall(udp(GROUP, MULTICAST, 546, msg))
+                retry = now + 2
+            try:
+                _, _, tag, data = receive(stream, min(deadline, now + 2), 6)
+            except TimeoutError:
+                continue
+            if (tag[0] == 17 and data[:4] == struct.pack("!HH", 547, 546) and
+                    check_reservation(data[8:], xid)):
+                return
+    raise RuntimeError("missing DHCPv6 reservation advertisement")
+
+
 def grant(kind, payload, generation):
     if (len(payload) < 4 or payload[0] != kind or
             (generation, kind) not in (("b", 1), ("b", 3), ("c", 5), ("ab01", 1), ("ab01", 3))):

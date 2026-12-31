@@ -947,6 +947,87 @@ defmodule GaoSenseWeb.ServicePanelTest do
     assert render(review(full, %{"hosts" => entries})) =~ "exceeds 4 KiB"
   end
 
+  @duid "00:03:00:01:02:00:00:00:00:42"
+  @ip6 "2001:db8:1::42"
+
+  test "Kea6 drafts round-trip typed address reservations and keep empty historical profiles", %{
+    panel: p
+  } do
+    kea = event(p, "profile", %{"profile" => "kea6"})
+    assert render(kea) =~ "Static IPv6 bindings"
+    row = %{"start" => "2001:db8:1::100", "end" => "2001:db8:1::1ff", "dns" => "2001:db8:1::53"}
+    form = %{"interface" => "lan", "lease" => "3600", "dhcp6" => %{"0" => row}}
+    fields = JSON.decode!(review(kea, form).assigns.review)
+    refute Map.has_key?(fields, "reservations")
+    binding = %{"duid" => @duid, "address" => @ip6, "hostname" => "printer"}
+    draft = event(kea, "add", %{"group" => "reservations6"})
+    assert render(draft) =~ "Client DUID"
+    post = Map.put(form, "reservations6", %{"0" => binding})
+    refute review(kea, post).assigns.review
+
+    for {key, bad} <- [
+          {"duid", "00:xx"},
+          {"address", "192.0.2.11"},
+          {"hostname", "untrusted.name"}
+        ] do
+      refute review(draft, put_in(post, ["reservations6", "0", key], bad)).assigns.review
+    end
+
+    checked = review(draft, post)
+    params = JSON.decode!(checked.assigns.review)
+    assert params == Map.put(fields, "reservations", [binding])
+    assert GaoSenseWeb.ServiceDraft.load("kea6", params) == checked.assigns.fields
+    assert GaoSenseWeb.ServiceDraft.load("kea6", fields)["reservations6"] == []
+    refute GaoSenseWeb.ServiceDraft.load("kea6", Map.put(fields, "reservations", [@binding]))
+    removed = event(checked, "remove", %{"group" => "reservations6", "index" => "0"})
+    refute removed.assigns.review
+    assert JSON.decode!(review(removed, form).assigns.review) == fields
+  end
+
+  test "Kea6 trial checks the family and compares DUIDs independently of prefix delegation", %{
+    panel: p
+  } do
+    group = "kea6-reservations"
+    selected = p |> section("templates") |> event("template-select", %{"group" => group})
+    assert render(selected) =~ "Edit Kea IPv6 reservations"
+    subnet = %{"pools" => [%{"pool" => "2001:db8:1::100 - 2001:db8:1::1ff"}], "pd-pools" => []}
+    encode = fn subnet -> JSON.encode!(%{"Dhcp6" => %{"subnet6" => [subnet]}}) end
+    host = %{"duid" => @duid, "ip-addresses" => [@ip6], "hostname" => "printer"}
+    old = encode.(subnet)
+    new = encode.(Map.put(subnet, "reservations", [host]))
+    row = %{"service" => "kea6", "previous" => old, "content" => new}
+    data = %{@template | "profiles" => [row]}
+    args = ["template_review", group]
+    checked = selected |> approve("template_review") |> reply(TemplatePlan.decode(args, data))
+    html = render(checked)
+    assert html =~ "Add binding × 1"
+    assert html =~ "After · 2001:db8:1::42 · printer"
+    assert html =~ @duid
+    refute html =~ @proof
+
+    for other <- ["kea6", "kea-reservations"] do
+      assert {:error, :unknown} = TemplatePlan.decode(["template_review", other], data)
+    end
+
+    for bad <- [
+          %{row | "previous" => ""},
+          %{row | "content" => String.replace(new, "pd-pools", "pd-other")},
+          %{row | "content" => String.replace(new, @duid, "invalid")},
+          %{row | "content" => String.replace(new, @ip6, "192.0.2.1")}
+        ] do
+      assert {:error, :unknown} = TemplatePlan.decode(args, %{data | "profiles" => [bad]})
+    end
+
+    applied =
+      checked
+      |> approve("template_apply")
+      |> reply(TemplatePlan.decode(["template_apply", group, @digest, @proof], @trial))
+
+    assert render(applied) =~ "cannot revoke an issued lease"
+    refute render(applied) =~ @ticket
+    assert approve(applied, "cancel").assigns.working
+  end
+
   test "Kea DHCPv6 requires one pool and accepts one optional routed aggregate", %{panel: p} do
     kea = event(p, "profile", %{"profile" => "kea6"})
     assert render(kea) =~ "Prefix delegation"
@@ -1098,6 +1179,40 @@ defmodule GaoSenseWeb.ServicePanelTest do
     assert render(review(demo)) =~ "Profile request"
     refute render(review(demo)) =~ "password"
     refute approve(review(demo), "profile_plan").assigns.working
+  end
+
+  test "Lifecycle displays scoped verbs and labels the extra root grant", %{
+    state: state,
+    panel: panel
+  } do
+    actions =
+      for name <-
+            ~w(cron.restart syslog.stop syslog.reload netflow.aggregate.start openssh.start),
+          do: %{name: name, support: "local"}
+
+    {:ok, panel} =
+      ServicePanel.update(put_in(state, [:snapshot, :compat, :actions], actions), panel)
+
+    ready = section(panel, "service")
+
+    assert ready.assigns.context.operations == [
+             {"cron", ["restart"]},
+             {"netflow.aggregate", ["start"]},
+             {"syslog", ["reload"]}
+           ]
+
+    for {name, verb} <- [
+          {"cron", "restart"},
+          {"netflow.aggregate", "start"},
+          {"syslog", "reload"}
+        ] do
+      review = prepare(ready, name, verb)
+      assert render(review) =~ "enable-service-web"
+      assert approve(review, "service").assigns.working
+    end
+
+    refute prepare(ready, "syslog", "stop").assigns.review
+    refute prepare(ready, "openssh", "start").assigns.review
   end
 
   test "lifecycle requires matching local definitions, visible review and a separate password", %{

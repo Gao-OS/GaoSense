@@ -10,12 +10,13 @@ defmodule GaoSenseWeb.ServiceDraft do
     "pools" => {8, %{"start" => "", "end" => ""}},
     "dhcp6" => {1, %{"start" => "", "end" => "", "dns" => ""}},
     "delegation" => {1, %{"prefix" => "", "length" => "56", "size" => "64"}},
+    "reservations6" => {16, %{"duid" => "", "address" => "", "hostname" => ""}},
     "reservations" => {16, %{"mac" => "", "address" => "", "hostname" => ""}}
   }
 
   def groups("unbound"), do: ~w(hosts forwards blocked)
   def groups("dnsmasq"), do: ~w(pools reservations dhcp6)
-  def groups("kea6"), do: ~w(dhcp6 delegation)
+  def groups("kea6"), do: ~w(dhcp6 reservations6 delegation)
   def groups("radvd"), do: []
   def groups("kea"), do: ~w(pools reservations)
 
@@ -34,6 +35,7 @@ defmodule GaoSenseWeb.ServiceDraft do
       "interface" => (List.first(interfaces) || %{})[:id] || "",
       "lease" => "3600",
       "dhcp6" => [if(demo, do: pool, else: blank("dhcp6"))],
+      "reservations6" => [],
       "delegation" => []
     }
   end
@@ -99,7 +101,13 @@ defmodule GaoSenseWeb.ServiceDraft do
 
   defp read(expected, received)
        when is_map(expected) and map_size(received) == map_size(expected) do
-    Map.new(expected, fn {key, value} -> {key, read(value, Map.fetch!(received, key))} end)
+    Map.new(expected, fn {key, value} ->
+      entry = Map.fetch!(received, key)
+
+      if key == "duid" and is_binary(entry) and byte_size(entry) <= 383,
+        do: {key, entry},
+        else: {key, read(value, entry)}
+    end)
   end
 
   defp read(expected, received)
@@ -128,7 +136,17 @@ defmodule GaoSenseWeb.ServiceDraft do
 
   def load("dnsmasq", %{"dhcp6" => []}), do: nil
 
+  def load("kea6", %{"reservations6" => _}), do: nil
+
   def load(service, params) when is_map(params) do
+    params =
+      if service == "kea6" do
+        {rows, params} = Map.pop(params, "reservations", [])
+        Map.put(params, "reservations6", rows)
+      else
+        params
+      end
+
     params = if service in ~w(dnsmasq kea), do: Map.put_new(params, "domain", ""), else: params
 
     params = if service == "dnsmasq", do: Map.put_new(params, "dhcp6", []), else: params
@@ -162,6 +180,13 @@ defmodule GaoSenseWeb.ServiceDraft do
     params = if fields["domain"] == "", do: Map.delete(fields, "domain"), else: fields
     params = if fields["dhcp6"] == [], do: Map.delete(params, "dhcp6"), else: params
     params = if fields["blocked"] == [], do: Map.delete(params, "blocked"), else: params
+
+    params =
+      case Map.pop(params, "reservations6", []) do
+        {[], rest} -> rest
+        {rows, rest} -> Map.put(rest, "reservations", rows)
+      end
+
     json = JSON.encode!(params)
 
     if byte_size(json) <= 4096,
@@ -209,6 +234,7 @@ defmodule GaoSenseWeb.ServiceDraft do
       end)
   end
 
+  defp valid?("duid", duid, "reservations6"), do: GaoSense.Configd.KeaReservations.duid?(duid)
   defp valid?("domain", "", context) when context == :stored or is_list(context), do: true
   defp valid?(_, v, _) when not is_binary(v) or byte_size(v) not in 1..254, do: false
   defp valid?("interface", id, :stored), do: Regex.match?(~r/\A(?:lan|opt[1-9][0-9]{0,4})\z/, id)
@@ -239,6 +265,7 @@ defmodule GaoSenseWeb.ServiceDraft do
   end
 
   defp valid?("address", ip, group) when group in ~w(hosts forwards), do: ipv6?(ip) or ipv4?(ip)
+  defp valid?("address", ip, "reservations6"), do: ipv6?(ip)
   defp valid?(_, ip, "dhcp6"), do: ipv6?(ip)
   defp valid?(_, ip, _), do: ipv4?(ip)
 

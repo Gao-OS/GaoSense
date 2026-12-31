@@ -19,7 +19,7 @@ defmodule GaoSenseWeb.ServiceImpact do
   end
 
   def compare(service, %{previous: old, content: new}) when service in ~w(dnsmasq kea kea6) do
-    bindings = if service == "kea", do: reservations(old, new), else: []
+    bindings = if service in ~w(kea kea6), do: reservations(service, old, new), else: []
     old = pools(service, old)
     new = pools(service, new)
 
@@ -37,8 +37,8 @@ defmodule GaoSenseWeb.ServiceImpact do
   defp count(_, []), do: []
   defp count(label, list), do: ["#{label} × #{length(list)}"]
 
-  defp reservations(old, new) do
-    rows = KeaReservations.edits(old, new)
+  defp reservations(service, old, new) do
+    rows = KeaReservations.edits(old, new, service)
 
     count("Add binding", Enum.filter(rows, &is_nil(&1.old))) ++
       count("Edit binding", Enum.filter(rows, &(&1.old && &1.new))) ++

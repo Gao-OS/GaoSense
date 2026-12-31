@@ -34,9 +34,9 @@ defmodule GaoSenseWeb.TemplatePlan do
             true = DNSPolicy.allowed?(change.previous, change.content, mode)
           end
 
-          if name == "kea" do
-            mode = if group == KeaReservations.group(), do: group
-            true = KeaReservations.allowed?(change.previous, change.content, mode)
+          if name in ~w(kea kea6) do
+            mode = if group == KeaReservations.group(name), do: group
+            true = KeaReservations.allowed?(change.previous, change.content, mode, name)
           end
 
           {name, change}

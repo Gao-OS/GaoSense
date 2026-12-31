@@ -30,7 +30,7 @@ defmodule GaoSense.Configd.TemplateTrial do
   @invalid {:error, :invalid_parameters}
   @withdraw "unbound-withdraw"
   @blocks DNSPolicy.groups()
-  @reservations KeaReservations.group()
+  @reservations KeaReservations.groups()
   @empty digest("")
 
   def prepare(%{profiles: %{live: _}, audit: audit} = s, group)
@@ -59,7 +59,7 @@ defmodule GaoSense.Configd.TemplateTrial do
         cond do
           group == @withdraw -> Map.put(op, "retained_draft", digest(hd(plans).retained_draft))
           group in @blocks -> Map.put(op, "blocklist", group)
-          group == @reservations -> Map.put(op, "reservations", true)
+          group in @reservations -> Map.put(op, "reservations", true)
           true -> op
         end
 
@@ -83,8 +83,8 @@ defmodule GaoSense.Configd.TemplateTrial do
   defp plans(store, ["unbound"], mode, xml) when mode in @blocks,
     do: ProfileDeploy.blocklist_prepare(store, xml, mode)
 
-  defp plans(store, ["kea"], @reservations, xml),
-    do: ProfileDeploy.reservations_prepare(store, xml)
+  defp plans(store, [name], group, xml) when group in @reservations,
+    do: ProfileDeploy.reservations_prepare(store, xml, name)
 
   defp plans(store, names, _, xml), do: ProfileDeploy.bundle_prepare(store, names, xml, xml)
 
@@ -140,9 +140,9 @@ defmodule GaoSense.Configd.TemplateTrial do
     end
   end
 
-  defp grant(s, @reservations) do
-    with {:ok, template} <- grant(s, "kea"),
-         {:ok, reservations} <- marker(s, "enable-kea-reservations", "kea-reservations-v1\n") do
+  defp grant(s, group) when group in @reservations do
+    with {:ok, template} <- marker(s, "enable-template-web", "template-web-v1\n"),
+         {:ok, reservations} <- marker(s, "enable-" <> group, group <> "-v1\n") do
       {:ok, {template, reservations}}
     end
   end
@@ -177,8 +177,8 @@ defmodule GaoSense.Configd.TemplateTrial do
   def validate(%{"publishing" => true} = op),
     do: validate(Map.delete(op, "publishing"))
 
-  def validate(%{"reservations" => true, "profiles" => [["kea", old, _]]} = op)
-      when old != @empty and map_size(op) == 6 do
+  def validate(%{"reservations" => true, "profiles" => [[name, old, _]]} = op)
+      when name in ~w(kea kea6) and old != @empty and map_size(op) == 6 do
     validate(Map.delete(op, "reservations"))
   end
 
@@ -231,11 +231,11 @@ defmodule GaoSense.Configd.TemplateTrial do
 
   defp names(op), do: Enum.map(op["profiles"], &hd/1)
   defp group(%{"retained_draft" => _}), do: @withdraw
-  defp group(%{"reservations" => true}), do: @reservations
+  defp group(%{"reservations" => true} = op), do: KeaReservations.group(hd(names(op)))
   defp group(%{"blocklist" => mode}), do: mode
   defp group(op), do: Enum.join(names(op), ",")
   def target(%{"retained_draft" => _}), do: "unbound.withdraw"
-  def target(%{"reservations" => true}), do: "kea.reservations"
+  def target(%{"reservations" => true} = op), do: hd(names(op)) <> ".reservations"
   def target(%{"blocklist" => mode}), do: DNSPolicy.action(mode)
   def target(op), do: Enum.join(names(op), ".")
 

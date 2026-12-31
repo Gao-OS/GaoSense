@@ -120,6 +120,10 @@ defmodule GaoSenseWeb.ServiceEditor do
         Once Kea is running, save static binding changes separately from other edits.
         Apply them under Service trials → Edit Kea IPv4 reservations.
       </p>
+      <p :if={@profile == "kea6"}>
+        Start Kea DHCPv6 with an empty binding list. Save binding changes separately, then
+        use Service trials → Edit Kea IPv6 reservations.
+      </p>
       <.group
         :for={name <- ServiceDraft.groups(@profile)}
         name={name}
@@ -170,6 +174,11 @@ defmodule GaoSenseWeb.ServiceEditor do
       {"Prefix delegation · optional", "routed pool",
        "Use a separate routed aggregate (/48 to /63). Each downstream router receives a longer prefix, up to /64. Arrange routing separately."}
 
+  defp labels("reservations6"),
+    do:
+      {"Static IPv6 bindings", "IPv6 binding",
+       "Reserve one address per DUID on this /64 outside the dynamic range. Use colon-separated hexadecimal bytes. Prefix delegation is separate."}
+
   defp labels("reservations"),
     do:
       {"Static bindings", "binding",
@@ -208,6 +217,13 @@ defmodule GaoSenseWeb.ServiceEditor do
       {"prefix", "Network address", 39, "2001:db8:2::"},
       {"length", "Pool prefix length", 2, "56"},
       {"size", "Delegated prefix length", 2, "64"}
+    ]
+
+  defp inputs("reservations6"),
+    do: [
+      {"duid", "Client DUID", 383, "00:03:00:01:02:00:00:00:00:42"},
+      {"address", "Reserved IPv6", 39, "2001:db8:1::42"},
+      {"hostname", "Hostname", 63, "printer"}
     ]
 
   defp inputs("reservations"),

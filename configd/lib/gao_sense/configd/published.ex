@@ -83,21 +83,27 @@ defmodule GaoSense.Configd.Published do
     source = source(group, probe, xml)
 
     reports =
-      if group in ~w(queries tables traffic) do
-        ReportProjection.collect(group, source)
-      else
-        Map.new(names, fn name ->
-          # Derive the text report from typed events. Do not parse or
-          # include a formatted log line in the shared file.
-          lookup = if name == "system.diag.log_stream", do: "system.diag.log", else: name
+      cond do
+        ReportGroups.archive?(group) ->
+          [name] = names
+          %{name => GaoSense.Configd.OfflineReport.shared(name, source.(:archive_input))}
 
-          args = if ReportGroups.manual?(group), do: [source.(:selection)], else: []
+        group in ~w(queries tables traffic) ->
+          ReportProjection.collect(group, source)
 
-          case Filter.invoke(lookup, args, definitions, source) do
-            {:ok, value} -> {name, project_selected(name, args, value)}
-            {:error, code} -> throw(code)
-          end
-        end)
+        true ->
+          Map.new(names, fn name ->
+            # Derive the text report from typed events. Do not parse or
+            # include a formatted log line in the shared file.
+            lookup = if name == "system.diag.log_stream", do: "system.diag.log", else: name
+
+            args = if ReportGroups.manual?(group), do: [source.(:selection)], else: []
+
+            case Filter.invoke(lookup, args, definitions, source) do
+              {:ok, value} -> {name, project_selected(name, args, value)}
+              {:error, code} -> throw(code)
+            end
+          end)
       end
 
     true = Enum.sort(Map.keys(reports)) == Enum.sort(names)

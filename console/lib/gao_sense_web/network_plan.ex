@@ -333,26 +333,11 @@ defmodule GaoSenseWeb.NetworkPlan do
   end
 
   def export(plan, interfaces) do
-    with :ok <- FirewallPlan.validate(plan),
-         known = Enum.flat_map(interfaces, &[&1.id, &1.id <> "ip"]),
-         endpoints =
-           for(
-             kind <- ~w(rules nat forwards),
-             item <- plan[kind],
-             key <- ~w(interface source destination target),
-             is_binary(item[key]),
-             do: item[key]
-           ),
-         true <-
-           Enum.all?(
-             endpoints,
-             &(not Regex.match?(~r/\A(?:lan|wan|opt[1-9][0-9]*)(?:ip)?\z/, &1) or &1 in known)
-           ),
+    with :ok <- FirewallPlan.validate_interfaces(plan, interfaces),
          bytes = Jason.encode!(plan, pretty: true) <> "\n",
          :ok <- if(byte_size(bytes) <= 65536, do: :ok, else: {:error, :too_large}) do
       {:ok, bytes}
     else
-      false -> {:error, :interface}
       error -> error
     end
   end

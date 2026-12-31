@@ -14,10 +14,11 @@ defmodule GaoSense.Configd.ProfileGroups do
   @singles ~w(unbound dnsmasq kea kea6 radvd)
   @templates @singles ++ Enum.map(@batches, &Enum.join(&1, ","))
   @dns_groups GaoSense.Configd.DNSPolicy.groups() ++ ["unbound-withdraw"]
-  @reservations GaoSense.Configd.KeaReservations.group()
-  @web_trials @templates ++ @dns_groups ++ [@reservations]
-  def web_only?(group), do: group in @dns_groups or group == @reservations
-  def services(@reservations), do: ["kea"]
+  @reservations GaoSense.Configd.KeaReservations.groups()
+  @web_trials @templates ++ @dns_groups ++ @reservations
+  def web_only?(group), do: group in @dns_groups or group in @reservations
+  def services("kea-reservations"), do: ["kea"]
+  def services("kea6-reservations"), do: ["kea6"]
   def services(group) when group in @dns_groups, do: ["unbound"]
   def services(group), do: String.split(group, ",")
   def templates, do: @web_trials

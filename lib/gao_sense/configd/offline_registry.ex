@@ -44,6 +44,6 @@ defmodule GaoSense.Configd.OfflineRegistry do
         do: Map.put(fields, "cache_ttl", Integer.to_string(lifetime(name))),
         else: fields
 
-    {name, :local, :offline, opts}
+    {name, :native, :published, opts}
   end
 end

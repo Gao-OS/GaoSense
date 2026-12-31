@@ -8,7 +8,9 @@ defmodule GaoSense.Configd.OfflineReportTest do
     Import,
     OfflineRegistry,
     OfflineReport,
-    Protocol
+    Protocol,
+    Published,
+    ReportGroups
   }
 
   @moduletag :tmp_dir
@@ -46,24 +48,22 @@ defmodule GaoSense.Configd.OfflineReportTest do
   defp read(store, name, at \\ 200),
     do: OfflineReport.read_snapshot(name, &xml/1, store, fn -> at end)
 
-  test "only the completed audit is socket readable and no report accepts a destination",
+  test "native reads require a published summary or completed audit and never accept a destination",
        %{defs: defs, tmp_dir: dir} do
     path = Path.join(dir, "catalog")
     assert {:ok, _} = Import.publish(@xml, dir, path)
     no_read = fn _ -> flunk("unexpected probe") end
 
     for {name, row} <- defs do
-      if name == "firmware.audit" do
-        assert Actions.mode(name, row) == :native
+      assert Actions.mode(name, row) == :native
+      assert is_nil(ActionRegistry.local_scope(name))
 
-        assert [1, "error", "invalid_parameters"] =
-                 Protocol.handle(JSON.encode!([1, "compat.invoke", name, ["target"]]), path)
-                 |> JSON.decode!()
-      else
-        assert ActionRegistry.local_scope(name) == :offline
-        assert Actions.mode(name, row) == :local
+      assert [1, "error", "invalid_parameters"] =
+               Protocol.handle(JSON.encode!([1, "compat.invoke", name, ["target"]]), path)
+               |> JSON.decode!()
 
-        assert [1, "error", "local_only"] =
+      if name != "firmware.audit" do
+        assert [1, "error", "unavailable"] =
                  Protocol.handle(JSON.encode!([1, "compat.invoke", name, []]), path)
                  |> JSON.decode!()
       end
@@ -75,6 +75,65 @@ defmodule GaoSense.Configd.OfflineReportTest do
         changed = %{row | options: Map.put(row.options, key, "changed")}
         assert {:error, :denied} = Filter.invoke(name, [], Map.put(defs, name, changed), no_read)
       end
+    end
+  end
+
+  test "publications accept fresh typed input, refuse sampler and hide HA instance data", ctx do
+    for {name, input, expected} <- [
+          {"firmware.feed", @feed,
+           %{
+             "items" => [
+               %{"title" => "Release 1", "published" => "Dec 31"},
+               %{"title" => "Patch & Update", "published" => nil}
+             ]
+           }},
+          {"system.ha.services_cached", @services, %{"running" => 1, "total" => 2}},
+          {"interface.portprobe", @probe,
+           %{"response_bytes" => 7, "message_present" => true, "received_data" => true}},
+          {"interface.traceroute", @trace,
+           %{"rows" => 2, "responses" => 1, "silent" => 1, "timeout" => true}}
+        ] do
+      group = ReportGroups.group(name)
+      assert ReportGroups.manual?(group)
+      refute ReportGroups.live?(name)
+
+      reader = fn
+        :xml -> @xml
+        :archive_input -> input
+      end
+
+      none = fn _ -> flunk("denied before reading") end
+      generation = fn -> [1] end
+      assert {:error, :denied} = Published.collect(group, ctx.defs, none, generation, "sampler")
+
+      assert {:error, :denied} =
+               Published.collect(group, Map.delete(ctx.defs, name), none, generation)
+
+      assert {:error, _} =
+               Published.collect(
+                 group,
+                 ctx.defs,
+                 fn
+                   :xml -> @xml
+                   :archive_input -> "bad"
+                 end,
+                 generation
+               )
+
+      assert {:ok, bytes, 1} = Published.collect(group, ctx.defs, reader, generation)
+      refute bytes =~ ~r/private|dnsmasq|192\.0\.2/
+      [2, "operator", ^group, at, [1], id, _] = JSON.decode!(bytes)
+      expires = at + 1000 * OfflineRegistry.lifetime(name)
+
+      assert {:ok, %{value: %{"live" => false, "report" => ^expected}}} =
+               Published.decode(bytes, name, at, id, [1], expires - 1)
+
+      assert {:error, :unavailable} = Published.decode(bytes, name, at, id, [1], expires + 1)
+      assert {:error, :unavailable} = Published.decode(bytes, name, at, id, [2], at)
+      fake = String.replace(bytes, ~s("operator"), ~s("sampler"))
+      assert {:error, :unavailable} = Published.decode(fake, name, at, id, [1], at)
+      # The input does not implicitly replace the private cache.
+      assert {:error, :unavailable} = read(ctx.store, name)
     end
   end
 

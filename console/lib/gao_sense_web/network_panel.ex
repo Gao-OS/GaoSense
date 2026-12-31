@@ -134,7 +134,7 @@ defmodule GaoSenseWeb.NetworkPanel do
         suite: if(assigns.active and not changed, do: socket.assigns.suite, else: %PacketSuite{}),
         live: live,
         obsolete:
-          gate.working in ~w(alias_read alias_save policy_current policy_history policy_version plan bundle_plan status drift drift_refresh repair_plan) and
+          gate.working in ~w(packet_read packet_save alias_read alias_save policy_current policy_history policy_version plan bundle_plan status drift drift_refresh repair_plan) and
             (socket.assigns.obsolete or changed or not assigns.active),
         gate: gate,
         trial: if(live, do: "restore", else: socket.assigns.trial),
@@ -206,7 +206,7 @@ defmodule GaoSenseWeb.NetworkPanel do
       gate: EditTrial.invalidate(a.gate),
       fields: fields,
       trace: if(a.section == "policy", do: a.trace),
-      suite: if(a.section == "policy", do: a.suite, else: %PacketSuite{}),
+      suite: if(a.section in ~w(policy deployment), do: a.suite, else: %PacketSuite{}),
       drift_filter: "all",
       editing: nil,
       candidate: nil,
@@ -455,7 +455,31 @@ defmodule GaoSenseWeb.NetworkPanel do
           a.suite
       end
 
-    {:noreply, assign(socket, suite: suite)}
+    if suite.cases == a.suite.cases do
+      {:noreply, assign(socket, suite: suite)}
+    else
+      {:noreply,
+       assign(socket, suite: suite, gate: EditTrial.invalidate(a.gate), review: nil, notice: nil)}
+    end
+  end
+
+  def handle_event(
+        "load-gateway-tests",
+        %{"nonce" => nonce},
+        %{
+          assigns:
+            %{
+              section: "policy",
+              live: true,
+              candidate: nil,
+              review: nil,
+              editing: nil,
+              gate: %{nonce: nonce, packets: %{"cases" => tests}}
+            } = a
+        } = socket
+      ) do
+    suite = PacketSuite.run(%PacketSuite{cases: tests}, a.plan, a.context.assignments)
+    {:noreply, assign(socket, suite: suite, gate: EditTrial.invalidate(a.gate), notice: nil)}
   end
 
   def handle_event(
@@ -586,9 +610,19 @@ defmodule GaoSenseWeb.NetworkPanel do
 
     socket = assign(socket, gate: EditTrial.invalidate(a.gate), candidate: nil)
 
-    case Plan.export(a.plan, a.context.assignments) do
-      {:ok, json} -> {:noreply, assign(socket, review: json, notice: nil)}
-      {:error, reason} -> {:noreply, assign(socket, review: nil, notice: message(reason))}
+    suite = PacketSuite.run(a.suite, a.plan, a.context.assignments)
+    socket = assign(socket, suite: suite)
+
+    with {:ok, json} <- Plan.export(a.plan, a.context.assignments),
+         true <- PacketSuite.matched?(suite) do
+      {:noreply, assign(socket, review: json, notice: nil)}
+    else
+      false ->
+        {:noreply,
+         assign(socket, review: nil, notice: "Review the failed packet tests before continuing.")}
+
+      {:error, reason} ->
+        {:noreply, assign(socket, review: nil, notice: message(reason))}
     end
   end
 
@@ -645,6 +679,9 @@ defmodule GaoSenseWeb.NetworkPanel do
           do: send_update_after(socket.assigns.myself, [expired: gate.deadline], ms)
 
         {:noreply, socket}
+
+      previous.working in ~w(packet_read packet_save) and is_map(gate.packets) ->
+        {:noreply, assign(socket, notice: nil)}
 
       previous.working in ~w(alias_read alias_save) and is_map(gate.library) ->
         {:noreply, assign(socket, notice: nil)}
@@ -790,11 +827,21 @@ defmodule GaoSenseWeb.NetworkPanel do
   defp submit(%{assigns: %{section: "deployment"} = a} = socket) do
     with {:ok, _revision} <- Plan.revision(a.fields["revision"]),
          {:ok, bundle} <- NetworkBundle.reorder(a.bundle),
-         {:ok, bytes} <- NetworkBundle.export(bundle, a.plan, a.context) do
+         {:ok, bytes} <- NetworkBundle.export(bundle, a.plan, a.context),
+         true <-
+           not bundle.include_policy or
+             PacketSuite.matched?(PacketSuite.run(a.suite, a.plan, a.context.assignments)) do
       notice = if bundle != a.bundle, do: "Reordered the queue to satisfy gateway dependencies."
       assign(socket, bundle: bundle, review: bytes, notice: notice)
     else
-      {:error, text} -> assign(socket, notice: text)
+      false ->
+        assign(socket,
+          review: nil,
+          notice: "Review the failed packet tests in Firewall before deploying this policy."
+        )
+
+      {:error, text} ->
+        assign(socket, notice: text)
     end
   end
 
@@ -1358,6 +1405,8 @@ defmodule GaoSenseWeb.NetworkPanel do
             <PolicyFlow.suite
               :if={@plan["rules"] != [] and is_nil(@candidate)}
               suite={@suite}
+              gate={@gate}
+              durable={@live and @gate.durable == true and is_nil(@review) and is_nil(@editing)}
               nonce={@gate.nonce}
               target={@myself}
             />

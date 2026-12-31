@@ -107,6 +107,13 @@ defmodule GaoSense.Configd.Services do
     end
   end
 
+  # OpenSSH has no generic rc.d fallback. Never route it through Web approval.
+  def manage("openssh", verb, directory, audit, :local) when verb in ~w(start stop restart) do
+    GaoSense.Configd.OpenSSH.manage(verb, directory, audit, &invoke/4)
+  end
+
+  def manage("openssh", _, _, _, _), do: {:error, :denied}
+
   def manage(name, verb, directory, audit, origin) do
     stock_dhcp = name == "kea" or (name == "dnsmasq" and verb in ~w(start restart reload))
 
@@ -119,18 +126,30 @@ defmodule GaoSense.Configd.Services do
   end
 
   @doc false
-  def manage(name, verb, directory, audit, origin, resolver, runner) do
+  def manage(
+        name,
+        verb,
+        directory,
+        audit,
+        origin,
+        resolver,
+        runner,
+        grant \\ &GaoSense.Configd.ServiceGrant.web?/1
+      ) do
     with true <- is_binary(name) and verb in ~w(start restart reload stop),
          action = name <> "." <> verb,
          true <-
            origin == :local or
-             (origin == :web and name != "unbound" and
-                match?(%{handler: :service}, ActionRegistry.lookup(action))),
+             (origin == :web and ActionRegistry.web_service?(name, verb) and
+                (action not in ActionRegistry.web_grants() or grant.(action))),
          {:ok, program, ^verb} <- resolver.(name, verb),
          {:ok, definitions} <- Import.inventory(directory),
          true <- authorized?(action, definitions[action]) do
       ChangeAudit.run(audit, origin, "service." <> verb, name, fn ->
-        with {:ok, 0, _} <- runner.(program, verb),
+        # A root operator may withdraw a verb during inventory or audit I/O.
+        with true <-
+               origin != :web or action not in ActionRegistry.web_grants() or grant.(action),
+             {:ok, 0, _} <- runner.(program, verb),
              :ok <- verify(runner.(program, "status"), verb) do
           {:ok,
            %{
@@ -139,6 +158,7 @@ defmodule GaoSense.Configd.Services do
              status: if(verb == "stop", do: :stopped, else: :running)
            }}
         else
+          false -> {:error, :denied}
           _ -> {:error, :unconfirmed}
         end
       end)
@@ -149,7 +169,10 @@ defmodule GaoSense.Configd.Services do
 
   @doc false
   def authorized?(action, definition) do
-    match?(%{handler: h} when h in [:service, :operator_service], ActionRegistry.lookup(action)) and
+    match?(
+      %{handler: h} when h in [:service, :operator_service, :ssh_service],
+      ActionRegistry.lookup(action)
+    ) and
       Actions.mode(action, definition) == :local
   end
 

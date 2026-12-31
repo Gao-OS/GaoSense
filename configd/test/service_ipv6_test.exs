@@ -42,6 +42,155 @@ defmodule GaoSense.Configd.ServiceIPv6Test do
     assert [%{"pd-pools" => []}] = JSON.decode!(plain)["Dhcp6"]["subnet6"]
   end
 
+  @duid "00:03:00:01:02:00:00:00:00:ab"
+  @address "2001:db8:1::42"
+  @reservation %{"duid" => @duid, "address" => @address, "hostname" => "printer"}
+
+  defp reservations(rows, xml \\ @xml) do
+    ServiceProfile.render("kea6", Map.put(@kea, "reservations", rows), xml)
+  end
+
+  test "IPv6 host reservations are canonical, scoped to the subnet and independent of PD" do
+    assert {:ok, plain} = ServiceProfile.render("kea6", @kea, @xml)
+    assert {:ok, ^plain} = reservations([])
+    refute plain.content =~ "reservations"
+    assert {:ok, profile} = reservations([@reservation])
+
+    assert {:ok, ^profile} =
+             reservations([
+               %{
+                 "duid" => String.upcase(@duid),
+                 "address" => "2001:0DB8:1::0042",
+                 "hostname" => "Printer"
+               }
+             ])
+
+    [subnet] = JSON.decode!(profile.content)["Dhcp6"]["subnet6"]
+
+    assert subnet["reservations"] == [
+             %{"duid" => @duid, "ip-addresses" => [@address], "hostname" => "printer"}
+           ]
+
+    assert [Map.delete(subnet, "reservations")] == JSON.decode!(plain.content)["Dhcp6"]["subnet6"]
+
+    second = %{
+      "duid" => "00:03:00:01:02:00:00:00:00:ac",
+      "address" => "2001:db8:1::43",
+      "hostname" => "scanner"
+    }
+
+    assert {:ok, pair} = reservations([second, @reservation])
+    assert {:ok, ^pair} = reservations([@reservation, second])
+
+    for {key, duplicate} <- [
+          {"duid", String.upcase(@duid)},
+          {"address", "2001:db8:1::0042"},
+          {"hostname", "PRINTER"}
+        ] do
+      assert {:error, :invalid_parameters} =
+               reservations([@reservation, Map.put(second, key, duplicate)])
+    end
+  end
+
+  test "DHCPv6 refuses conflicting or malformed reservations and XML ownership conflicts" do
+    for ip <- [
+          "192.0.2.1",
+          "2001:db8:2::1",
+          "2001:db8:1::",
+          "2001:db8:1::9",
+          @pool["dns"],
+          @pool["start"],
+          @pool["end"],
+          "2001:db8:1::180"
+        ] do
+      assert {:error, :invalid_parameters} = reservations([%{@reservation | "address" => ip}])
+    end
+
+    for bad <- [
+          nil,
+          [],
+          "00:03",
+          "00:00:00:00",
+          "00:03:00:G1",
+          @duid <> "\n",
+          Enum.join(List.duplicate("ab", 129), ":")
+        ] do
+      assert {:error, :invalid_parameters} = reservations([%{@reservation | "duid" => bad}])
+    end
+
+    for rows <- [
+          nil,
+          %{},
+          List.duplicate(@reservation, 17),
+          [Map.put(@reservation, "iaid", 42)],
+          [%{@reservation | "hostname" => "tag,site"}]
+        ] do
+      assert {:error, :invalid_parameters} = reservations(rows)
+    end
+
+    for config <- [
+          "<dnsmasq><hosts><ip>::42</ip></hosts></dnsmasq>",
+          "<virtualip><vip><subnet>#{@address}</subnet></vip></virtualip>",
+          "<OPNsense><Gateways><gateway_item><gateway>#{@address}</gateway></gateway_item></Gateways></OPNsense>",
+          "<system><hostname>printer</hostname></system>",
+          "<OPNsense><Kea><dhcp6><reservations><reservation><duid>#{String.upcase(@duid)}</duid></reservation></reservations></dhcp6></Kea></OPNsense>"
+        ] do
+      assert {:error, :invalid_parameters} = reservations([@reservation], extra(config))
+    end
+  end
+
+  test "writer-only address check normalizes leases without treating prefix delegations as addresses" do
+    alias GaoSense.Configd.LeaseView
+
+    lease = %{
+      "type" => "IA_NA",
+      "duid" => String.upcase(@duid),
+      "ip-address" => "2001:db8:1::0042",
+      "valid-lft" => 60,
+      "cltt" => 100,
+      "hostname" => "private"
+    }
+
+    read = fn rows ->
+      LeaseView.addresses6(
+        fn :kea6 -> JSON.encode!(%{result: 0, arguments: %{leases: rows}}) <> "\n" end,
+        150
+      )
+    end
+
+    assert {:ok, %{truncated: false, leases: [%{duid: @duid, address: @address}]}} =
+             read.([
+               lease,
+               %{"type" => "IA_PD"},
+               %{lease | "cltt" => 90},
+               Map.put(lease, "state", 2)
+             ])
+
+    assert {:ok, %{truncated: true}} = read.(List.duplicate(lease, 129))
+
+    for invalid <- [
+          %{},
+          Map.delete(lease, "duid"),
+          Map.put(lease, "state", 1),
+          Map.put(lease, "state", 99),
+          %{lease | "type" => "unknown"},
+          %{lease | "ip-address" => "192.0.2.1"},
+          %{lease | "duid" => "unknown"}
+        ] do
+      assert {:error, :unavailable} = read.([invalid])
+    end
+
+    assert {:ok, %{leases: []}} = LeaseView.addresses6(fn :kea6 -> ~s({"result":3}) end)
+
+    for reply <- [
+          ~s({"result":1}),
+          ~s({"result":0,"result":3}),
+          ~s({"result":3,"arguments":{"leases":[{}]}})
+        ] do
+      assert {:error, :unavailable} = LeaseView.addresses6(fn :kea6 -> reply end)
+    end
+  end
+
   test "delegation must be a separate, aligned routed network in the permitted size range" do
     for pd <- [
           [%{@pd | "prefix" => "2001:db8:2::1"}],

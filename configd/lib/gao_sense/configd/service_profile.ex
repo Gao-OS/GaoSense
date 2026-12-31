@@ -2,7 +2,7 @@ defmodule GaoSense.Configd.ServiceProfile do
   @moduledoc """
   Compile Unbound A and AAAA records and forwarding zones, or DHCPv4 pools and
   reservations with an optional Dnsmasq stateful DHCPv6 range. Unbound and dnsmasq consume
-  include fragments. Kea v4, Kea v6 (with optional downstream delegation)
+  include fragments. Kea v4, Kea v6 (with optional reservations and downstream delegation)
   and router advertisements each use a separate full configuration.
 
   Lists are complete replacements. The original single-host and single-pool
@@ -12,7 +12,7 @@ defmodule GaoSense.Configd.ServiceProfile do
   and rebuilds it from fresh XML before accepting a reviewed digest.
   """
   require EEx
-  alias GaoSense.Configd.{Config, NetworkAdapter}
+  alias GaoSense.Configd.{Config, KeaReservations, NetworkAdapter}
 
   @templates Path.expand("../../../priv/templates", __DIR__)
   EEx.function_from_file(:defp, :unbound, Path.join(@templates, "service_unbound.eex"), [
@@ -95,7 +95,8 @@ defmodule GaoSense.Configd.ServiceProfile do
          %{"interface" => id, "lease" => lease, "dhcp6" => [_], "delegation" => pd} = fields,
          tree
        )
-       when map_size(fields) == 4 do
+       when map_size(fields) in 4..5 do
+    true = Map.drop(fields, ~w(interface lease dhcp6 delegation reservations)) == %{}
     {nic, device} = assignment(tree, id)
     pool = dhcp6("kea6", fields, tree, nic)
 
@@ -104,7 +105,8 @@ defmodule GaoSense.Configd.ServiceProfile do
         device: device,
         network: network64(ipv6(pool.router)),
         lease: seconds(lease, 600..604_800),
-        delegation: delegation(pd, tree, pool.dns)
+        delegation: delegation(pd, tree, pool.dns),
+        reservations: reservations6(Map.get(fields, "reservations", []), pool, tree)
       })
     )
   end
@@ -302,6 +304,66 @@ defmodule GaoSense.Configd.ServiceProfile do
     %{first: text6(low), last: text6(high), dns: text6(resolver), router: text6(router)}
   end
 
+  defp reservations6([], _, _), do: []
+
+  defp reservations6(rows, pool, tree) when length(rows) <= 16 do
+    low = ipv6(pool.first)
+    high = ipv6(pool.last)
+    taken = [ipv6(pool.dns) | local_ipv6(tree)] ++ reserved6(tree)
+
+    entries =
+      Enum.map(rows, fn %{"duid" => duid, "address" => ip, "hostname" => host} = row
+                        when map_size(row) == 3 ->
+        true = KeaReservations.duid?(duid)
+        host = hostname(host)
+        address = ipv6(ip)
+        true = prefix64(address) == prefix64(low) and host64(address) > 0
+        false = address >= low and address <= high
+
+        false =
+          Enum.any?(taken, fn other ->
+            address == other or
+              (prefix64(other) == {0, 0, 0, 0} and host64(other) == host64(address))
+          end)
+
+        %{
+          "duid" => String.downcase(duid, :ascii),
+          "ip-addresses" => [text6(address)],
+          "hostname" => host
+        }
+      end)
+
+    for key <- ~w(duid ip-addresses hostname), do: true = distinct?(Enum.map(entries, & &1[key]))
+
+    duids = Enum.map(entries, & &1["duid"])
+    hosts = Enum.map(entries, & &1["hostname"])
+
+    for duid <-
+          values(tree, [
+            ~w(OPNsense Kea dhcp6 reservations reservation duid),
+            ~w(dnsmasq hosts client_id)
+          ]) do
+      id =
+        duid
+        |> String.downcase(:ascii)
+        |> String.replace("-", ":")
+        |> String.replace_prefix("id:", "")
+
+      false = id in duids
+    end
+
+    for host <-
+          values(tree, [
+            ~w(system hostname),
+            ~w(dnsmasq hosts host),
+            ~w(OPNsense Kea dhcp6 reservations reservation hostname)
+          ]) do
+      false = (host |> canonical() |> String.split(".", parts: 2) |> hd()) in hosts
+    end
+
+    Enum.sort_by(entries, & &1["duid"])
+  end
+
   # A disabled stock service retains its LAN constructor and RA defaults.
   # Only an explicit off switch makes them inert for the independent profiles.
   defp dnsmasq_possible?(tree) do
@@ -452,11 +514,15 @@ defmodule GaoSense.Configd.ServiceProfile do
     mac = String.downcase(mac, :ascii)
     true = Regex.match?(~r/\A[a-f0-9][02468ace](?::[a-f0-9]{2}){5}\z/, mac)
     false = mac == "00:00:00:00:00:00"
+    %{mac: mac, address: ip, hostname: hostname(host)}
+  end
+
+  defp hostname(host) do
     host = String.downcase(host, :ascii)
     true = Regex.match?(@label, host)
     # These tokens are directives or lease durations in dnsmasq's dhcp-host syntax.
     false = host in ["ignore", "infinite", "wpad"] or Regex.match?(~r/\A[0-9]+[wdhms]?\z/, host)
-    %{mac: mac, address: ip, hostname: host}
+    host
   end
 
   defp distinct?(items), do: length(items) == MapSet.size(MapSet.new(items))

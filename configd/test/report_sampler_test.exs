@@ -20,6 +20,10 @@ defmodule GaoSense.Configd.ReportSamplerTest do
           "pf\ncapture",
           "dns",
           "dnsbl",
+          "feed",
+          "ha",
+          "probe",
+          "trace",
           "/tmp/policy",
           "pf\npolicy\nipsec\npools\nmonit\n",
           String.duplicate("a", 129)

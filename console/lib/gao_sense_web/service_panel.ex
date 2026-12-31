@@ -860,6 +860,13 @@ defmodule GaoSenseWeb.ServicePanel do
                     <p>
                       The service uses its installed configuration. Private profiles stay separate.
                     </p>
+                    <p :if={
+                      Enum.join(Tuple.to_list(@review), ".") in GaoSense.Configd.ActionRegistry.web_grants()
+                    }>
+                      Root must list this exact action in <code>enable-service-web</code>
+                      on the gateway.
+                      The watchdog checks the grant again before executing.
+                    </p>
                     <.approval
                       :if={@live}
                       gate={@gate}

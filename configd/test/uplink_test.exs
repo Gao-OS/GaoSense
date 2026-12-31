@@ -559,11 +559,7 @@ defmodule GaoSense.Configd.UplinkTest do
     assert get(h).writes == 5
   end
 
-  test "four links share health samples and the largest rule set survives restart and removal", %{
-    h: h,
-    grant: file,
-    s: s
-  } do
+  defp four_links(h, groups) do
     extras =
       for i <- 3..4 do
         %{"device" => "em#{i}", "gateway" => "10.0.#{i}.2", "monitor" => "GW_#{i}"}
@@ -581,15 +577,18 @@ defmodule GaoSense.Configd.UplinkTest do
 
     put(h, :ifs, listing() <> ports)
     put(h, :monitors, Map.merge(get(h).monitors, %{"GW_3" => 0, "GW_4" => 0}))
-    group = for i <- 1..4, do: %{"link" => i, "tier" => 1, "weight" => 4}
     rules = for i <- 1..16, do: %{@rule | "port" => i + 8080, "group" => div(i + 1, 2)}
 
-    cfg = %{
-      @multi
-      | "links" => @multi["links"] ++ extras,
-        "groups" => List.duplicate(group, 8),
-        "rules" => rules
-    }
+    %{@multi | "links" => @multi["links"] ++ extras, "groups" => groups, "rules" => rules}
+  end
+
+  test "four links share health samples and the largest rule set survives restart and removal", %{
+    h: h,
+    grant: file,
+    s: s
+  } do
+    group = for i <- 1..4, do: %{"link" => i, "tier" => 1, "weight" => 4}
+    cfg = four_links(h, List.duplicate(group, 8))
 
     bad = %{
       "groups" => [List.replace_at(group, 0, %{@member_a | "weight" => 5}) | tl(cfg["groups"])]
@@ -663,5 +662,145 @@ defmodule GaoSense.Configd.UplinkTest do
         assert length(File.ls!(s.ctx.audit.dir)) <= 256
         off
     end
+  end
+
+  # Four single-path priorities, then four weighted pools, each beginning
+  # at a different link. Two rules reference each group.
+  defp tiered(h) do
+    groups =
+      for width <- [1, 2], offset <- 0..3 do
+        for i <- 0..3 do
+          %{
+            "link" => 1 + rem(i + offset, 4),
+            "tier" => 1 + div(i, width),
+            "weight" => 2 - rem(i, width)
+          }
+        end
+      end
+
+    four_links(h, groups)
+  end
+
+  @all_up %{"GW_A" => 0, "GW_B" => 0, "GW_3" => 0, "GW_4" => 0}
+  @loss %{"GW_A" => 50, "GW_3" => 0, "GW_4" => 0}
+  @slow %{@all_up | "GW_A" => 11, "GW_B" => 49}
+  @preferred [[1], [2], [3], [4], [1, 2], [2, 3], [3, 4], [4, 1]]
+  @fallback [[3], [3], [3], [4], [3, 4], [3], [3, 4], [4]]
+
+  defp sample(s, h, loss, ticks, expected) do
+    put(h, :monitors, loss)
+
+    for _ <- 1..ticks, reduce: s do
+      current ->
+        next = tick(current, h)
+        assert next.report.status == :ready
+
+        assert Enum.map(next.report.groups, fn group -> Enum.map(group.active, & &1.link) end) ==
+                 expected
+
+        next
+    end
+  end
+
+  @tag timeout: max(60_000, @cycles * 10_000)
+  test "sustained four-link flapping, failed swaps and cold restarts keep bounded state", %{
+    s: s,
+    h: h,
+    dir: dir,
+    grant: file
+  } do
+    assert @cycles in 1..10_000
+    :ok = PrivateFiles.replace(file, JSON.encode!(tiered(h)))
+    journal = Path.join(dir, "uplink-owned.json")
+    started = System.monotonic_time(:millisecond)
+
+    last =
+      for i <- 1..@cycles, reduce: s do
+        current ->
+          put(h, :lost, rem(i, 2) == 0)
+          put(h, :monitors, @all_up)
+          baseline = tick(current, h, 2)
+          first = get(h).rules
+          assert get(h).writes == 2 + (i - 1) * 7
+
+          # Two bad samples and one degraded sample reset both loss counters.
+          held = sample(baseline, h, @loss, 2, @preferred)
+          assert hd(held.report.decisions).reason == "holding"
+          slowed = sample(held, h, @slow, 1, @preferred)
+          assert hd(slowed.report.decisions).reason == "degraded"
+          held = sample(slowed, h, @loss, 2, @preferred)
+          assert get(h).rules == first
+          switched = sample(held, h, @loss, 1, @fallback)
+
+          assert Enum.map(switched.report.decisions, & &1.reason) ==
+                   ~w(fallback fallback preferred preferred fallback reduced preferred reduced)
+
+          refute get(h).rules =~ ~r/\(em[12] /
+          second = get(h).rules
+
+          # A degraded sample interrupts the first attempt to rejoin.
+          waiting =
+            switched
+            |> sample(h, @all_up, 5, @fallback)
+            |> sample(h, @slow, 1, @fallback)
+            |> sample(h, @all_up, 5, @fallback)
+
+          assert get(h).rules == second
+          restored = sample(waiting, h, @all_up, 1, @preferred)
+          assert get(h).rules == first
+
+          # The attempted block fails before PF changes. The journal must
+          # retain both digests, with no public claim that a switch succeeded.
+          put(h, :fail, true)
+          put(h, :monitors, %{})
+          failed = tick(restored, h, 3)
+          assert failed.report.status == :error and failed.history == %{}
+          assert [1, before, after_sha] = JSON.decode!(File.read!(journal))
+          assert before != after_sha and get(h).rules == first
+          put(h, :fail, false)
+          blocked = tick(Uplink.new(failed.ctx), h)
+          assert blocked.report.status == :blocked
+          assert [1, ^after_sha, ^after_sha] = JSON.decode!(File.read!(journal))
+          assert length(Regex.scan(~r/^block drop /m, get(h).rules)) == 16
+
+          put(h, :monitors, @loss)
+          partial = tick(blocked, h, 2)
+          assert partial.report.status == :ready and get(h).rules == second
+          restart = tick(Uplink.new(partial.ctx), h)
+          assert restart.report.status == :blocked
+          back = sample(restart, h, @loss, 1, @fallback)
+          assert Enum.all?(back.report.decisions, &(&1.changes == 1 and &1.previous == []))
+          waiting = back |> sample(h, %{}, 2, @fallback) |> sample(h, @all_up, 5, @fallback)
+          final = sample(waiting, h, @all_up, 1, @preferred)
+          assert Enum.map(final.report.decisions, & &1.changes) == [2, 2, 1, 1, 2, 2, 1, 2]
+          assert get(h).rules == first
+          assert get(h).writes == 2 + i * 7
+          assert get(h).clock == i * 180
+          assert Enum.all?(Map.values(final.history.good), &(&1 == 6))
+          assert byte_size(JSON.encode!(final.report)) <= 4096
+          assert :erlang.external_size(final.history) <= 16_384
+          assert Enum.sort(File.ls!(dir)) == ~w(audit enable-uplink.json uplink-owned.json)
+          assert File.stat!(journal).size <= 192
+          count = length(File.ls!(s.ctx.audit.dir))
+          assert count == min(256, 4 + i * 16)
+
+          if @cycles > 2 and (i in [1, @cycles] or rem(i, 64) == 0) do
+            elapsed = System.monotonic_time(:millisecond) - started
+
+            IO.inspect(
+              {i, elapsed, get(h).writes, :erlang.external_size(final.history),
+               byte_size(JSON.encode!(final.report)), count},
+              label: "Four-link cycles, ms, PF writes, history bytes, report bytes, audit files"
+            )
+          end
+
+          final
+      end
+
+    assert {:ok, events} = ChangeAudit.list(s.ctx.audit, 12)
+    assert [%{"outcome" => "unknown"}, %{"outcome" => "started"}] = Enum.take(events, -2)
+    File.rm!(file)
+    assert tick(last, h).report.status == :disabled
+    assert get(h).rules == "" and File.ls!(dir) == ["audit"]
   end
 end

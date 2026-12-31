@@ -93,10 +93,21 @@ defmodule GaoSense.Configd.Filter do
       else: GaoSense.Configd.Published.publish(group, definitions, &run/1)
   end
 
-  defp operation("cache-report", [name], definitions) do
-    with :offline <- ActionRegistry.local_scope(name),
-         :local <- Actions.mode(name, definitions[name]) do
-      GaoSense.Configd.OfflineReport.import_snapshot(name)
+  defp operation(verb, [name], definitions) when verb in ~w(cache-report publish-report) do
+    with ttl when is_integer(ttl) <- GaoSense.Configd.OfflineRegistry.lifetime(name),
+         :native <- Actions.mode(name, definitions[name]) do
+      if verb == "cache-report" do
+        GaoSense.Configd.OfflineReport.import_snapshot(name)
+      else
+        GaoSense.Configd.Published.publish(
+          GaoSense.Configd.ReportGroups.group(name),
+          definitions,
+          fn
+            :archive_input -> GaoSense.Configd.OfflineReport.input!()
+            source -> run(source)
+          end
+        )
+      end
     else
       _ -> {:error, :denied}
     end
@@ -143,7 +154,6 @@ defmodule GaoSense.Configd.Filter do
     with %{handler: handler, mode: mode}
          when handler in [
                 :state_preview,
-                :offline,
                 :power_preview,
                 :impact_review,
                 :published,
@@ -155,6 +165,7 @@ defmodule GaoSense.Configd.Filter do
                 :change_impact,
                 :retention_plan,
                 :access_plan,
+                :ssh_service,
                 :firmware_public,
                 :system_public,
                 :network_preview,
@@ -167,7 +178,8 @@ defmodule GaoSense.Configd.Filter do
          ^mode <- Actions.mode(name, definitions[name]) do
       value =
         case handler do
-          :offline ->
+          :published
+          when name in ~w(firmware.feed system.ha.services_cached interface.traceroute interface.portprobe) ->
             GaoSense.Configd.OfflineReport.dispatch(name, args, probe)
 
           h when h in [:state_preview, :power_preview] ->
@@ -185,7 +197,7 @@ defmodule GaoSense.Configd.Filter do
               dispatch(name, args, probe)
             end
 
-          :access_plan ->
+          h when h in [:access_plan, :ssh_service] ->
             GaoSense.Configd.AccessPlan.dispatch(name, args, probe)
 
           :change_impact ->

@@ -31,16 +31,16 @@ defmodule GaoSense.Configd.PreviewRegistry do
          "type" => "script",
          "allowed_groups" => "wheel,wwwonly"
        }},
-      {"openssh.start", :local, :access_plan,
+      {"openssh.start", :local, :ssh_service,
        %{"command" => "/usr/local/etc/rc.sshd", "parameters" => "", "type" => "script"}},
-      {"openssh.stop", :local, :access_plan,
+      {"openssh.stop", :local, :ssh_service,
        %{
          "command" => "/bin/pkill -TERM sshd",
          "parameters" => "",
          "type" => "script",
          "allowed_groups" => "wheel,wwwonly"
        }},
-      {"openssh.restart", :local, :access_plan,
+      {"openssh.restart", :local, :ssh_service,
        %{"command" => "/usr/local/etc/rc.sshd", "parameters" => "", "type" => "script"}},
       {"openvpn.start", :local, :vpn_plan,
        %{

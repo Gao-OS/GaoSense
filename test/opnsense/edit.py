@@ -108,6 +108,7 @@ def run(uid, mode):
     # The private test input is piped from the guest root shell, never argv.
     check(mode in ("trial", "activate", "rollback", "live", "revoked", "wan", "wan-disabled",
                    "template-disabled", "template-cancel", "withdraw-disabled", "withdraw-cancel",
+                   "reservations6-disabled", "reservations6-start", "reservations6-cancel",
                    "reservations-disabled", "reservations-start", "reservations-cancel",
                    "blocks-disabled", "blocks-cancel", "pd-refresh", "pd-drain", "pd-revoked"))
     password = sys.stdin.readline().rstrip("\n")
@@ -125,33 +126,37 @@ def run(uid, mode):
         check(result == "ok")
         return data
 
-    if mode.startswith("reservations-"):
-        group = "kea-reservations"
-        if mode == "reservations-disabled":
+    if mode.startswith(("reservations-", "reservations6-")):
+        ipv6 = mode.startswith("reservations6-")
+        service = "kea6" if ipv6 else "kea"
+        group = service + "-reservations"
+        address = "2001:db8:6::42" if ipv6 else "192.168.1.43"
+        if mode.endswith("-disabled"):
             check(request(password, ["template_review", group]) == ("error", "denied"))
             return
-        if mode == "reservations-cancel":
+        if mode.endswith("-cancel"):
             check(ok("cancel", policy) == "cancelled")
-            history = ok("profile_history", "kea")
-            check("192.168.1.43" in history["current"])
+            history = ok("profile_history", service)
+            check(address in history["current"])
             revision = history["revisions"][0]["id"]
-            previous = ok("profile_compare", "kea", revision)
-            check("192.168.1.43" not in previous["content"])
-            ok("profile_restore", "kea", revision, previous["sha256"])
+            previous = ok("profile_compare", service, revision)
+            check(address not in previous["content"])
+            ok("profile_restore", service, revision, previous["sha256"])
             return
-        fields = ok("profile_history", "kea")["params"]
-        fields["reservations"].append({"mac": "02:00:00:00:00:43", "address": "192.168.1.43",
-                                       "hostname": "scanner"})
+        fields = ok("profile_history", service)["params"]
+        client = ({"duid": "00:03:00:01:02:00:00:00:00:42"} if ipv6
+                  else {"mac": "02:00:00:00:00:43"})
+        fields.setdefault("reservations", []).append(dict(client, address=address, hostname="scanner"))
         payload = json.dumps(fields)
-        sha = ok("profile_plan", "kea", payload)["sha256"]
-        ok("profile_publish", "kea", sha, payload)
-        check(request(password, ["profile_preview", "kea"]) == ("error", "denied"))
+        sha = ok("profile_plan", service, payload)["sha256"]
+        ok("profile_publish", service, sha, payload)
+        check(request(password, ["profile_preview", service]) == ("error", "denied"))
         view = ok("template_review", group)
         row, = view["profiles"]
-        check(row["service"] == "kea" and "192.168.1.43" not in row["previous"])
-        check("192.168.1.43" in row["content"])
+        check(row["service"] == service and address not in row["previous"])
+        check(address in row["content"])
         trial = ok("template_apply", group, view["sha256"], view["review"])
-        check(ok("status")["pending"]["target"] == "kea.reservations")
+        check(ok("status")["pending"]["target"] == service + ".reservations")
         print(trial["id"])
         return
 

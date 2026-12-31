@@ -11,6 +11,22 @@ defmodule GaoSense.FirewallPlan do
 
   def validate(plan), do: validate(plan, :complete)
 
+  def validate_interfaces(plan, interfaces) do
+    with :ok <- validate(plan) do
+      known = MapSet.new(Enum.flat_map(interfaces, &[&1.id, &1.id <> "ip"]))
+
+      endpoints =
+        for kind <- ~w(rules nat forwards),
+            item <- plan[kind],
+            key <- ~w(interface source destination target),
+            name <- [item[key]],
+            is_binary(name) and Regex.match?(@reference, name),
+            do: name
+
+      if Enum.all?(endpoints, &MapSet.member?(known, &1)), do: :ok, else: {:error, :interface}
+    end
+  end
+
   # Keep metadata and drafts compact. Expand only for the appliance
   # compiler, which handles scalar translations in both import paths.
   def bind(plan), do: validate(plan, :bind)

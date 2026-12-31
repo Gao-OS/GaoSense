@@ -305,8 +305,16 @@ defmodule GaoSenseWeb.NativePanel do
 
           %{handler: :published} ->
             group = ReportGroups.group(action.name)
-            limit = if ReportGroups.age_limit(group) == 300, do: "5 min", else: "30 s"
-            source = if ReportGroups.manual?(group), do: "Operator only", else: "Published"
+            seconds = ReportGroups.age_limit(group)
+            limit = if rem(seconds, 60) == 0, do: "#{div(seconds, 60)} min", else: "#{seconds} s"
+
+            source =
+              cond do
+                ReportGroups.archive?(group) -> "Offline import"
+                ReportGroups.manual?(group) -> "Operator only"
+                true -> "Published"
+              end
+
             "#{source} · #{group} · #{limit}"
 
           _ when action.name in ["hostwatch.dump", "hostwatch.dump_full"] ->
@@ -338,10 +346,10 @@ defmodule GaoSenseWeb.NativePanel do
           else: "Gateway trial · 60s"
 
       :services ->
-        "Service change"
-
-      :offline ->
-        "Offline report only"
+        case ActionRegistry.lookup(action.name) do
+          %{handler: :ssh_service} -> "Local preview and guarded CLI change"
+          _ -> "Service change"
+        end
 
       :transform ->
         "Local transform"

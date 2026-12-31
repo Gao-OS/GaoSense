@@ -226,7 +226,8 @@ defmodule GaoSense.Configd.PFPolicy do
     :throw, reason when is_atom(reason) -> {:error, reason}
   end
 
-  defp assignments(node) do
+  @doc false
+  def assignments(node) do
     Map.new(fields(node), fn {name, child} ->
       data = fields(child, ~w(enable if ipaddr ipaddrv6 gateway gatewayv6))
       {name, Map.new(data, fn {key, _} -> {key, scalar(data, key)} end)}

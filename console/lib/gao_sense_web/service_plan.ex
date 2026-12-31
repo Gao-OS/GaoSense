@@ -52,8 +52,7 @@ defmodule GaoSenseWeb.ServicePlan do
   defp operations(:local, %{compat: %{actions: actions}}) do
     allowed = MapSet.new(for %{name: name, support: "local"} <- actions, do: name)
 
-    for {service, {_, verbs}} <- Enum.sort(ActionRegistry.services()),
-        service != "unbound",
+    for {service, verbs} <- Enum.sort(ActionRegistry.web_services()),
         supported =
           for(
             verb <- verbs,

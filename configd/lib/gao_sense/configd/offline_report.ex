@@ -1,6 +1,6 @@
 defmodule GaoSense.Configd.OfflineReport do
   @moduledoc """
-  Historical evidence. Only the completed audit is readable without root. A completed stock audit has a known file.
+  Historical evidence. A completed stock audit has a known file.
   Other stock caches have private, random paths or no persistent copy.
   Import a typed local result explicitly instead of enumerating temp files.
   """
@@ -37,10 +37,35 @@ defmodule GaoSense.Configd.OfflineReport do
 
   def dispatch(_, _, _), do: throw(:invalid_parameters)
 
+  # Only the root CLI launcher stages this one fixed input. A publication
+  # uses new input and cannot extend the lifetime of a private cache entry.
+  defp input do
+    path = Path.join(System.fetch_env!("RELEASE_TMP"), "report-input")
+    PrivateFiles.read(path, 0, @limit)
+  end
+
+  def input! do
+    {:ok, bytes} = input()
+    bytes
+  end
+
+  def shared(name, body) do
+    true = is_integer(OfflineRegistry.lifetime(name))
+    true = is_binary(body) and byte_size(body) in 1..@limit and String.valid?(body)
+    summary = summarize(name, body)
+
+    report =
+      if name == "system.ha.services_cached",
+        do: Map.take(summary, [:running, :total]),
+        else: summary
+
+    true = byte_size(JSON.encode!(report)) <= @cache_limit
+    %{live: false, report: report}
+  end
+
   def import_snapshot(name) do
     with ttl when is_integer(ttl) <- OfflineRegistry.lifetime(name),
-         path = Path.join(System.fetch_env!("RELEASE_TMP"), "report-input"),
-         {:ok, body} <- PrivateFiles.read(path, 0, @limit) do
+         {:ok, body} <- input() do
       write_snapshot(name, body, &Inspection.read/1, @store, &now/0)
     else
       nil -> {:error, :invalid_parameters}

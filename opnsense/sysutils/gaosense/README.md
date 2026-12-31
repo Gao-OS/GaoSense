@@ -1,6 +1,6 @@
 # os-gaosense
 
-Version 0.25.0 ships two independently supervised Elixir releases for an
+Version 0.26.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. All services are disabled on first install.
 
 | rc.d service | Runs as | Role |
@@ -117,7 +117,7 @@ persistent on your appliance before relying on them across reboots.
 
 ### Native import
 
-After upgrading to 0.25.0, refresh the snapshot. The template inputs now include four Kea service switches. Reimport before invoking actions, then
+After upgrading to 0.26.0, refresh the snapshot. The action inventory now includes four additional native reports. Reimport before invoking actions, then
 republish the report groups you use. For private configuration generations
 and rollback, see [gaosense-template](../../../docs/templates.md).
 
@@ -149,8 +149,12 @@ package removal along with the monitor settings.
 After import, root can run `gaosense-filter publish GROUP` to collect
 one of the [25 groups without manual inputs](../../../docs/action-migration.md).
 Each needs matching action definitions and local data sources. The
-ordinary socket cannot initiate collection. The 55 report actions accept
+ordinary socket cannot initiate collection. Of 59 report actions, 55 accept
 samples up to 30 seconds old, or 300 seconds for the XML policy group.
+The other four accept [offline results](../../../docs/native-reads.md#offline-action-reports)
+published on standard input via `gaosense-filter publish-report ACTION`.
+The groups `ha`, `probe`, `trace` and `feed` expire after 5, 300, 300 and
+1,800 seconds respectively. Never include them in the sampler file.
 Use local read commands for a fresh query. Check the sample time and
 reimport and republish after configuration changes.
 
@@ -252,11 +256,12 @@ write permission. No operator-supplied flags or program paths are accepted.
 | `syslog` | `syslog-ng` | start, stop, restart, reload |
 | `ipsec` | `strongswan` | start, stop, restart, reload |
 | `cron` | `/etc/rc.d/cron` | restart |
+| `openssh` | `/usr/local/sbin/sshd` | start, restart, stop with an explicit local grant |
 
 Each operation needs its own matching action. Several stock 26.7 stop
 definitions omit `allowed_groups`. For these older variants the whole
 source file must match the pinned 26.7 digest. An edited file does not
-gain permission by dropping the field. The last six rows are local only.
+gain permission by dropping the field. See [service approvals](#service-approvals-and-audit) for the optional Web grants.
 IPsec reuses the existing strongSwan configuration. Regenerate files in the
 stock GUI after changing settings. The optional edit socket
 also denies all Unbound lifecycle requests. Its generated config tree
@@ -783,6 +788,32 @@ resolve pending recovery and remove the marker. Stop the watchdog, archive
 the confirmed journal and matching fragment outside the include path,
 validate the stock configuration and restart Dnsmasq from the console.
 
+### Local OpenSSH control
+
+Use an independent recovery console. A restart stops the listener before
+starting it again. If startup fails, it stays stopped. There is no automatic
+rollback or retry. Web approval is never sufficient for these three operations.
+
+1. Check the local impact using `gaosense-filter openssh.restart` (or the
+   corresponding start or stop action). Review `/usr/local/etc/ssh/sshd_config`
+   and the SSH port in the appliance XML. Use the existing OPNsense-generated
+   file, enabled SSH and no additional `sshd_config.d/*.conf` fragments.
+2. In the root-owned 0700 directory `/var/run/gaosense-gateway`, create a
+   regular root-owned 0600 file named `enable-openssh`. Write one line
+   containing the exact action, a space, the lowercase SHA-256 of the
+   reviewed configuration and LF. For example, use `openssh.restart` and
+   the output of `sha256 -q /usr/local/etc/ssh/sshd_config`.
+3. Run `gaosense-service openssh restart` locally for that grant.
+   Remove the marker immediately after use. It remains valid for the
+   same action and configuration until removal or reboot.
+
+The adapter refuses ambiguous processes or observed SSH sessions. Before
+start or restart it checks syntax, effective port and PID file. A stop
+targets only the root listener matching the PID file and local TCP listener.
+A successful start also requires a matching listener. It never regenerates keys
+or changes authentication settings. Do not permit new sessions during the
+operation. The checks cannot exclude a concurrent connection.
+
 ### Service approvals and audit
 
 **Manage → Lifecycle** lists the intersection of reviewed operations
@@ -791,6 +822,23 @@ definition again. Confirming a lifecycle action immediately changes the
 running service. There is no automatic service rollback. Use an independent
 console. The watchdog refuses service and profile requests during a network
 or firewall trial, shutdown or pending recovery.
+
+The optional root-owned 0600 file `/var/run/gaosense-gateway/enable-service-web`
+can grant any subset of the following actions, one exact action per line.
+The directory must remain root-owned and 0700. Duplicate lines, unknown names,
+wildcards, links or unsafe permissions disable every extra grant.
+
+| Service | Eligible entries |
+| --- | --- |
+| Cron | `cron.restart` |
+| NetFlow aggregate | `netflow.aggregate.start`, `netflow.aggregate.restart`, `netflow.aggregate.stop` |
+| Syslog | `syslog.start`, `syslog.restart`, `syslog.reload` |
+
+These buttons require an imported match and the change password. The
+watchdog reads the grant before resolving the operation and again after
+writing its audit event. Remove the file to withdraw the extra grants.
+This does not undo operations already launched. Syslog stop, OpenSSH,
+Unbound, IPsec, Captive Portal and radvd lifecycle commands stay local.
 
 **Manage → Audit log** and `gaosense-gateway audit` show the latest
 50 entries from the 256 events under `/usr/local/etc/gaosense-audit`.
@@ -836,6 +884,7 @@ the lab. The ordinary Configd listener cannot issue edits.
 | `persist REV route-add PREFIX IP` or `persist REV route-delete PREFIX IP` | Add or remove a managed IPv4 network route via an existing enabled on-link gateway |
 | `bundle_plan REV` and `bundle_trial REV SHA256` | Review and stage a [gateway bundle](#gateway-bundles) from standard input |
 | `alias_read` or `alias_save SHA256` | Inspect the [private alias library](../../../docs/policy-history.md#independent-alias-library) or replace it from a JSON array on stdin |
+| `packet_read` or `packet_save SHA256` | Review or replace [up to 16 persistent packet tests](../../../docs/firewall-analysis.md) from a JSON array on stdin |
 | `alias_plan` or `alias_trial REV SHA256` | Review or trial the complete saved alias set against the current portable policy |
 | `policy_current` | Reopen a confirmed portable policy after checking the current XML |
 | `policy_history` or `policy_version SHA256` | List up to eight confirmed versions or reopen one [portable plan](../../../docs/policy-history.md) |

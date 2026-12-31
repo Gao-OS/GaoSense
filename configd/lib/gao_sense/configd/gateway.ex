@@ -27,6 +27,8 @@ defmodule GaoSense.Configd.Gateway do
     PFAliasStore,
     PFAnchor,
     PFCheckpoint,
+    PFLibrary,
+    PFRegression,
     TemplateTrial,
     Uplink,
     WanAddress,
@@ -96,6 +98,7 @@ defmodule GaoSense.Configd.Gateway do
         network: Keyword.get(opts, :network, NetworkAdapter),
         checkpoint: opts[:checkpoint],
         alias_review: nil,
+        packet_review: nil,
         template_review: nil,
         template_grant: nil,
         boot_policy: nil,
@@ -451,6 +454,24 @@ defmodule GaoSense.Configd.Gateway do
 
   defp dispatch(["audit"], s), do: {:reply, ChangeAudit.list(s.audit), s}
 
+  defp dispatch(["packet_read"], s) do
+    result = with :ok <- policy_readable(s), do: PFLibrary.read(s.checkpoint, :packets)
+    {:reply, result, s}
+  end
+
+  defp dispatch(["packet_save", key, json], s)
+       when byte_size(key) == 64 and byte_size(json) in 1..16_384 do
+    result =
+      with :ok <- policy_readable(s),
+           true <- not is_nil(s.audit) or {:error, :unavailable} do
+        ChangeAudit.run(s.audit, s.origin, "packet.save", "gaosense", fn ->
+          PFLibrary.save(s.checkpoint, :packets, key, json)
+        end)
+      end
+
+    {:reply, result, s}
+  end
+
   defp dispatch(["alias_read"], s) do
     result = with :ok <- policy_readable(s), do: PFAliasStore.read(s.checkpoint)
     {:reply, result, s}
@@ -607,7 +628,7 @@ defmodule GaoSense.Configd.Gateway do
                {:ok, ^rev, ^grant} <- TemplateTrial.authorize(s, previous, group, sha, token),
                do: {:ok, op, plans}
         end,
-        grant
+        grant: grant
       )
     else
       error -> {:reply, error, s}
@@ -631,7 +652,8 @@ defmodule GaoSense.Configd.Gateway do
   defp dispatch(["bundle_plan", rev, data], s) do
     result =
       with :ok <- available(s, rev),
-           {:ok, _, _, preview} <- GatewayBundle.prepare(s, data),
+           {:ok, op, _, preview} <- GatewayBundle.prepare(s, data),
+           {:ok, _} <- PFRegression.review(s, op),
            do: {:ok, preview}
 
     {:reply, result, s}
@@ -654,7 +676,7 @@ defmodule GaoSense.Configd.Gateway do
     do: begin_trial(s, rev, fn -> prepare_policy(s, sha) end)
 
   defp dispatch(["restore", rev], s),
-    do: begin_trial(s, rev, fn -> prepare_policy(s, :restore) end)
+    do: begin_trial(s, rev, fn -> prepare_policy(s, :restore) end, restore: true)
 
   defp dispatch([mode, rev, action, target, address], s) when mode in ["stage", "persist"],
     do: begin_trial(s, rev, fn -> prepare(s, mode, action, target, address) end)
@@ -674,7 +696,12 @@ defmodule GaoSense.Configd.Gateway do
       true ->
         case note(s, "confirm", :started) do
           :ok ->
-            {:reply, response, next} = confirm(s)
+            {:reply, response, next} =
+              if PFRegression.current?(s) do
+                confirm(s)
+              else
+                reply_after_revert(s, :confirm_failed, {:error, :packet_tests_failed})
+              end
 
             outcome =
               case response do
@@ -732,12 +759,19 @@ defmodule GaoSense.Configd.Gateway do
     end
   end
 
-  defp begin_trial(s, rev, prepare, grant \\ nil) do
+  defp begin_trial(s, rev, prepare, opts \\ []) do
     with :ok <- available(s, rev),
          {:ok, op, plans} <- prepared(prepare.()),
          :ok <- GatewayJournal.validate(op),
+         {:ok, tests} <- if(opts[:restore], do: {:ok, nil}, else: PFRegression.review(s, op)),
          next = %{s.record | pending: op},
-         ready = %{s | record: next, template_review: nil, template_grant: grant},
+         ready = %{
+           s
+           | record: next,
+             packet_review: tests,
+             template_review: nil,
+             template_grant: opts[:grant]
+         },
          :ok <- note(ready, "trial", :started),
          :ok <- GatewayJournal.write(s.path, s.record, next) do
       stage(GatewayDrift.invalidate(ready), plans)
@@ -1076,6 +1110,7 @@ defmodule GaoSense.Configd.Gateway do
         deadline: nil,
         digest: nil,
         alias_review: nil,
+        packet_review: nil,
         template_grant: nil
     }
   end

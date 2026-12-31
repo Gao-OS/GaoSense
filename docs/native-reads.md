@@ -130,7 +130,7 @@ a peer, start an audit or send diagnostic packets. The native socket can
 read the completed audit count when the Configd user can already read the
 root-owned, single-link progress file. A partial last line, multiple jobs,
 unsafe permissions or a file over 2 MiB makes the count unavailable.
-No socket can import data or retrieve the four operator imports.
+No socket can import data or retrieve the private cache. Root can publish a separate summary.
 
 | Action | Required stock result | Retained summary | Lifetime |
 | --- | --- | --- | --- |
@@ -155,8 +155,20 @@ XML digest, a reversed clock or expiry blocks reads. Remove the specific
 file to withdraw the result immediately. The age measures time since
 import in seconds. It cannot verify when the source data was collected.
 The presence or absence of a response body alone cannot establish service
-availability. The migration table counts the audit once as a native passive
-read and the other four as local offline reports.
+availability.
+
+To disclose a result to both service accounts, pipe the same input format to
+`gaosense-filter publish-report ACTION` as root. This independent operation
+does not copy, refresh or replace an existing private cache. The four
+[report groups](action-migration.md#optional-report-snapshots) are `feed`, `ha`,
+`probe` and `trace` in table order, excluding the audit. The HA projection
+contains only `total` and `running`. Instance IDs and names stay private.
+The other three use the fields listed above. Each result is labeled
+`live: false`. Expiry runs from publication. A rejected refresh leaves the
+previous publication readable only until its original deadline.
+Remove the corresponding `/var/run/gaosense-reports-GROUP.json` to withdraw
+it. The shared files remain on disk after expiry. None of these four reports
+can be collected by the gateway sampler or the Live button.
 
 ## Operator-selected reports
 

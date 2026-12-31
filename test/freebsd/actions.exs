@@ -11,7 +11,7 @@ alias GaoSense.Configd.{ActionRegistry, Client, ReportGroups}
 137 = Enum.count(actions, & &1.parameterized)
 
 counts = Enum.frequencies_by(actions, &ActionRegistry.support/1)
-%{native: 171, partial: 3, local: 192} = counts
+%{native: 175, partial: 3, local: 188} = counts
 IO.inspect(counts, label: "Pinned 366-action baseline")
 
 for a <- actions do
@@ -70,6 +70,8 @@ checks =
     {"ids.list.alertlogs", [], &Enum.any?(&1, fn row -> row["filename"] == "eve.json" end)},
     {"interface.ping.list", [], &match?(%{"jobs" => [%{"id" => _}]}, &1)},
     {"interface.capture.list", [], &match?(%{"jobs" => [%{"id" => _}]}, &1)},
+    {"interface.portprobe", [],
+     &match?(%{"live" => false, "report" => %{"response_bytes" => 7}}, &1)},
     {"auth.list.groups", [], &(&1 == [%{"gid" => 1999, "members" => 1}])},
     {"interface.capture.view", [],
      &match?(
@@ -185,7 +187,7 @@ checks =
     {"system.sysctl.gather", [],
      &(&1["kern.ostype"]["value"] == "FreeBSD" and &1["hw.ncpu"]["type"] in ["r", "w", "t"])},
     {"configd.actions", ["json"],
-     &(length(&1) == 366 and Enum.count(&1, fn row -> row["mode"] == "native" end) == 171)},
+     &(length(&1) == 366 and Enum.count(&1, fn row -> row["mode"] == "native" end) == 175)},
     {"configd.lookup", ["interface show interfaces"], &(&1 == "OK")},
     {"template.list", [], &("OPNsense/Monit [2]" in &1)},
     {"template.cleanup", ["OPNsense/Monit"], &(&1["removed"] == false)},
@@ -211,7 +213,7 @@ registered =
 # real fixture and this same client after publishing within that VNET.
 unpublished =
   for {group, names} <- ReportGroups.groups(),
-      group not in ~w(policy unbound traffic capture membership),
+      group not in ~w(policy unbound traffic capture membership probe),
       name <- names,
       do: name
 
