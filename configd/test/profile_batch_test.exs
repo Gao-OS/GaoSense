@@ -346,7 +346,11 @@ defmodule GaoSense.Configd.ProfileBatchTest do
 
     defp grant_web(ctx) do
       marker = Path.join(ctx.tmp_dir, "enable-template-web")
-      :ok = PrivateFiles.replace(marker, "template-web-v1\n")
+      # Keep the old inode allocated. Create the new grant in place so
+      # a deferred UFS rename cannot advance its ctime during review.
+      if File.exists?(marker), do: File.rename!(marker, marker <> ".retired")
+      File.write!(marker, "template-web-v1\n", [:exclusive])
+      File.chmod!(marker, 0o600)
       marker
     end
 
@@ -1047,13 +1051,17 @@ defmodule GaoSense.Configd.ProfileBatchTest do
     test "rejects a replaced marker, edited draft, wrong selection, older or expired web review",
          ctx do
       pid = writer(ctx.opts)
-      grant_web(ctx)
+      marker = grant_web(ctx)
       previous = web_apply(pid)
       fresh = web_apply(pid)
       assert {:error, :stale_preview} = Gateway.request(pid, previous, :web)
       assert {:error, :stale_preview} = Gateway.request(pid, fresh, :web)
       args = web_apply(pid)
-      grant_web(ctx)
+
+      ^marker = grant_web(ctx)
+      retired = marker <> ".retired"
+      assert File.read!(retired) == File.read!(marker)
+      refute File.stat!(retired).inode == File.stat!(marker).inode
       assert {:error, :stale_preview} = Gateway.request(pid, args, :web)
       args = web_apply(pid)
 
