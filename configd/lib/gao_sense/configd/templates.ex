@@ -73,17 +73,16 @@ defmodule GaoSense.Configd.Templates do
   def invoke("template.list", [], _, _), do: TemplateInventory.list()
 
   def invoke(action, [name], config, directory)
-      when action in ["template.reload", "template.cleanup"] and
-             (name in @names or is_map_key(@aliases, name) or name == "OPNsense.*") do
-    name = Map.get(@aliases, name, name)
-
-    with {:ok, outputs} <- outputs(action, targets(name), config) do
+      when action in ["template.reload", "template.cleanup"] and is_binary(name) and
+             byte_size(name) in 1..256 do
+    with {:ok, names} <- selection(name),
+         {:ok, outputs} <- outputs(action, Enum.flat_map(names, &targets/1), config) do
       # A single BEAM owns the socket. Serialize overlapping sets, including
       # requests from separate clients for Netflow and the complete set.
       lock = {{__MODULE__, Path.expand(directory)}, self()}
 
       case :global.trans(lock, fn -> stage(directory, outputs) end, [node()], 0) do
-        {:ok, rows} when name == "OPNsense.*" -> {:ok, %{outputs: rows}}
+        {:ok, rows} when length(names) > 1 -> {:ok, %{outputs: rows}}
         {:ok, [single]} -> {:ok, single}
         {:ok, [primary | _] = rows} -> {:ok, Map.put(primary, :outputs, rows)}
         _ -> {:error, :storage}
@@ -93,7 +92,16 @@ defmodule GaoSense.Configd.Templates do
 
   def invoke(_, _, _, _), do: {:error, :invalid_parameters}
 
-  defp targets("OPNsense.*"), do: Enum.flat_map(Enum.sort(@names), &targets/1)
+  defp selection("OPNsense.*"), do: {:ok, Enum.sort(@names)}
+
+  defp selection(selector) do
+    names = for part <- String.split(selector, ","), do: Map.get(@aliases, part, part)
+
+    if length(names) <= length(@names) and Enum.all?(names, &(&1 in @names)) and
+         Enum.uniq(names) == names,
+       do: {:ok, names},
+       else: {:error, :invalid_parameters}
+  end
 
   defp targets("OPNsense/Netflow") do
     for key <- ~w(netflow flowd flowd_aggregate), do: {"rc.#{key}.preview", key}

@@ -269,6 +269,51 @@ defmodule GaoSenseWeb.NetworkPanelTest do
     assert render(changed) =~ "Update references to WebPorts"
   end
 
+  test "testing a packet stays local, follows draft order and invalidates on edits and snapshot changes",
+       %{panel: p, snapshot: snapshot} do
+    draft =
+      p
+      |> section("policy")
+      |> add("rules", %{"source" => "any"})
+      |> add("rules", %{"source" => "any", "action" => "pass"})
+      |> event("review")
+
+    gate = draft.assigns.gate
+    assert event(draft, "packet-toggle", %{"nonce" => "wrong"}) == draft
+    form = event(draft, "packet-toggle", %{"nonce" => gate.nonce})
+    assert render(form) =~ "No traffic sent"
+
+    args = %{
+      "nonce" => gate.nonce,
+      "packet" => form.assigns.trace.fields,
+      "plan" => NetworkPlan.empty()
+    }
+
+    checked = event(form, "packet-test", args)
+    assert checked.assigns.gate == gate
+    assert checked.assigns.review == draft.assigns.review
+    assert checked.assigns.plan == draft.assigns.plan
+    assert [_, %{status: "block", index: 0}, _] = checked.assigns.trace.steps
+    assert render(checked) =~ "Inbound filter 1"
+    refute event(checked, "packet-change", args).assigns.trace.steps
+    refute section(checked, "network").assigns.trace
+    refute update(checked, snapshot, :demo, nil, false).assigns.trace
+
+    changed =
+      update_in(snapshot, [:interfaces, Access.at(0), :description], fn _ -> "192.0.2.55" end)
+
+    refute update(checked, changed, :demo).assigns.trace
+    moved = event(checked, "down", %{"kind" => "rules", "index" => "0"})
+    refute moved.assigns.trace.steps
+    assert event(moved, "packet-test", args) == moved
+    again = event(moved, "packet-test", %{args | "nonce" => moved.assigns.gate.nonce})
+    assert [_, %{status: "pass", index: 0}, _] = again.assigns.trace.steps
+
+    assert is_nil(
+             event(again, "packet-toggle", %{"nonce" => moved.assigns.gate.nonce}).assigns.trace
+           )
+  end
+
   test "edits, order and removal invalidate the exported bytes", %{panel: p} do
     s =
       p

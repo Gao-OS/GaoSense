@@ -4,7 +4,7 @@
 
 | Topic | Native | Partial | Local CLI | Catalog only | Total |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **Total** | 166 | 3 | 192 | 5 | 366 |
+| **Total** | 166 | 3 | 197 | 0 | 366 |
 | auth | 0 | 0 | 6 | 0 | 6 |
 | captiveportal | 3 | 0 | 7 | 0 | 10 |
 | configd | 3 | 0 | 0 | 0 | 3 |
@@ -13,11 +13,11 @@
 | dns | 0 | 0 | 2 | 0 | 2 |
 | dnsmasq | 4 | 0 | 3 | 0 | 7 |
 | filter | 21 | 0 | 14 | 0 | 35 |
-| firmware | 20 | 0 | 21 | 2 | 43 |
+| firmware | 20 | 0 | 23 | 0 | 43 |
 | health | 2 | 0 | 1 | 0 | 3 |
 | hostwatch | 3 | 0 | 3 | 0 | 6 |
 | ids | 7 | 0 | 7 | 0 | 14 |
-| interface | 29 | 0 | 39 | 2 | 70 |
+| interface | 29 | 0 | 41 | 0 | 70 |
 | ipfw | 0 | 0 | 2 | 0 | 2 |
 | ipsec | 8 | 0 | 8 | 0 | 16 |
 | kea | 5 | 0 | 4 | 0 | 9 |
@@ -30,7 +30,7 @@
 | radvd | 1 | 0 | 4 | 0 | 5 |
 | shaper | 1 | 0 | 1 | 0 | 2 |
 | syslog | 3 | 0 | 6 | 0 | 9 |
-| system | 23 | 1 | 13 | 1 | 38 |
+| system | 23 | 1 | 14 | 0 | 38 |
 | template | 1 | 2 | 0 | 0 | 3 |
 | unbound | 13 | 0 | 8 | 0 | 21 |
 | webgui | 0 | 0 | 1 | 0 | 1 |
@@ -58,7 +58,8 @@
   CPU and traffic [streams](native-reads.md#bounded-streams) use a sequence of independent reads.
   [Template inventory](templates.md) counts the installed targets.
 - **Partial** supports a subset of the arguments, output or effects. Template reload and cleanup affect private previews.
-  Trust discovery covers managed domains and two approved local
+  Comma-separated namespace groups use the same preflight checks.
+  Trust discovery maps certificate fingerprints to their sources and covers managed domains and two approved local
   certificate patterns. Other configured paths and arbitrary regular expressions stay restricted.
 - **Local CLI** requires matching definitions and privileged execution. Includes firewall, interface and DNS reads,
   gateway trials and service operations. The dedicated edit socket can also request selected service operations.
@@ -70,7 +71,8 @@
   Loopback supports [runtime repair](../opnsense/sysutils/gaosense#review-and-repair-a-missing-resource)
   of one missing unassigned device. Alias refresh and new IPv6 events also gate
   managed PF and WAN changes. DNS and DHCP configuration definitions gate the WAN service transaction.
-  Each of these 9 definitions counts once.
+  `dns.reload` gates withdrawal of GaoSense-managed Unbound overrides. It does not regenerate host files.
+  Each of these 10 definitions counts once.
   The [maintenance tools](../configd#maintenance-previews) add 119 previews covering packages, storage, PF, ARP, VPN, SSH, accounts, data retention and DHCP.
   Local change previews also cover DNS, link events, pending assignments, diagnostic jobs, NetFlow,
   alias refreshes, shaping, CARP, HA synchronization, Unbound, Web GUI restart and trust stores.
@@ -159,14 +161,18 @@ socket reads. It does not erase the files.
 ## Coverage
 
 The [26.7 compatibility test](../test/release_actions.exs) checks the release inventory independently.
-Stock 26.7 includes 348 of these handlers across 359 definitions. Thirteen registered names are absent.
+Stock 26.7 includes 352 of these handlers across 359 definitions. Fourteen registered names are absent.
 For 59 older signatures that omit access groups, matching requires a byte-identical upstream file.
 WireGuard restart, IDS update, IDS reload and portal session restriction changes also require the stock file for their older signatures.
 The two-argument route deletion definition has its own strict match and the same watchdog constraints.
 
-Of 366 baseline definitions, 361 have a handler. The 192 local entries include 43 service operations,
-4 reads, 134 CLI previews, 7 gateway operations, 3 private key generators and 1 portal conversion. 9 preview definitions also check live operations.
-These cover bridge, LAGG, VIP, router advertisements, loopback repair, WAN prefix changes, managed alias updates and WAN DNS and DHCP service changes.
+Of 366 baseline definitions, 366 have a handler. The 197 local entries include 43 service operations,
+4 reads, 5 offline reports, 134 CLI previews, 7 gateway operations, 3 private key generators and 1 portal conversion. 10 preview definitions also check live operations.
+These cover managed Unbound override removal, bridge, LAGG, VIP, router advertisements, loopback repair, WAN prefix changes, managed alias updates and WAN DNS and DHCP service changes.
+The five [offline reports](native-reads.md#offline-action-reports) read a completed `firmware.audit`
+or summarize operator imports for `firmware.feed`, `system.ha.services_cached`,
+`interface.portprobe` and `interface.traceroute`. They do not initiate an audit, fetch a feed,
+contact an HA peer or send diagnostic packets. Handler counts include these and previews.
 Each name appears once. Separate GaoSense operations such as system overview, service discovery,
 configuration trials and offline XML edits contribute zero to these totals.
 
@@ -206,7 +212,7 @@ CI verifies this report against the pinned checkout.
 - **system** `system.trust.ext_sources`
 - **template** `template.cleanup`, `template.reload`
 
-## Local CLI (192)
+## Local CLI (197)
 
 - **auth** `auth.add.user`, `auth.ldap.cleanup`, `auth.list.groups`, `auth.sync.group`, `auth.sync.user`, `auth.user.changed`
 - **captiveportal** `captiveportal.allow`, `captiveportal.disconnect`, `captiveportal.restart`, `captiveportal.set.session_restrictions`, `captiveportal.start`, `captiveportal.stop`, `captiveportal.strip_template`
@@ -215,11 +221,11 @@ CI verifies this report against the pinned checkout.
 - **dns** `dns.query`, `dns.reload`
 - **dnsmasq** `dnsmasq.restart`, `dnsmasq.start`, `dnsmasq.stop`
 - **filter** `filter.add.table`, `filter.delete.table`, `filter.flush.sources`, `filter.flush.states`, `filter.kill.gateway_states`, `filter.kill.state`, `filter.kill.states`, `filter.kill.table`, `filter.refresh_aliases`, `filter.reload`, `filter.schedule.bogons`, `filter.sync`, `filter.update.bogons`, `filter.update.geoip`
-- **firmware** `firmware.auto-update`, `firmware.changelog.cron`, `firmware.changelog.fetch`, `firmware.changelog.remove`, `firmware.cleanup`, `firmware.configure`, `firmware.flush`, `firmware.install`, `firmware.lock`, `firmware.log.clear`, `firmware.poll`, `firmware.poweroff`, `firmware.reboot`, `firmware.reinstall`, `firmware.reload`, `firmware.remove`, `firmware.resync`, `firmware.sync`, `firmware.unlock`, `firmware.update`, `firmware.upgrade`
+- **firmware** `firmware.audit`, `firmware.auto-update`, `firmware.changelog.cron`, `firmware.changelog.fetch`, `firmware.changelog.remove`, `firmware.cleanup`, `firmware.configure`, `firmware.feed`, `firmware.flush`, `firmware.install`, `firmware.lock`, `firmware.log.clear`, `firmware.poll`, `firmware.poweroff`, `firmware.reboot`, `firmware.reinstall`, `firmware.reload`, `firmware.remove`, `firmware.resync`, `firmware.sync`, `firmware.unlock`, `firmware.update`, `firmware.upgrade`
 - **health** `health.flush`
 - **hostwatch** `hostwatch.restart`, `hostwatch.start`, `hostwatch.stop`
 - **ids** `ids.drop.alertlog`, `ids.install.rules`, `ids.reload`, `ids.restart`, `ids.start`, `ids.stop`, `ids.update`
-- **interface** `interface.apply`, `interface.bridge.configure`, `interface.capture.archive`, `interface.capture.remove`, `interface.capture.start`, `interface.capture.stop`, `interface.capture.view`, `interface.carp`, `interface.carp_set_status`, `interface.flush.arp`, `interface.gif.configure`, `interface.gre.configure`, `interface.invoke.registration`, `interface.lagg.configure`, `interface.legacy.apply`, `interface.linkup.start`, `interface.linkup.stop`, `interface.loopback.configure`, `interface.monitor.configure`, `interface.neighbor.configure`, `interface.newip`, `interface.newipv6`, `interface.pfsync.configure`, `interface.ping.remove`, `interface.ping.start`, `interface.ping.stop`, `interface.ppp.configure`, `interface.reconfigure`, `interface.remove.arp`, `interface.route.del`, `interface.routes.alarm`, `interface.routes.configure`, `interface.settings.configure`, `interface.tap.configure`, `interface.update.carp.service_status`, `interface.vip.configure`, `interface.vlan.configure`, `interface.vxlan.configure`, `interface.wlan.configure`
+- **interface** `interface.apply`, `interface.bridge.configure`, `interface.capture.archive`, `interface.capture.remove`, `interface.capture.start`, `interface.capture.stop`, `interface.capture.view`, `interface.carp`, `interface.carp_set_status`, `interface.flush.arp`, `interface.gif.configure`, `interface.gre.configure`, `interface.invoke.registration`, `interface.lagg.configure`, `interface.legacy.apply`, `interface.linkup.start`, `interface.linkup.stop`, `interface.loopback.configure`, `interface.monitor.configure`, `interface.neighbor.configure`, `interface.newip`, `interface.newipv6`, `interface.pfsync.configure`, `interface.ping.remove`, `interface.ping.start`, `interface.ping.stop`, `interface.portprobe`, `interface.ppp.configure`, `interface.reconfigure`, `interface.remove.arp`, `interface.route.del`, `interface.routes.alarm`, `interface.routes.configure`, `interface.settings.configure`, `interface.tap.configure`, `interface.traceroute`, `interface.update.carp.service_status`, `interface.vip.configure`, `interface.vlan.configure`, `interface.vxlan.configure`, `interface.wlan.configure`
 - **ipfw** `ipfw.flush`, `ipfw.reload`
 - **ipsec** `ipsec.connect`, `ipsec.disconnect`, `ipsec.reload`, `ipsec.restart`, `ipsec.saddelete`, `ipsec.spddelete`, `ipsec.start`, `ipsec.stop`
 - **kea** `kea.delete.lease`, `kea.restart`, `kea.start`, `kea.stop`
@@ -231,14 +237,12 @@ CI verifies this report against the pinned checkout.
 - **radvd** `radvd.configure`, `radvd.restart`, `radvd.start`, `radvd.stop`
 - **shaper** `shaper.reload`
 - **syslog** `syslog.archive`, `syslog.reload`, `syslog.reset`, `syslog.restart`, `syslog.start`, `syslog.stop`
-- **system** `system.clear.log`, `system.dismiss.status`, `system.event.config_changed`, `system.flush.config_history`, `system.ha.exec`, `system.ha_reconfigure_backup`, `system.halt`, `system.reboot`, `system.remote.backup`, `system.reset_factory_defaults`, `system.trust.configure`, `system.trust.crl`, `system.trust.download_crls`
+- **system** `system.clear.log`, `system.dismiss.status`, `system.event.config_changed`, `system.flush.config_history`, `system.ha.exec`, `system.ha.services_cached`, `system.ha_reconfigure_backup`, `system.halt`, `system.reboot`, `system.remote.backup`, `system.reset_factory_defaults`, `system.trust.configure`, `system.trust.crl`, `system.trust.download_crls`
 - **unbound** `unbound.cache`, `unbound.dnsbl`, `unbound.dnsblquick`, `unbound.domain.test`, `unbound.qstats.reset`, `unbound.restart`, `unbound.start`, `unbound.stop`
 - **webgui** `webgui.restart`
 - **wireguard** `wireguard.configure`, `wireguard.gen_keypair`, `wireguard.gen_psk`, `wireguard.renew`, `wireguard.restart`, `wireguard.start`, `wireguard.stop`
 - **zfs** `zfs.scrub`, `zfs.snapshot.activate`, `zfs.snapshot.clone`, `zfs.snapshot.create`, `zfs.snapshot.destroy`, `zfs.snapshot.rename`, `zfs.trim`
 
-## Catalog only (5)
+## Catalog only (0)
 
-- **firmware** `firmware.audit`, `firmware.feed`
-- **interface** `interface.portprobe`, `interface.traceroute`
-- **system** `system.ha.services_cached`
+None in the pinned baseline.

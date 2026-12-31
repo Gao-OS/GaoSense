@@ -79,6 +79,38 @@ trials. Neither the proof nor the trial ticket is included in the page,
 history or audit log. Losing the session leaves automatic rollback in
 effect for any unconfirmed trial.
 
+### Withdrawing managed Unbound overrides
+
+This Web operation covers the GaoSense Unbound portion of `dns.reload`.
+It removes only the startup and chroot copies of `gaosense.conf` listed
+above, checks the configuration and reloads Unbound. XML, system resolver
+files, other services and the saved draft stay intact. The watchdog
+requires the installed `dns.reload`, `unbound.restart` and `template.reload`
+Action definitions to match their supported contracts. Both copies must
+match the active deployment, and the saved draft and deployed version
+must be reproducible. A managed WAN dependency can block this operation.
+
+1. Enable Web trials and Unbound as described above. Root must also
+   create `/var/run/gaosense-gateway/enable-dns-withdraw` with the same
+   ownership, mode and link restrictions as `enable-template-web`. Write
+   exactly `dns-withdraw-v1` followed by one LF.
+2. In **Manage → Service trials**, select **Withdraw Unbound overrides**.
+   Choose **Review removal** and inspect the deleted records and forwarding
+   rules. Local clients may depend on these answers.
+3. Choose **Withdraw for 60s**. The watchdog verifies localhost resolution
+   and checks for leftover managed records and forwarders. Check client
+   resolution independently. Choose **Confirm changes** to keep the
+   removal across restarts or **Roll back** to restore the active version.
+   Each step requires the change password. The audit target is
+   `unbound.withdraw`.
+4. Remove the extra grant when finished. Removing either Web grant
+   prevents confirmation. Cancellation, expiry or a pre-commit crash
+   restores the previously deployed files even if the draft differs.
+
+After confirmation, use the ordinary Unbound comparison and trial to
+redeploy. Review the saved draft first. If it differs from the removed
+version, restore the desired revision before starting that trial.
+
 ## Installed template inventory
 
 `template.list` walks `/usr/local/opnsense/service/templates` and returns
@@ -114,7 +146,10 @@ template selects between two fixed setup values by testing for the installed
 | Syslog | `syslog_ng` | Fixed stock values |
 
 The socket accepts `template.reload` or `template.cleanup` with one namespace
-such as `OPNsense/Kea` or `OPNsense.Kea`. The literal selector `OPNsense.*`
+such as `OPNsense/Kea` or `OPNsense.Kea`. For a subset, pass a single
+comma-separated selector such as `OPNsense.Monit,OPNsense.Kea`. Up to eight
+distinct IDs are accepted, in order, with no spaces, repeated IDs, mixed-in
+wildcards or empty elements. The literal selector `OPNsense.*`
 selects exactly the ten compiled rc files. No pattern or path lookup is
 performed. Reload uses the **last import** and stages mode-0600 previews in
 `/var/db/gaosense-configd`. Netflow also stages `rc.flowd.preview` and

@@ -7,7 +7,11 @@ defmodule GaoSenseWeb.TemplatePanel do
   alias GaoSenseWeb.{ServiceRecords, TemplatePlan}
 
   def panel(assigns) do
-    assigns = assign(assigns, :running, TemplatePlan.running?(assigns.plan))
+    assigns =
+      assign(assigns,
+        running: TemplatePlan.running?(assigns.plan),
+        withdraw: assigns.group == "unbound-withdraw"
+      )
 
     ~H"""
     <div class="plan-grid">
@@ -28,8 +32,12 @@ defmodule GaoSenseWeb.TemplatePanel do
         <%= if @plan do %>
           <h3>{group_label(@profiles, @group)}</h3>
           <%= if @running do %>
-            <p>Check DNS, leases or advertisements from another client before confirming.
-              Leaving this view lets the watchdog roll the trial back.</p>
+            <p :if={@withdraw}>Confirm only if the old DNS overrides should stay removed.
+              Check that local clients still resolve names. You can deploy your saved draft later.</p>
+            <p :if={!@withdraw}>
+              Check DNS, leases or advertisements from another client before confirming.
+              Leaving this view lets the watchdog roll the trial back.
+            </p>
             <p :if={!@available} class="plan-error">
               Monitoring is unavailable. You can still roll back.
             </p>
@@ -44,22 +52,31 @@ defmodule GaoSenseWeb.TemplatePanel do
             />
           <% else %>
             <p>Review every file. The 60-second rollback window starts when activation begins.</p>
-            <ServiceRecords.warning services={String.split(@group, ",")} />
+            <p :if={@withdraw} class="plan-error">
+              This removes the managed startup and running Unbound files, then reloads DNS.
+              Local records and forwarding rules listed here may stop working.
+              Your saved draft stays available.
+            </p>
+            <ServiceRecords.warning :if={!@withdraw} services={String.split(@group, ",")} />
             <.approval
               target={@target}
               gate={@gate}
-              actions={[{"template_apply", "Start 60s trial"}]}
+              actions={[
+                {"template_apply", if(@withdraw, do: "Withdraw for 60s", else: "Start 60s trial")}
+              ]}
             />
             <button type="button" phx-click="discard" phx-target={@target}>Discard review</button>
           <% end %>
         <% else %>
-          <p>
+          <p :if={@withdraw}>Review the active Unbound overrides before removing them.
+            The gateway administrator must also enable DNS withdrawal.</p>
+          <p :if={!@withdraw}>
             Compare saved profiles with running service files, then try the changes for up to one minute.
           </p>
           <div class="plan-edit">
             <form phx-change="template-select" phx-target={@target}>
               <label>
-                Service or ordered group
+                Service or operation
                 <select name="group" disabled={!@live}>
                   <option :for={key <- ProfileGroups.templates()} value={key} selected={key == @group}>
                     {group_label(@profiles, key)}
@@ -72,7 +89,9 @@ defmodule GaoSenseWeb.TemplatePanel do
             :if={@live}
             target={@target}
             gate={@gate}
-            actions={[{"template_review", "Compare service files"}]}
+            actions={[
+              {"template_review", if(@withdraw, do: "Review removal", else: "Compare service files")}
+            ]}
           />
           <p :if={!@live}>Access requires local Web approvals and the change password.</p>
         <% end %>
@@ -80,7 +99,9 @@ defmodule GaoSenseWeb.TemplatePanel do
       <section :if={!@plan} class="panel">
         <h2>Before starting a trial</h2>
         <ol class="template-steps">
-          <li>Save each changed profile under DNS &amp; DHCP.</li>
+          <li :if={!@withdraw}>Save each changed profile under DNS &amp; DHCP.</li>
+          <li :if={@withdraw}>Check that the active overrides can be removed.
+            To restore them after confirmation, review the saved draft and deploy it again.</li>
           <li>Enable each service and the separate template trial grant on the gateway.</li>
           <li>Keep a recovery console open. Confirm only after checking the running services.</li>
         </ol>
@@ -100,6 +121,8 @@ defmodule GaoSenseWeb.TemplatePanel do
     </div>
     """
   end
+
+  defp group_label(_, "unbound-withdraw"), do: "Withdraw Unbound overrides"
 
   defp group_label(profiles, group) do
     group |> String.split(",") |> Enum.map_join(" + ", &elem(List.keyfind(profiles, &1, 0), 1))

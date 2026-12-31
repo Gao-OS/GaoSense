@@ -163,6 +163,12 @@ the session's ticket. An unconfirmed trial expires automatically. Check
 **Manage → Audit log** and gateway status before retrying a lost response.
 Rolling back restores the running configuration and keeps the saved drafts.
 
+To remove managed Unbound records and forwarders, obtain the
+[additional DNS grant](templates.md#withdrawing-managed-unbound-overrides).
+Select **Withdraw Unbound overrides**, then **Review removal**. Check
+every deletion before choosing **Withdraw for 60s**. Verify client DNS
+before confirming. The saved draft remains available for a later trial.
+
 ## Dynamic IPv6
 
 In the delegated local console, open **Manage → Dynamic IPv6** with
@@ -362,6 +368,44 @@ partial overlaps can go unreported.
 ![Alias impact and competing redirects in the firewall draft](images/policy-translations.png)
 
 [Mobile alias and translation review](images/policy-translations-mobile.png)
+
+### Testing a packet against a draft
+
+Under **Changes → Firewall**, add at least one filter rule, then select
+**Test a packet** in the managed policy panel. The check runs in this
+LiveView session. It sends no packets and makes no Configd request.
+Only rows already in the draft participate. Save the row being edited or
+finish replacing an imported draft before testing it.
+
+Choose an ingress, enter two IPv4 or two IPv6 host addresses and pick
+TCP, UDP or ICMP. Supply both ports for TCP or UDP. Choose an assumed
+egress to check outbound NAT, or leave **Skip NAT** selected. The console
+never infers a route. Select **Check packet** and follow the numbered
+links to inspect the matching entries.
+
+1. A matching IPv4 port forward rewrites the destination before filtering.
+   For example, with a WAN address of `198.51.100.1`, forwarding
+   `9442:9444` to `192.168.1.2` on `8442:8444` maps an incoming connection
+   on `9443` to `192.168.1.2` on `8443`.
+2. The first matching inbound quick rule determines the draft's result.
+   In the example, check the permit for the translated host and port.
+   **No match** leaves the decision to the parent policy.
+3. After a pass, the first matching NAT entry on the selected egress
+   shows the translated source. A static port preserves the original
+   source port. With automatic translation PF selects the port at runtime.
+
+The check resolves literal CIDRs, host, network and port aliases, and
+interface addresses such as `wanip` from the current snapshot. Interface
+networks such as `lan` need a prefix length that the snapshot does not
+provide. **Uncertain** marks the first unresolved match that could change
+the outcome. The check also reports uncertainty when a NAT target has no
+unique primary address. Parent rules, existing states and actual routing
+can change live traffic. Verify connectivity independently during a trial.
+
+Changing the packet or editing a draft row clears the old result. Leaving
+the firewall editor, closing the test or receiving a changed interface
+snapshot also clears the sample packet. Testing never starts a trial or
+changes an approval.
 
 ### Checking configuration drift
 

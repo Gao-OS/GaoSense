@@ -11,6 +11,7 @@ defmodule GaoSenseWeb.WanOverview do
     :checked_at,
     :renew_at,
     :upstream,
+    :routing,
     :expires,
     :services,
     :controls,
@@ -38,12 +39,17 @@ defmodule GaoSenseWeb.WanOverview do
           "sha256" => digest
         } = data
       )
-      when map_size(data) in [9, 10] and is_boolean(services) and is_boolean(controls) and
+      when map_size(data) in 9..11 and is_boolean(services) and is_boolean(controls) and
              (is_nil(checked) or checked in @unix) and is_list(current) and length(current) <= 4 and
              is_list(old) and length(old) <= 4 do
     true = valid_response?(args, status) and digest?(digest)
     upstream = data["upstream"]
-    true = map_size(data) == 9 or (status == "bound" and upstream in ~w(primary backup))
+    true = map_size(Map.drop(data, ["upstream", "routing"])) == 9
+
+    true =
+      not Map.has_key?(data, "upstream") or (status == "bound" and upstream in ~w(primary backup))
+
+    routing = if Map.has_key?(data, "routing"), do: routing(data["routing"])
     lans = Enum.map(current, &row/1)
     deprecated = Enum.map(old, &row/1)
 
@@ -64,6 +70,7 @@ defmodule GaoSenseWeb.WanOverview do
        checked_at: checked,
        renew_at: renewal,
        upstream: upstream,
+       routing: routing,
        expires: expiry,
        services: services,
        controls: controls,
@@ -78,6 +85,15 @@ defmodule GaoSenseWeb.WanOverview do
   end
 
   def decode(_, _), do: {:error, :unknown}
+
+  defp routing(%{"status" => "error", "checked_at" => t} = data)
+       when map_size(data) == 2 and t in @unix,
+       do: %{status: "error", checked_at: t}
+
+  defp routing(%{"status" => sel, "checked_at" => t, "primary" => a, "backup" => b} = data)
+       when map_size(data) == 4 and t in @unix and sel in ~w(primary backup blocked) and
+              a in ~w(up down unknown degraded) and b in ~w(up down unknown degraded),
+       do: %{status: sel, checked_at: t, primary: a, backup: b}
 
   defp valid_response?(["wan_overview"], status),
     do: status in ~w(pending disabled paused withdrawn bound error)

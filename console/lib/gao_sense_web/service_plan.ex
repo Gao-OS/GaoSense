@@ -119,6 +119,20 @@ defmodule GaoSenseWeb.ServicePlan do
     comparison(sha, previous, text, restorable)
   end
 
+  # Only the dedicated withdrawal can propose an absent fragment.
+  def decode(["unbound-withdraw"], %{
+        "service" => "unbound",
+        "previous" => previous,
+        "content" => "",
+        "sha256" => sha
+      }) do
+    if digest?(sha) and content?(previous) and previous != "" do
+      {:ok, %{digest: sha, previous: previous, content: "", allowed: true}}
+    else
+      {:error, :unknown}
+    end
+  end
+
   def decode(["profile_preview", service], %{
         "service" => service,
         "previous" => previous,

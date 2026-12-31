@@ -172,6 +172,34 @@ defmodule GaoSense.Configd.TemplatesTest do
     assert File.ls!(dir) == []
   end
 
+  test "a reviewed subset can reload or clean up in one request without touching siblings", %{
+    directory: dir
+  } do
+    config = %{templates: @enabled}
+    group = ["OPNsense.Monit,OPNsense/Netflow"]
+    assert {:ok, %{outputs: written}} = Templates.invoke("template.reload", group, config, dir)
+
+    assert Enum.map(written, & &1.file) ==
+             ~w(rc.monit.preview rc.netflow.preview rc.flowd.preview rc.flowd_aggregate.preview)
+
+    assert {:ok, _} = Templates.invoke("template.reload", ["OPNsense/IPFW"], config, dir)
+
+    for invalid <- [
+          "OPNsense.Monit,OPNsense/Monit",
+          "OPNsense.Monit,",
+          "OPNsense.*,OPNsense.Monit",
+          "OPNsense.Monit,../etc",
+          "OPNsense.Monit,OPNsense/Unknown"
+        ] do
+      assert {:error, :invalid_parameters} =
+               Templates.invoke("template.cleanup", [invalid], nil, dir)
+    end
+
+    assert {:ok, %{outputs: removed}} = Templates.invoke("template.cleanup", group, nil, dir)
+    assert length(removed) == 4 and Enum.all?(removed, & &1.removed)
+    assert File.ls!(dir) == ["rc.ipfw.preview"]
+  end
+
   test "the exact dotted selector stages all ten and preserves unrelated files", %{directory: dir} do
     File.write!(Path.join(dir, "rc.custom.preview"), "keep")
 

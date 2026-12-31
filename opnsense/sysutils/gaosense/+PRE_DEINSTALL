@@ -15,4 +15,12 @@ done
 for report in pf policy unbound gateways bpf ipsec pools spd tunnels wireguard openvpn monit monitor netflow shaper syslog zfs states fingerprints internal tables activity events queries traffic; do
     rm -f "/var/run/gaosense-reports-$report.json" || result=1
 done
+# Remove only our fixed root-owned cache slots from the trusted parent.
+offline=/var/run/gaosense-offline
+if [ -d "$offline" ] && [ ! -L "$offline" ] && [ "$(stat -f '%u:%Lp' "$offline")" = 0:700 ]; then
+    for name in system.ha.services_cached firmware.feed interface.portprobe interface.traceroute; do
+        rm -f "$offline/$name.json" || result=1
+    done
+    rmdir "$offline" 2>/dev/null || true
+fi
 exit "$result"

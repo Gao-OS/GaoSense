@@ -130,7 +130,8 @@ check_hooks() {
         END {exit !(nat+0 == want && rdr+0 == want)}' || return 1
     printf '%s\n' "$parent_filter" | awk -v want="$1" '
         /^anchor "gaosense"( all)?$/ {n++}
-        END {exit !(n+0 == want)}'
+        /^anchor "gaosense_uplink"( all)?$/ {if (n!=1) bad=1; u++}
+        END {exit !(!bad && n+0 == want && u+0 == want)}'
 }
 policy() {
     pfctl -P -a gaosense -sr
@@ -602,6 +603,18 @@ template_trials() (
     cat "$operator" "$secret" | client _gaosense template-disabled
     printf '%s\n' template-web-v1 > "$grant"
     cat "$operator" "$secret" | client _gaosense template-cancel
+    check_dns 192.168.1.10
+    step "Checking separate approval to withdraw managed Unbound overrides"
+    withdrawal=/var/run/gaosense-gateway/enable-dns-withdraw
+    test ! -e "$withdrawal" && test ! -L "$withdrawal" || exit 1
+    cat "$operator" "$secret" | client _gaosense withdraw-disabled
+    printf '%s\n' dns-withdraw-v1 > "$withdrawal"
+    cat "$operator" "$secret" | client _gaosense withdraw-cancel
+    rm "$withdrawal"
+    cat "$operator" "$secret" | client _gaosense withdraw-disabled
+    check_dns 192.168.1.10
+    grep -qF '192.168.1.11' "$root/unbound/current.conf"
+    step "Verified DNS withdrawal rollback preserved live answers and the saved draft"
     rm "$grant"
     cat "$operator" "$secret" | client _gaosense template-disabled
     check_dns 192.168.1.10

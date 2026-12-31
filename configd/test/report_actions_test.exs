@@ -233,6 +233,8 @@ defmodule GaoSense.Configd.ReportActionsTest do
     assert {:ok, %{sources: ["corp"], restricted: ["other"], certificates: [item]} = result} =
              CatalogRead.invoke("system.trust.ext_sources", ["inventory"], read)
 
+    sha = item.sha256
+    assert [%{sources: ["corp"], sha256: [^sha]}] = result.memberships
     assert {:ok, first, 0} = DateTime.from_iso8601(item.not_before)
     assert {:ok, last, 0} = DateTime.from_iso8601(item.not_after)
     assert DateTime.compare(first, last) == :lt
@@ -259,8 +261,12 @@ defmodule GaoSense.Configd.ReportActionsTest do
     end
 
     assert {:ok,
-            %{sources: ["first", "also", "second"], restricted: ["wild"], certificates: [^item]}} =
+            %{sources: ["first", "also", "second"], restricted: ["wild"], certificates: [^item]} =
+              inventory} =
              CatalogRead.invoke("system.trust.ext_sources", ["inventory"], read_local)
+
+    assert [%{sources: ["second"], sha256: [^sha]}, %{sources: ["first", "also"], sha256: [^sha]}] =
+             inventory.memberships
 
     oversized = fn
       :trust_sources -> [{"first.conf", local <> ".*\\.pem$"}]

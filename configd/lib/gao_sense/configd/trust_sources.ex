@@ -27,14 +27,34 @@ defmodule GaoSense.Configd.TrustSources do
     else
       {enabled, other} = Enum.split_with(entries, &elem(&1, 1))
       # Even if two manifests advertise the same directory, read it once.
-      files = enabled |> Enum.map(&elem(&1, 1)) |> Enum.uniq() |> Enum.flat_map(read)
-      if length(files) > 32, do: throw(:too_large)
-      items = fingerprints(files)
+      groups =
+        enabled
+        |> Enum.group_by(&elem(&1, 1), &elem(&1, 0))
+        |> Enum.sort()
+        |> Enum.map(fn {key, ids} -> {ids, read.(key)} end)
+
+      if Enum.sum_by(groups, fn {_, files} -> length(files) end) > 32, do: throw(:too_large)
+      now = DateTime.utc_now()
+      results = for {ids, files} <- groups, do: {ids, fingerprints(files, now)}
+
+      certificates =
+        results
+        |> Enum.flat_map(&elem(&1, 1))
+        |> Enum.uniq_by(& &1.sha256)
+        |> Enum.sort_by(& &1.sha256)
+
+      # Keep membership independent of deduplication. A certificate can
+      # appear under multiple sources and a valid source can be empty.
+      memberships =
+        for {ids, items} <- results do
+          %{sources: ids, sha256: Enum.map(items, & &1.sha256)}
+        end
 
       %{
         sources: Enum.map(enabled, &elem(&1, 0)),
         restricted: Enum.map(other, &elem(&1, 0)),
-        certificates: items
+        certificates: certificates,
+        memberships: memberships
       }
     end
   end
@@ -60,9 +80,7 @@ defmodule GaoSense.Configd.TrustSources do
     _ -> nil
   end
 
-  defp fingerprints(files) when is_list(files) and length(files) <= 32 do
-    now = DateTime.utc_now()
-
+  defp fingerprints(files, now) when is_list(files) and length(files) <= 32 do
     files
     |> Enum.flat_map(fn pem ->
       true = byte_size(pem) in 1..32_768

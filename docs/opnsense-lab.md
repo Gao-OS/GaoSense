@@ -25,7 +25,7 @@ installation, in-place firmware upgrades and physical NICs remain untested.
 3. Lint the installed firewall callback. Reload the stock rules with the
    marker absent and with an invalid mode. Both cases must produce zero
    GaoSense call sites. With the private marker in place require exactly
-   one filter, one outbound NAT and one redirect hook and an empty anchor.
+   two filter hooks, one outbound NAT hook and one redirect hook. Check the empty managed anchor.
 4. Start the local watchdog. Pause WAN solicitation and exercise the
    dedicated edit protocol under the console UID. Require a separate root
    grant and change password, reject a reused withdrawal ticket and verify
@@ -84,7 +84,10 @@ installation, in-place firmware upgrades and physical NICs remain untested.
    Unbound EEx draft. Check that the console UID needs a separate Web
    grant and change password. Compare, activate and cancel via the edit
    socket. Check live A answers during and after the trial, reject replay
-   and verify access is revoked. Start a root CLI trial of the same
+   and verify access is revoked. Require the extra DNS grant, withdraw
+   the managed Unbound files, query localhost and cancel. Check that the
+   previous live answer and the newer draft both survive. Revoke the
+   withdrawal grant and check denial. Start a root CLI trial of the same
    draft, check its live A and AAAA answers, let the ticket
    expire and verify the previous answer. Reject late confirmation, then
    run a new trial and confirm it. Check the revision, undo state and
@@ -152,7 +155,7 @@ dedicated subnet to keep a single DHCP server address on the LAN.
 The [fixed plugin callback](../opnsense/sysutils/gaosense/src/etc/inc/plugins.inc.d/gaosense.inc)
 uses [OPNsense discovery](https://github.com/opnsense/core/blob/26.7/src/etc/inc/plugins.inc)
 and [registerAnchor](https://github.com/opnsense/core/blob/26.7/src/opnsense/mvc/app/library/OPNsense/Firewall/Plugin.php).
-It supplies only the three literal call sites. The [stock generator](https://github.com/opnsense/core/blob/26.7/src/etc/inc/filter.inc)
+It supplies four fixed call sites, including the independent [uplink filter](uplink-routing.md). The [stock generator](https://github.com/opnsense/core/blob/26.7/src/etc/inc/filter.inc)
 places them at the head of their respective sections before stock rules.
 This ordering can affect matching traffic. Only enable it on a disposable
 gateway with an independent console. The Elixir watchdog owns the anchor

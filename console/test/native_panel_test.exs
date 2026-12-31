@@ -167,7 +167,8 @@ defmodule GaoSenseWeb.NativePanelTest do
     socket: socket
   } do
     rows =
-      for name <- ~w(auth.list.groups openvpn.kill interface.legacy.apply) do
+      for name <-
+            ~w(auth.list.groups openvpn.kill interface.legacy.apply firmware.audit interface.portprobe interface.traceroute system.ha.services_cached firmware.feed) do
         %{options: opts} = GaoSense.Configd.ActionRegistry.lookup(name)
 
         %{
@@ -184,6 +185,8 @@ defmodule GaoSenseWeb.NativePanelTest do
 
     html = render(socket)
     assert html =~ "Read only"
+    assert html =~ "Completed audit only"
+    assert html =~ "Offline report only"
     assert html =~ "Local preview"
 
     for row <- rows do

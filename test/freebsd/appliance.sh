@@ -327,6 +327,19 @@ CHECK
     IO.puts(Base.encode64(bytes))
   ' | /usr/local/sbin/gaosense-filter captiveportal.strip_template | grep -qF '"payload":"UEs'
   rm "$exclude"
+  offline=/var/run/gaosense-offline
+  test ! -e "$offline" && test ! -L "$offline" || exit 1
+  printf '%s\n' '{"payload":"private","message":"private"}' |
+    /usr/local/sbin/gaosense-filter cache-report interface.portprobe | grep -qF '"source":"operator"'
+  test "$(stat -f '%u:%Lp' "$offline/interface.portprobe.json")" = 0:600
+  if grep -q private "$offline/interface.portprobe.json"; then exit 1; fi
+  /usr/local/sbin/gaosense-filter interface.portprobe | grep -qF '"response_bytes":7'
+  if /usr/local/sbin/gaosense-filter interface.traceroute example.invalid; then exit 1; fi
+  if /usr/local/sbin/gaosense-filter firmware.audit; then exit 1; fi
+  printf '%s\n' '***GOT REQUEST TO AUDIT SECURITY***' '0 problem(s) in 0 installed package(s) found.' '***DONE***' > /tmp/pkg_upgrade.progress
+  /usr/local/sbin/gaosense-filter firmware.audit | grep -qF '"problems":0'
+  printf '%s\n' '***GOT REQUEST TO private' '***DONE***' >/tmp/pkg_upgrade.progress
+  echo "Verified offline result import, redaction, audit footer and refusal of target arguments"
   /usr/local/sbin/gaosense-filter system.reboot | grep -qF '"preview":true'
   /usr/local/sbin/gaosense-filter system.reset_factory_defaults | grep -qF '"preview":true'
   if /usr/local/sbin/gaosense-filter publish traffic; then exit 1; fi
@@ -612,6 +625,7 @@ check_console delegated
 wait "$gateway_job" || failed=1
 test "$failed" -eq 0
 pkg delete -y os-gaosense
+test ! -e /var/run/gaosense-offline/interface.portprobe.json
 for report in pf policy unbound gateways bpf ipsec pools spd tunnels wireguard openvpn monit monitor netflow shaper syslog zfs states fingerprints internal tables activity events queries traffic; do
   test ! -e "/var/run/gaosense-reports-$report.json"
 done

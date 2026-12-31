@@ -13,8 +13,9 @@ defmodule GaoSense.Configd.ProfileGroups do
 
   @singles ~w(unbound dnsmasq kea kea6 radvd)
   @templates @singles ++ Enum.map(@batches, &Enum.join(&1, ","))
-  def templates, do: @templates
-  def template?(group), do: group in @templates
+  @web_trials @templates ++ ["unbound-withdraw"]
+  def templates, do: @web_trials
+  def template?(group), do: group in @web_trials
 
   def batches, do: @batches
   def batch?(names), do: names in @batches

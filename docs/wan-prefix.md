@@ -136,6 +136,7 @@ To retry the primary deliberately, drain the binding and refresh. This
 interrupts service. The mechanism does not monitor Internet reachability,
 change routing policy, install a default route or preserve existing flows.
 Configure upstream routing and filtering independently for both prefixes.
+[Monitored IPv4 routing](uplink-routing.md) runs independently of this lease.
 
 ## Checking the client
 

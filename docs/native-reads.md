@@ -122,12 +122,48 @@ uses a temporary private input file, removed on exit. No archive entry
 is extracted to disk or installed. The result may still contain active
 HTML or scripts. Review it as untrusted content.
 
+## Offline action reports
+
+These five **local-only** handlers work with existing results. No URL,
+target, path or command is accepted. They never fetch advisories, contact
+a peer, start an audit or send diagnostic packets. The native socket and
+edit listener cannot import or retrieve these reports.
+
+| Action | Required stock result | Retained summary | Lifetime |
+| --- | --- | --- | --- |
+| `firmware.audit` | The last job in `/tmp/pkg_upgrade.progress` must be a completed AUDIT SECURITY request | Problem count from a recognized package summary | Until the stock log changes |
+| `firmware.feed` | UTF-8 product RSS with at most 32 items | Plain titles and optional publication dates, no descriptions or links | 30 minutes |
+| `system.ha.services_cached` | Successful JSON response with at most 128 services | Service names, instance IDs, running flags and totals | 5 seconds |
+| `interface.portprobe` | Archived JSON containing a payload and optional message | Response byte count and presence flags, no banner or endpoint | 5 minutes |
+| `interface.traceroute` | Archived JSON with at most 256 rows | Counts of rows with replies and silent rows, plus timeout flag | 5 minutes |
+
+As root, use `gaosense-filter firmware.audit` directly. An incomplete,
+unrecognized or unrelated progress record is unavailable. For the other
+four actions, supply a trusted, recent result to `gaosense-filter cache-report ACTION`
+on standard input. Read it with `gaosense-filter ACTION`. The product feed
+action is absent from stock 26.7. The matching action definition must be
+installed on both import and read. The collector never searches anonymous
+temporary files written by the Python daemon.
+
+Limit input to 128 KiB. The CLI stages the input in a private temporary
+directory and removes it on exit. Only a projection up to 64 KiB remains
+under `/var/run/gaosense-offline`, one fixed 0600 file per action. A changed
+XML digest, a reversed clock or expiry blocks reads. Remove the specific
+file to withdraw the result immediately. The age measures time since
+import in seconds. It cannot verify when the source data was collected.
+The presence or absence of a response body alone cannot establish service
+availability. All five actions count as offline reports in the migration
+table.
+
 ## External certificate inventory
 
 `system.trust.ext_sources` remains partial. The default lists source IDs.
 `inventory` reports restricted sources and deduplicates public certificates
 by SHA-256 of DER, returning byte length, UTC validity bounds and whether
-the current clock falls in that period. This performs no chain validation.
+the current clock falls in that period. The `memberships` field links
+source IDs with the fingerprints observed in each approved directory or
+file class. A source with no certificates has an empty fingerprint list.
+No chain validation is performed.
 
 Allowed sources cover the stock managed-domain example
 `/usr/local/md/domains/<name>/pubcert.pem` and public files directly under

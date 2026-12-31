@@ -46,7 +46,7 @@ kernel data or legacy output compatibility.
 | `firmware.status`, `firmware.log.show`, `firmware.running` | Recognized event types only from the progress or retained log, or observed descriptor count. Under restricted visibility, no visible descriptor means an unknown busy flag (`null`). |
 | `interface.show.top [--hosts] [LIST]`, `interface.show.top --recent` | Top 20 mapped interfaces by combined byte deltas over one second, or top device and host pairs in the last closed five-minute NetFlow bucket with `--hosts`. Use `--recent` for a manual [host rate report](../docs/native-reads.md#live-host-rates) up to 30 seconds old. Only root starts a capture. |
 | `configd.environment` | Configd base and override settings alongside runtime locale and proxy flags. URLs, credentials, paths and custom variable names remain private. |
-| `system.ha.options`, `system.trust.ext_sources` | 32 core sync options plus OpenDNS when installed, or local certificate source IDs. Trust `inventory` adds SHA-256 fingerprints and validity periods from fixed public locations. No plugin evaluation or configurable file reads. |
+| `system.ha.options`, `system.trust.ext_sources` | 32 core sync options plus OpenDNS when installed, or local certificate source IDs. Trust `inventory` adds source memberships, SHA-256 fingerprints and validity periods from fixed public locations. No plugin evaluation or configurable file reads. |
 | `syslog.list.applications` | Core plugin facilities and additional literal programs from installed Syslog templates |
 | `ids.list.installablerulesets` | Installable rule filenames, property names and source manifests in the installed IDS metadata. No download. |
 | `firmware.product`, `firmware.changelog.current`, `firmware.changelog.latest`, `firmware.changelog.list`, `firmware.changelog.date VERSION` | Public product and release metadata. Also available via the local CLI. |
@@ -74,6 +74,10 @@ of handlers at compilation. OPNsense command strings are comparison data
 only. The [probes](lib/gao_sense/configd/probe.ex) use fixed executables,
 flags, two-second timeouts and a 2 MiB output limit. Service status uses a
 three-second timeout and a 64 KiB output limit.
+
+Five [offline reports](../docs/native-reads.md#offline-action-reports) are
+local only. The CLI reads a completed firmware audit or a short-lived
+operator import. These actions never contact a peer or accept destinations.
 
 ### Service changes
 
@@ -451,8 +455,8 @@ API remains available for existing callers.
 
 `template.list` enumerates installed modules and counts distinct target
 sources. The browser exposes the inventory only. The socket also supports
-`template.reload` and `template.cleanup` for one of eight compiled namespaces
-or all ten rc previews with the literal selector `OPNsense.*`.
+`template.reload` and `template.cleanup` for one of eight compiled namespaces,
+a comma-separated subset or all ten rc previews with the literal selector `OPNsense.*`.
 Netflow includes the capture and both collection files. The separate root command
 `gaosense-template` publishes and restores ten files together in a private,
 versioned directory. It leaves live rc files and services untouched.

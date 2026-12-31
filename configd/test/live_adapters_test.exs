@@ -159,6 +159,27 @@ defmodule GaoSense.Configd.LiveAdaptersTest do
     assert :ok = UnboundLive.rollback(sub, "", old)
   end
 
+  test "Unbound withdrawal verifies both copies and rejects surviving records and forwarders",
+       %{sub: sub, dns: dns} do
+    sub = unbound(sub)
+    assert {:ok, start} = UnboundLive.preflight(sub, "", dns, @xml)
+    assert :ok = UnboundLive.activate(sub, "", dns, start)
+    refute UnboundLive.withdrawn?(sub, dns, @xml)
+    assert {:ok, withdraw} = UnboundLive.preflight(sub, dns, "", @xml)
+    assert :ok = UnboundLive.activate(sub, dns, "", withdraw)
+    assert UnboundLive.withdrawn?(sub, dns, @xml)
+    refute File.exists?(Path.join(sub.dir, "gaosense.conf"))
+    refute Process.get(:runtime)
+    Process.put(:hosts, "edge.example.test. 60 IN A 192.168.1.42")
+    refute UnboundLive.withdrawn?(sub, dns, @xml)
+    Process.delete(:hosts)
+    Process.put(:forwards, "lab.example.org. IN forward 192.168.1.11")
+    refute UnboundLive.withdrawn?(sub, dns, @xml)
+    Process.delete(:forwards)
+    assert :ok = UnboundLive.rollback(sub, dns, "")
+    assert :ok = UnboundLive.observed(sub, dns)
+  end
+
   test "the live Unbound parent, boot copy and runtime copy are all checked",
        %{sub: sub, dns: dns} do
     sub = unbound(sub)

@@ -201,6 +201,7 @@ block drop in all
 pass out all
 pass in on mismatch0 inet proto tcp to 192.168.1.1 port 443 no state
 anchor "gaosense"
+anchor "gaosense_uplink"
 RULES
 pf -e
 parent=$(pf -P -sr; pf -P -sn)
@@ -314,6 +315,8 @@ echo "Verified managed PF history, re-trial without a CLI preview, cancellation 
 test "$parent" = "$(pf -P -sr; pf -P -sn)"
 test -z "$(pf -P -a gaosense -sr; pf -P -a gaosense -sn)"
 control status | grep -qF '"revision":6'
+. test/freebsd/uplink.sh
+uplink_checks
 jexec "$gw" "$rc" onestop
 mv "$run" "$run.completed-pf-$$"
 cmp /conf/config.xml opnsense-fixtures/src/etc/config.xml.sample

@@ -27,12 +27,12 @@ rows = Actions.summary(definitions)
 true = Enum.all?(rows, &ActionRegistry.valid?/1)
 
 counts = Enum.frequencies_by(rows, &ActionRegistry.support/1)
-%{native: 160, partial: 3, local: 185, catalog: 11} = counts
+%{native: 160, partial: 3, local: 189, catalog: 7} = counts
 IO.inspect(counts, label: "OPNsense 26.7 core release (359 actions)")
 
 # Every registered name present in stock core must match its reviewed contract.
 unavailable = ~w(
-  auth.ldap.cleanup filter.list.automatic_destination_nat filter.list.automatic_source_nat
+  auth.ldap.cleanup filter.list.automatic_destination_nat filter.list.automatic_source_nat firmware.feed
   interface.legacy.apply interface.list.media-opts interface.list.wlan-adapters
   interface.ppp.configure interface.tap.configure interface.wlan.configure interface.wlan.regdomain monit.fetch
   plugins.configure.dhcp plugins.configure.dns

@@ -138,7 +138,8 @@ defmodule GaoSense.Configd.ProfileDeploy do
     store.read.() == {:ok, first.xml} and
       Enum.all?(plans, fn p ->
         static_enabled?(p.sub) and p.xml == first.xml and
-          PrivateFiles.read(Path.join(p.sub.dir, "current.conf"), p.sub.uid, @max) == {:ok, p.new} and
+          PrivateFiles.read(Path.join(p.sub.dir, "current.conf"), p.sub.uid, @max) ==
+            {:ok, Map.get(p, :retained_draft, p.new)} and
           journal(p.sub) == {:ok, p.old, nil}
       end)
   end
@@ -169,6 +170,52 @@ defmodule GaoSense.Configd.ProfileDeploy do
     else
       {:error, _} = err -> err
       _ -> {:error, :invalid_parameters}
+    end
+  end
+
+  # Removing the managed DNS include is distinct from deploying an empty
+  # draft. Keep the saved candidate and its source intact for reactivation.
+  @doc false
+  def withdraw_unbound(store, xml) do
+    sub = member(store, "unbound")
+    adapter = driver(sub)
+
+    with :ok <- PrivateFiles.directory(store),
+         false <- pending?(store),
+         {:ok, [draft]} <- ProfileStore.candidates(store, ["unbound"], xml),
+         true <- static_enabled?(sub),
+         {:ok, old, nil} when old != "" <- journal(sub),
+         true <- ProfileStore.reproducible?(sub, xml, old),
+         {:ok, context} <- adapter.preflight(sub, old, "", xml),
+         plan = %{
+           sub: sub,
+           adapter: adapter,
+           xml: xml,
+           old: old,
+           new: "",
+           retained_draft: draft.content,
+           context: context,
+           review: digest(["dns.reload", draft.sha256, digest(old), digest(context)])
+         },
+         true <- fresh?(store, [plan]) do
+      {:ok, [plan]}
+    else
+      {:error, _} = err -> err
+      _ -> {:error, :denied}
+    end
+  end
+
+  @doc false
+  def withdrawn?(store, refs, xml) do
+    sub = member(store, "unbound")
+
+    with {:ok, [%{"name" => "unbound", "old" => old, "new" => "", "withdraw" => true}]} <-
+           stack_entries(store, refs),
+         true <- static_enabled?(sub) and journal(sub) == {:ok, old, nil},
+         true <- ProfileStore.reproducible?(sub, xml, old) do
+      driver(sub).withdrawn?(sub, old, xml)
+    else
+      _ -> false
     end
   end
 
@@ -238,8 +285,11 @@ defmodule GaoSense.Configd.ProfileDeploy do
       {:ok, []} ->
         with :ok <- PrivateFiles.sync(store.dir) do
           hashes =
-            for [name, _, _] <- refs do
-              {:ok, bytes} = committed(member(store, name))
+            for [name, _, new] <- refs do
+              # Missing records represent an initial empty deployment,
+              # but cannot prove that a removal was published.
+              allow_missing = new != digest("")
+              {:ok, bytes, nil} = journal(member(store, name), allow_missing)
               digest(bytes)
             end
 
@@ -364,6 +414,10 @@ defmodule GaoSense.Configd.ProfileDeploy do
   defp activate_all(store, plans, valid \\ fn -> true end) do
     Enum.reduce_while(plans, [], fn plan, stack ->
       entry = %{name: plan.sub.name, old: plan.old, new: plan.new}
+
+      entry =
+        if Map.has_key?(plan, :retained_draft), do: Map.put(entry, :withdraw, true), else: entry
+
       undo = [entry | stack]
 
       with true <- valid.() and dependencies_ready?(plan, plans),
@@ -508,8 +562,10 @@ defmodule GaoSense.Configd.ProfileDeploy do
 
         names =
           for %{"name" => name, "old" => old, "new" => new} = row <- entries,
-              map_size(row) == 3 and is_binary(old) and byte_size(old) <= @max and
-                is_binary(new) and byte_size(new) in 1..@max and old != new,
+              is_binary(old) and byte_size(old) <= @max and is_binary(new) and old != new,
+              (map_size(row) == 3 and byte_size(new) in 1..@max) or
+                (length(entries) == 1 and name == "unbound" and new == "" and
+                   map_size(row) == 4 and row["withdraw"] == true),
               do: name
 
         true =
@@ -641,9 +697,9 @@ defmodule GaoSense.Configd.ProfileDeploy do
     end
   end
 
-  defp journal(sub) do
+  defp journal(sub, allow_missing \\ true) do
     case PrivateFiles.read(Path.join(sub.dir, "deployment.json"), sub.uid, 4 * @max) do
-      :missing ->
+      :missing when allow_missing ->
         {:ok, "", nil}
 
       {:ok, data} ->

@@ -17,6 +17,7 @@ defmodule GaoSense.Configd.GatewayCLI do
        path: @root <> "/journal",
        name: Gateway,
        drift_ms: 30_000,
+       uplink: GaoSense.Configd.Uplink.store(),
        wan: GaoSense.Configd.WanPrefix.store(),
        pd: GaoSense.Configd.DelegatedPrefixes.store(),
        checkpoint: PFCheckpoint.config(),

@@ -17,14 +17,17 @@ defmodule GaoSenseWeb.TemplatePlan do
       )
       when map_size(data) == 4 and is_list(rows) and is_integer(rev) and rev >= 0 do
     with true <- ProfileGroups.template?(group) and token?(proof) and proof != sha,
-         names = String.split(group, ","),
+         names = if(group == "unbound-withdraw", do: ["unbound"], else: String.split(group, ",")),
          true <- length(rows) == length(names) do
       profiles =
         Enum.zip_with(names, rows, fn name, row ->
           true = map_size(row) == 3
 
+          command =
+            if group == "unbound-withdraw", do: [group], else: ["profile_preview", name]
+
           {:ok, %{allowed: true} = change} =
-            ServicePlan.decode(["profile_preview", name], Map.put(row, "sha256", sha))
+            ServicePlan.decode(command, Map.put(row, "sha256", sha))
 
           {name, change}
         end)

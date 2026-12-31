@@ -421,7 +421,7 @@ body {
 .gs .pf-interface code {color:var(--subtle);font-size:13px}
 .gs .pf-counts {margin-left:auto;gap:4px}
 .gs .pf-count,.gs .drift-state {display:inline-flex;align-items:center;gap:7px;background:#e1eaf7;color:#2d5380;font-size:12px;font-weight:610;padding:3px 8px;border-radius:6px}
-.gs .pf-count.forwards {background:#ece5f9;color:#644896}
+.gs .pf-count.forwards,.gs #packet-result .pf-count.redirect {background:#ece5f9;color:#644896}
 .gs .pf-count.pass,.gs .drift-state.ok {background:#dff4ee;color:#086358}
 .gs .pf-count.block,.gs .drift-state.drift {background:#ffede8;color:#9f3427}
 .gs .pf-flow .rule-title {color:var(--subtle);font-size:13px}
@@ -434,6 +434,26 @@ body {
 .gs .pf-aliases summary {cursor:pointer;font-weight:570;color:var(--accent)}
 .gs .pf-aliases div {padding:5px 0 0}
 .gs .pf-aliases strong {margin-right:6px}
+.gs #pf-trace {border-bottom:1px solid var(--line);padding:8px 0;color:var(--subtle);font-size:13px}
+.gs #pf-trace p {font-size:13px}
+.gs #packet-input {display:grid;gap:12px;margin:12px 0}
+.gs #packet-input label {display:grid;gap:6px;min-width:0;color:var(--ink);font-weight:580}
+.gs #packet-input .btn {justify-self:start}
+.gs .packet-endpoint {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px}
+.gs .packet-endpoint label+label {max-width:144px}
+.gs #packet-result {margin:10px 0;padding:0;list-style:none;color:var(--ink)}
+.gs #packet-result li {position:relative;padding:7px 0 9px 19px}
+.gs #packet-result li:not(:last-child)::before {content:"";position:absolute;left:4px;top:23px;bottom:-23px;border-left:1px solid var(--line)}
+.gs #packet-result li::after {content:"";position:absolute;left:0;top:19px;width:9px;height:9px;border-radius:50%;background:var(--accent)}
+.gs #packet-result .plan-head {min-height:32px}
+.gs #packet-result code {font-size:13px;color:var(--subtle);overflow-wrap:anywhere}
+.gs #packet-result .pf-count.unknown {background:#fff2dc;color:#73400b}
+.gs #packet-result :is(.none,.skipped) {background:#eaf0f4;color:#42596d}
+@media(max-width:480px) {
+  .gs .packet-endpoint {grid-template-columns:minmax(0,1fr)}
+  .gs .packet-endpoint label+label {max-width:none}
+}
+
 
 /* Operator-approved comparison of saved and running configuration */
 .gs .drift-panel {padding:24px 26px;overflow-wrap:anywhere}

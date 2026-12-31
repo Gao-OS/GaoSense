@@ -107,7 +107,8 @@ def run(uid, mode):
 
     # The private test input is piped from the guest root shell, never argv.
     check(mode in ("trial", "activate", "rollback", "live", "revoked", "wan", "wan-disabled",
-                   "template-disabled", "template-cancel", "pd-refresh", "pd-drain", "pd-revoked"))
+                   "template-disabled", "template-cancel", "withdraw-disabled", "withdraw-cancel",
+                   "pd-refresh", "pd-drain", "pd-revoked"))
     password = sys.stdin.readline().rstrip("\n")
     login = sys.stdin.readline().rstrip("\n")
     policy = sys.stdin.read()
@@ -122,6 +123,25 @@ def run(uid, mode):
             print(f"\nGS-STEP Operator check returned {data}", flush=True)
         check(result == "ok")
         return data
+
+    if mode.startswith("withdraw-"):
+        group = "unbound-withdraw"
+        preview = ["template_review", group]
+        if mode == "withdraw-disabled":
+            check(request(password, preview) == ("error", "denied"))
+            return
+        view = ok(*preview)
+        row, = view["profiles"]
+        check(row["service"] == "unbound" and "192.168.1.10" in row["previous"])
+        check(row["content"] == "" and view["review"] != view["sha256"])
+        args = ["template_apply", group, view["sha256"], view["review"]]
+        trial = ok(*args)
+        check(ok("status")["pending"]["target"] == "unbound.withdraw")
+        dns = subprocess.check_output(["/usr/bin/drill", "@127.0.0.1", "localhost.", "A"])
+        check(any(line.split()[3:] == [b"A", b"127.0.0.1"] for line in dns.splitlines()))
+        check(ok("cancel", trial["id"]) == "cancelled")
+        check(request(password, args) == ("error", "stale_preview"))
+        return
 
     if mode.startswith("template-"):
         preview = ["template_review", "unbound"]

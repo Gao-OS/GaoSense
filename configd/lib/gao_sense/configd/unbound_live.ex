@@ -49,6 +49,12 @@ defmodule GaoSense.Configd.UnboundLive do
     end
   end
 
+  @doc false
+  def withdrawn?(sub, old, xml) do
+    match?({:ok, _}, preflight(sub, "", "", xml)) and
+      healthy(adapter(sub), "", [old]) == :ok
+  end
+
   def rollback(sub, old, new) do
     env = adapter(sub)
 

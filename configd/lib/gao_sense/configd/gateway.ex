@@ -28,6 +28,7 @@ defmodule GaoSense.Configd.Gateway do
     PFAnchor,
     PFCheckpoint,
     TemplateTrial,
+    Uplink,
     WanAddress,
     WanControl,
     WanServices
@@ -75,6 +76,7 @@ defmodule GaoSense.Configd.Gateway do
       state = %{
         path: path,
         drift: GatewayDrift.init(opts),
+        uplink: Uplink.new(opts[:uplink]),
         wan: opts[:wan],
         wan_status: %{status: :pending},
         wan_lease: nil,
@@ -122,6 +124,7 @@ defmodule GaoSense.Configd.Gateway do
       end
 
       if state.checkpoint, do: send(self(), :reconcile)
+      if state.uplink, do: Process.send_after(self(), :uplink_tick, 5_000)
       if state.wan, do: Process.send_after(self(), :wan_tick, 5_000)
       if state.pd, do: Process.send_after(self(), :pd_tick, 5_000)
 
@@ -181,6 +184,19 @@ defmodule GaoSense.Configd.Gateway do
     else
       {:noreply, next}
     end
+  end
+
+  def handle_info(:uplink_tick, s) do
+    # The same writer serializes filter reloads, trials and path selection.
+    next =
+      if s.uplink && wan_available?(s) do
+        %{s | uplink: Uplink.tick(s.uplink, fn -> allowed(s, "filter.reload") end)}
+      else
+        s
+      end
+
+    if s.uplink, do: Process.send_after(self(), :uplink_tick, 5_000)
+    {:noreply, next}
   end
 
   def handle_info(:wan_tick, s) do
@@ -401,6 +417,9 @@ defmodule GaoSense.Configd.Gateway do
        when verb in ~w(refresh drain) and byte_size(ticket) == 64,
        do: WanControl.apply_review(s, verb, ticket, wan_available?(s), &run_wan/3)
 
+  defp dispatch(["uplink_status"], %{origin: :local} = s),
+    do: {:reply, {:ok, Uplink.status(s.uplink)}, s}
+
   defp dispatch(["wan_status"], %{origin: :local} = s), do: {:reply, {:ok, s.wan_status}, s}
   defp dispatch(["pd_status"], %{origin: :local} = s), do: {:reply, {:ok, s.pd_status}, s}
 
@@ -532,7 +551,11 @@ defmodule GaoSense.Configd.Gateway do
       {_, next} = run_wan(s, :drain)
       {_, next} = run_pd(next, :drain)
 
-      if next.wan && WanServices.sync(next.wan, [], []) != :ok do
+      {uplink_status, uplink} = Uplink.drain(next.uplink)
+      next = %{next | uplink: uplink}
+
+      if uplink_status != :ok or
+           (not is_nil(next.wan) and WanServices.sync(next.wan, [], []) != :ok) do
         {:reply, {:error, :recovery_required}, next}
       else
         {:reply, {:ok, :draining}, %{next | draining: true}}

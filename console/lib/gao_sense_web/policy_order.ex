@@ -9,12 +9,7 @@ defmodule GaoSenseWeb.PolicyOrder do
   def translations(plan), do: Map.new(~w(nat forwards), &{&1, check(plan, &1)})
 
   def check(plan, kind \\ "rules") do
-    aliases = Map.new(plan["aliases"], &{&1["name"], &1["values"]})
-
-    indexed =
-      plan[kind]
-      |> Enum.map(&normalize(&1, aliases))
-      |> Enum.with_index()
+    indexed = entries(plan, kind)
 
     for {rule, index} <- indexed,
         {earlier, prior} <- [
@@ -23,6 +18,20 @@ defmodule GaoSenseWeb.PolicyOrder do
         into: %{} do
       {index, %{prior: prior, conflict: earlier.action != rule.action}}
     end
+  end
+
+  # Keep containment and the offline packet check on one representation.
+  @doc false
+  def entries(plan, kind) do
+    aliases = Map.new(plan["aliases"], &{&1["name"], &1["values"]})
+    plan[kind] |> Enum.map(&normalize(&1, aliases)) |> Enum.with_index()
+  end
+
+  @doc false
+  def number(ip) do
+    width = if tuple_size(ip) == 4, do: 8, else: 16
+    bytes = for word <- Tuple.to_list(ip), into: <<>>, do: <<word::size(width)>>
+    :binary.decode_unsigned(bytes)
   end
 
   defp normalize(rule, aliases) do
@@ -81,10 +90,8 @@ defmodule GaoSenseWeb.PolicyOrder do
           String.contains?(item, ":") == (family == "inet6"),
           [host | prefix] = String.split(item, "/"),
           {:ok, ip} <- [:inet.parse_strict_address(String.to_charlist(host))] do
-        width = if family == "inet6", do: 16, else: 8
-        bytes = for word <- Tuple.to_list(ip), into: <<>>, do: <<word::size(width)>>
-        first = :binary.decode_unsigned(bytes)
-        bits = tuple_size(ip) * width
+        first = number(ip)
+        bits = if family == "inet6", do: 128, else: 32
         size = if prefix == [], do: 1, else: Integer.pow(2, bits - String.to_integer(hd(prefix)))
         {first, first + size - 1}
       end

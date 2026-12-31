@@ -108,7 +108,41 @@ defmodule GaoSenseWeb.WanPanel do
             <.address :for={row <- @report.deprecated} row={row} retired={true} />
         <% end %>
       </section>
+      <.routing :if={@report && @report.routing} path={@report && @report.routing} />
     </div>
+    """
+  end
+
+  defp routing(assigns) do
+    ~H"""
+    <section class="panel" id="uplink-health">
+      <div class="plan-head">
+        <h2>IPv4 policy routing</h2>
+        <.dm_badge
+          variant={if @path.status in ~w(primary backup), do: "success", else: "warning"}
+          soft
+          pill
+        >
+          {String.capitalize(@path.status)}
+        </.dm_badge>
+      </div>
+      <p>Checked {timestamp(@path.checked_at)}</p>
+      <%= if @path.status == "error" do %>
+        <p>Cannot verify the active rule. Check the local watchdog and PF anchor.</p>
+      <% else %>
+        <dl>
+          <div>
+            <dt>Primary monitor</dt><dd>{String.capitalize(@path.primary)}</dd>
+          </div>
+          <div>
+            <dt>Backup monitor</dt><dd>{String.capitalize(@path.backup)}</dd>
+          </div>
+        </dl>
+        <p>
+          Only new connections matching the approved rule use this selection. IPv6 delegation runs independently.
+        </p>
+      <% end %>
+    </section>
     """
   end
 

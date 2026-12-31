@@ -84,6 +84,15 @@ defmodule GaoSense.Configd.Filter do
   defp operation("publish", [group], definitions),
     do: GaoSense.Configd.Published.publish(group, definitions, &run/1)
 
+  defp operation("cache-report", [name], definitions) do
+    with :offline <- ActionRegistry.local_scope(name),
+         :local <- Actions.mode(name, definitions[name]) do
+      GaoSense.Configd.OfflineReport.import_snapshot(name)
+    else
+      _ -> {:error, :denied}
+    end
+  end
+
   # Only the root launcher can consume a template from stdin or stage a
   # key file. Neither the reader nor any report calls these operations.
   defp operation(name, args, definitions) do
@@ -120,6 +129,7 @@ defmodule GaoSense.Configd.Filter do
          when handler in [
                 :filter,
                 :state_preview,
+                :offline,
                 :power_preview,
                 :impact_review,
                 :published,
@@ -145,6 +155,9 @@ defmodule GaoSense.Configd.Filter do
          ^mode <- Actions.mode(name, definitions[name]) do
       value =
         case handler do
+          :offline ->
+            GaoSense.Configd.OfflineReport.dispatch(name, args, probe)
+
           h when h in [:state_preview, :power_preview] ->
             GaoSense.Configd.OutagePreview.dispatch(name, args, probe)
 

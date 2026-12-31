@@ -4,6 +4,7 @@ defmodule GaoSenseWeb.PolicyFlow do
   draft entries, never packet counts or predictions about the stock ruleset.
   """
   use Phoenix.Component
+  import DuskmoonPhoenix.Component.Action.Button, only: [dm_btn: 1]
   import GaoSenseWeb.OperatorApproval, only: [approval: 1]
   alias GaoSense.AliasCatalog
   alias GaoSenseWeb.PolicyDraft
@@ -52,6 +53,133 @@ defmodule GaoSenseWeb.PolicyFlow do
         </span>
       </div>
     </figure>
+    """
+  end
+
+  @stages %{"forwards" => "Port forward", "rules" => "Inbound filter", "nat" => "Outbound NAT"}
+  @results %{
+    :redirect => "Redirect",
+    :translate => "Translate",
+    :unknown => "Uncertain",
+    :none => "No match",
+    :skipped => "Skipped",
+    "pass" => "Pass",
+    "block" => "Block"
+  }
+
+  def packet(assigns) do
+    assigns =
+      assign(assigns,
+        fields: assigns.trace && assigns.trace.fields,
+        stages: @stages,
+        results: @results
+      )
+
+    ~H"""
+    <section id="pf-trace" aria-label="Offline draft check">
+      <div class="plan-head">
+        <button
+          type="button"
+          aria-expanded={to_string(!is_nil(@trace))}
+          aria-controls="packet-body"
+          phx-click="packet-toggle"
+          phx-target={@target}
+          phx-value-nonce={@nonce}
+        >
+          {if @trace, do: "Close packet test", else: "Test a packet"}
+        </button>
+        <span>Draft only · No traffic sent</span>
+      </div>
+      <div id="packet-body" hidden={is_nil(@trace)}>
+        <%= if @trace do %>
+          <p>Check the rows in this draft using the egress you select.
+            Parent rules, routes and existing states can change the outcome.</p>
+          <form
+            id="packet-input"
+            phx-change="packet-change"
+            phx-submit="packet-test"
+            phx-target={@target}
+            autocomplete="off"
+          >
+            <input type="hidden" name="nonce" value={@nonce} />
+            <div class="plan-pair">
+              <label :for={{key, title} <- [{"ingress", "Ingress"}, {"egress", "Egress"}]}>
+                {title}
+                <select name={"packet[#{key}]"}>
+                  <option :if={key == "egress"} value="" selected={@fields[key] == ""}>
+                    Skip NAT
+                  </option>
+                  <option :for={nic <- @interfaces} value={nic.id} selected={nic.id == @fields[key]}>
+                    {String.upcase(nic.id)} · {nic.device}
+                  </option>
+                </select>
+              </label>
+            </div>
+            <label>
+              Protocol
+              <select name="packet[protocol]">
+                <option
+                  :for={proto <- ~w(tcp udp icmp)}
+                  value={proto}
+                  selected={@fields["protocol"] == proto}
+                >
+                  {String.upcase(proto)}
+                </option>
+              </select>
+            </label>
+            <div
+              :for={
+                {key, title, port, example} <- [
+                  {"source", "Source", "source_port", "203.0.113.9"},
+                  {"destination", "Destination", "port", "198.51.100.1"}
+                ]
+              }
+              class="packet-endpoint"
+            >
+              <label>
+                {title} IP
+                <input
+                  name={"packet[#{key}]"}
+                  value={@fields[key]}
+                  placeholder={example}
+                  required
+                  maxlength="45"
+                  spellcheck="false"
+                />
+              </label>
+              <label :if={@fields["protocol"] != "icmp"}>
+                {title} port
+                <input
+                  name={"packet[#{port}]"}
+                  value={@fields[port]}
+                  inputmode="numeric"
+                  required
+                  maxlength="5"
+                />
+              </label>
+            </div>
+            <p :if={@trace.error} class="plan-error" role="alert">{@trace.error}</p>
+            <.dm_btn type="submit" variant="primary">Check packet</.dm_btn>
+          </form>
+          <ol :if={@trace.steps} id="packet-result" role="status" aria-label="Packet path">
+            <li :for={step <- @trace.steps}>
+              <div class="plan-head">
+                <button
+                  :if={is_integer(step.index)}
+                  type="button"
+                  phx-click={JS.focus(to: "#pf-#{step.group}-#{step.index}")}
+                >
+                  {@stages[step.group]} {step.index + 1}
+                </button>
+                <strong :if={is_nil(step.index)}>{@stages[step.group]}</strong>
+                <span class={["pf-count", to_string(step.status)]}>{@results[step.status]}</span>
+              </div>
+              <code>{step.text}</code>
+            </li>
+          </ol>
+        <% end %>
+      </div>
+    </section>
     """
   end
 

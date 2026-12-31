@@ -1,0 +1,164 @@
+# Sourced by pf_preview.sh inside the disposable VNET job only.
+# Two independent gateways have the same test endpoint on a loopback alias.
+# An ordinary route to the endpoint must never exist on the router.
+uplink_checks() {
+    echo "Checking monitored routing over two independent uplinks"
+    backup="gs_backup_$$"
+    jail -c name="$backup" path=/ persist vnet
+    created="$backup $created"
+    other=$(ifconfig epair create)
+    far=${other%a}b
+    ifconfig "$other" vnet "$gw"
+    ifconfig "$far" vnet "$backup"
+    jexec "$gw" ifconfig "$other" name mismatch2
+    jexec "$backup" ifconfig "$far" name peer0
+    jexec "$gw" ifconfig mismatch2 inet 198.51.100.1/24 up
+    jexec "$backup" ifconfig peer0 inet 198.51.100.9/24 up
+    for peer in "$wan" "$backup"; do
+        jexec "$peer" ifconfig lo0 inet 203.0.113.8/32 up
+    done
+    jexec "$wan" route add -net 192.168.1.0/24 192.0.2.1
+    jexec "$backup" route add -net 192.168.1.0/24 198.51.100.1
+    if jexec "$gw" route -n get 203.0.113.8 >/dev/null 2>&1; then exit 1; fi
+    for name in GS23A GS23B; do
+        path="/var/run/dpinger_$name.sock"
+        [ ! -e "$path" ] && [ ! -L "$path" ] || exit 1
+    done
+    umask 077
+    printf 'up\n' > "$run/lab-health"
+    # Fixed local dpinger protocol peers. No test interface in the release.
+    # The monitor result changes independently of the working TCP endpoints.
+    jexec "$gw" /usr/bin/env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin HOME=/nonexistent \
+        ERL_FLAGS='+S 1:1 +fnu' RELEASE_DISTRIBUTION=none RELEASE_TMP="$run" \
+        RELEASE_COOKIE="$(openssl rand -hex 32)" \
+        /usr/local/libexec/gaosense-configd/bin/gao_sense_configd eval '
+        root = "/var/run/gaosense-gateway/lab-health"
+        tasks = for name <- ~w(GS23A GS23B) do
+          Task.async(fn ->
+            path = "/var/run/dpinger_" <> name <> ".sock"
+            {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, ifaddr: {:local, path}])
+            Stream.repeatedly(fn -> :gen_tcp.accept(listen, 1000) end)
+            |> Enum.reduce_while(nil, fn result, _ ->
+              case File.read(root) do
+                {:ok, data} ->
+                  if match?({:ok, _}, result) do
+                    {:ok, peer} = result
+                    lost = String.trim(data) in ["all",name]
+                    :gen_tcp.send(peer,name <> " 400 20 " <> if(lost,do: "100\n",else: "0\n"))
+                    :gen_tcp.close(peer)
+                  end
+                  {:cont,nil}
+                _ -> {:halt,nil}
+              end
+            end)
+            :gen_tcp.close(listen)
+            File.rm(path)
+          end)
+        end
+        Enum.each(tasks,&Task.await(&1, 900_000))
+        ' &
+    monitors=$!
+    for n in $(jot 30); do
+        if [ -S /var/run/dpinger_GS23A.sock ] && [ -S /var/run/dpinger_GS23B.sock ]; then break; fi
+        kill -0 "$monitors"
+        sleep 1
+    done
+
+    cat > "$run/lab-policy" <<'JSON'
+{"version":1,"lan":"mismatch0","source":"192.168.1.2","destination":"203.0.113.8",
+"protocol":"tcp","port":9288,
+"primary":{"device":"mismatch1","gateway":"192.0.2.9","monitor":"GS23A"},
+"backup":{"device":"mismatch2","gateway":"198.51.100.9","monitor":"GS23B"}}
+JSON
+    mv "$run/lab-policy" "$run/enable-uplink.json"
+    await_path primary 192.0.2.9
+    check_endpoint "$wan"
+    pid=$(cat /var/run/gaosense-gateway-child.pid)
+    start=$(date +%s)
+    sample_path
+    for iteration in $(jot 7); do
+        echo "Uplink traffic cycle $iteration"
+        set_health GS23A
+        await_path backup 198.51.100.9
+        check_endpoint "$backup"
+        sample_path
+        set_health up
+        await_path primary 192.0.2.9
+        check_endpoint "$wan"
+        sample_path
+    done
+    set_health all
+    await_path blocked 'block '
+    # Both targets still accept TCP. A failed connection must be due to
+    # the policy, not to an absent listener on either upstream.
+    jexec "$wan" /bin/timeout 9 nc -4 -d -l 203.0.113.8 9288 >/dev/null &
+    primary_listener=$!
+    jexec "$backup" /bin/timeout 9 nc -4 -d -l 203.0.113.8 9288 >/dev/null &
+    backup_listener=$!
+    sleep 1
+    for peer in "$wan" "$backup"; do
+        jexec "$peer" sockstat -4 -l -P tcp -p 9288 | grep -qF '203.0.113.8:9288'
+    done
+    if jexec "$lan" nc -4 -n -z -w 2 -s 192.168.1.2 203.0.113.8 9288; then exit 1; fi
+    kill -0 "$primary_listener"
+    kill -0 "$backup_listener"
+    if wait "$primary_listener"; then exit 1; fi
+    if wait "$backup_listener"; then exit 1; fi
+    sample_path
+    elapsed=$(($(date +%s) - start))
+    test "$elapsed" -ge 300
+    awk -v duration="$elapsed" '
+        NR==1 {rss=$1; fds=$2}
+        {if ($1>mr) mr=$1; if ($2>mf) mf=$2}
+        END {
+            if (NR!=16 || $1>rss+65536 || $2>fds+24) exit 1
+            printf "Uplink soak %d seconds RSS KiB %d to %d peak %d descriptors %d to %d peak %d\n",duration,rss,$1,mr,fds,$2,mf
+        }' "$run/lab-samples"
+    rm "$run/enable-uplink.json"
+    for n in $(jot 20); do
+        test -e "$run/uplink-owned.json" || break
+        sleep 1
+    done
+    test ! -e "$run/uplink-owned.json"
+    test -z "$(pf -P -a gaosense_uplink -sr)"
+    test "$parent" = "$(pf -P -sr; pf -P -sn)"
+    if jexec "$gw" route -n get 203.0.113.8 >/dev/null 2>&1; then exit 1; fi
+    rm "$run/lab-health"
+    wait "$monitors"
+    echo "Verified 14 policy switches with TCP, both paths lost, grant withdrawal and unchanged parent"
+}
+
+set_health() {
+    printf '%s\n' "$1" > "$run/lab-health.next"
+    mv "$run/lab-health.next" "$run/lab-health"
+}
+
+await_path() {
+    for n in $(jot 75); do
+        if pf -P -a gaosense_uplink -sr | grep -qF "$2"; then
+            control uplink_status | grep -qF "\"status\":\"$1\"" && return 0
+        fi
+        sleep 1
+    done
+    control uplink_status
+    pf -P -a gaosense_uplink -sr
+    jexec "$gw" ifconfig -f inet:cidr -a
+    diagnose
+}
+
+check_endpoint() {
+    # Only the expected upstream listens on this port for this connection.
+    jexec "$1" /bin/timeout 10 nc -4 -d -l 203.0.113.8 9288 >/dev/null &
+    endpoint=$!
+    sleep 1
+    jexec "$lan" nc -4 -n -z -w 3 -s 192.168.1.2 203.0.113.8 9288 || diagnose
+    wait "$endpoint"
+}
+
+sample_path() {
+    test "$pid" = "$(cat /var/run/gaosense-gateway-child.pid)"
+    rss=$(ps -p "$pid" -o rss= | tr -d ' ')
+    fds=$(procstat -f "$pid" | awk '$3 ~ /^[0-9]+$/ {n++} END {print n+0}')
+    test "$fds" -gt 0 && test "$rss" -gt 0 || exit 1
+    printf '%s %s\n' "$rss" "$fds" >> "$run/lab-samples"
+}

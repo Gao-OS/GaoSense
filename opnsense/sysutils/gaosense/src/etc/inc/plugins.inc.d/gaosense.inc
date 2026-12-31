@@ -14,6 +14,8 @@ function gaosense_firewall($fw)
         return;
     }
 
+    // Empty until an independent root grant selects a scoped route-to policy.
+    $fw->registerAnchor('gaosense_uplink', 'fw', 101, 'head');
     foreach (['nat', 'rdr', 'fw'] as $type) {
         $fw->registerAnchor('gaosense', $type, 100, 'head');
     }

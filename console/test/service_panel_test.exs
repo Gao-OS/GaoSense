@@ -213,6 +213,42 @@ defmodule GaoSenseWeb.ServicePanelTest do
     refute approve(demo, "template_review").assigns.working
   end
 
+  test "DNS withdrawal only accepts a nonempty deployed Unbound fragment and no replacement", %{
+    panel: p
+  } do
+    group = "unbound-withdraw"
+    selected = p |> section("templates") |> event("template-select", %{"group" => group})
+    assert render(selected) =~ "Review removal"
+    assert render(selected) =~ "Withdraw Unbound overrides"
+    args = ["template_review", group]
+    previous = "server:\n    # local.test"
+    row = %{"service" => "unbound", "previous" => previous, "content" => ""}
+    data = %{@template | "profiles" => [row]}
+
+    for invalid <- [
+          %{row | "service" => "kea"},
+          %{row | "previous" => ""},
+          %{row | "content" => "new"}
+        ] do
+      assert {:error, :unknown} = TemplatePlan.decode(args, %{data | "profiles" => [invalid]})
+    end
+
+    assert {:error, :unknown} = TemplatePlan.decode(["template_review", "unbound"], data)
+    checked = selected |> approve("template_review") |> reply(TemplatePlan.decode(args, data))
+    assert render(checked) =~ "Withdraw for 60s"
+    assert render(checked) =~ "local.test"
+    assert :error = TemplatePlan.command("template_apply", "unbound", checked.assigns.checked)
+
+    live =
+      checked
+      |> approve("template_apply")
+      |> reply(TemplatePlan.decode(["template_apply", group, @digest, @proof], @trial))
+
+    assert render(live) =~ "old DNS overrides should stay removed"
+    refute render(live) =~ @ticket
+    assert approve(live, "cancel").assigns.working
+  end
+
   test "reject malformed, reordered and stale template plans" do
     args = ["template_review", @group]
 
@@ -428,6 +464,33 @@ defmodule GaoSenseWeb.ServicePanelTest do
   end
 
   defp review_wan(p, action), do: event(p, "wan-review", %{"action" => action})
+
+  test "IPv4 policy status is independent from prefix delegation and hides monitor identifiers",
+       %{panel: p} do
+    route = %{
+      "status" => "backup",
+      "checked_at" => 1_700_000_000,
+      "primary" => "down",
+      "backup" => "up"
+    }
+
+    view = Map.put(@paused, "routing", route)
+    html = render(read_wan(p, view))
+    assert html =~ "IPv4 policy routing"
+    assert html =~ "Backup monitor"
+
+    for bad <- [Map.put(route, "device", "em0"), %{route | "primary" => "em0"}, nil] do
+      assert {:error, :unknown} = WanOverview.decode(["wan_overview"], %{view | "routing" => bad})
+    end
+
+    assert {:error, :unknown} = WanOverview.decode(["wan_overview"], Map.put(view, "unknown", 1))
+
+    assert {:ok, _} =
+             WanOverview.decode(
+               ["wan_overview"],
+               Map.merge(@wan, %{"upstream" => "primary", "routing" => route})
+             )
+  end
 
   test "WAN uplink projection accepts only an active role and no provider identity", %{panel: p} do
     html = render(read_wan(p, Map.put(@wan, "upstream", "backup")))

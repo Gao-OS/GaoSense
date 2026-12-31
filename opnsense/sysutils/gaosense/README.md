@@ -1,6 +1,6 @@
 # os-gaosense
 
-Version 0.22.0 ships two independently supervised Elixir releases for an
+Version 0.23.0 ships two independently supervised Elixir releases for an
 OPNsense 26.7 lab gateway. All services are disabled on first install.
 
 | rc.d service | Runs as | Role |
@@ -117,7 +117,7 @@ persistent on your appliance before relying on them across reboots.
 
 ### Native import
 
-After upgrading to 0.22.0, refresh the snapshot. The template flags and
+After upgrading to 0.23.0, refresh the snapshot. The template flags and
 action classifications changed. Reimport before invoking actions, then
 republish the report groups you use. For private configuration generations
 and rollback, see [gaosense-template](../../../docs/templates.md).
@@ -193,6 +193,13 @@ The commands below run as root from `/usr/local/sbin`. Each uses a separate
 non-distributed VM. Service changes and XML edits take separate locks.
 The ordinary Configd socket exposes none of these commands. Use a disposable lab appliance with console access. Changing DHCP
 or inspection services may affect connectivity.
+
+**Offline reports** · `gaosense-filter firmware.audit` reads the completed
+audit summary from the stock progress file. For the other four
+[offline actions](../../../docs/native-reads.md#offline-action-reports),
+use `gaosense-filter cache-report ACTION` with the stock result on standard
+input. Then use `gaosense-filter ACTION` to read its sanitized projection.
+No action starts a diagnostic, accesses a remote peer or refreshes the feed.
 
 **Private utilities** · [VPN key generation and portal conversion](../../../docs/native-reads.md#private-operator-utilities)
 are available through `gaosense-filter`. New keys go only to root-owned 0600
@@ -335,7 +342,10 @@ To register the call sites through OPNsense, use the option below.
 
 This is an isolated lab feature. Keep an independent recovery console.
 The stock policy must provide safe defaults by itself during startup and
-reload. Review the placement of all three hooks before approving a rule.
+reload. Review the placement of all four hooks before approving a rule.
+The fourth hook is a separate filter anchor, `gaosense_uplink`, reserved for
+[monitored routing](../../../docs/uplink-routing.md). It remains empty by
+default.
 Earlier quick rules can affect access to the appliance.
 
 1. Before starting the watchdog, create an empty regular file at
@@ -360,7 +370,7 @@ Earlier quick rules can affect access to the appliance.
 5. To disable, restore and confirm the intended previous policy, stop
    the watchdog, disable its automatic startup, remove the opt-in marker
    and reload the stock parent. Check recovery access and the absence of
-   the three hooks. Preserve or securely retire the private checkpoint
+   the four hooks. Preserve or securely retire the private checkpoint
    before re-enabling. Package removal does not erase operator data.
 
 Without the marker, snapshots are boot-local and an operator supplies

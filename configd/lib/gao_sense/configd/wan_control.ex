@@ -31,6 +31,13 @@ defmodule GaoSense.Configd.WanControl do
     }
 
     view = Map.merge(view, Map.take(status, [:upstream]))
+
+    view =
+      case GaoSense.Configd.Uplink.status(s[:uplink]) do
+        %{status: :disabled} -> view
+        result -> Map.put(view, :routing, result)
+      end
+
     ticket = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
 
     review =

@@ -164,7 +164,8 @@ defmodule GaoSense.Configd.ActionRegistry do
                }}
             end)
 
-  @additional GaoSense.Configd.OperatorTasksRegistry.definitions() ++
+  @additional GaoSense.Configd.OfflineRegistry.definitions() ++
+                GaoSense.Configd.OperatorTasksRegistry.definitions() ++
                 GaoSense.Configd.ImpactReviewRegistry.definitions() ++
                 GaoSense.Configd.TransitionRegistry.definitions() ++
                 GaoSense.Configd.InterfaceRegistry.definitions() ++
@@ -205,7 +206,7 @@ defmodule GaoSense.Configd.ActionRegistry do
   end
 
   defp local_handler(h) when h in [:service, :operator_service], do: :services
-  defp local_handler(h) when h in [:keygen, :transform], do: h
+  defp local_handler(h) when h in [:keygen, :transform, :offline], do: h
   defp local_handler(:gateway), do: :gateway
   defp local_handler(:network_preview), do: :network
   defp local_handler(h) when h in [:report, :filter, :interface_extra, :dnsbl], do: :reads
@@ -227,7 +228,8 @@ defmodule GaoSense.Configd.ActionRegistry do
             ],
        do: :maintenance
 
-  def trial_gate?(name), do: name in ~w(interface.bridge.configure interface.lagg.configure
+  def trial_gate?(name),
+    do: name in ~w(dns.reload interface.bridge.configure interface.lagg.configure
     interface.vip.configure radvd.configure interface.newipv6 filter.refresh_aliases
     interface.loopback.configure plugins.configure.dns plugins.configure.dhcp)
 

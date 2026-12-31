@@ -330,6 +330,11 @@ defmodule GaoSenseWeb.NativePanel do
       :services ->
         "Service change"
 
+      :offline ->
+        if action.name == "firmware.audit",
+          do: "Completed audit only",
+          else: "Offline report only"
+
       :reads ->
         "Read only"
 

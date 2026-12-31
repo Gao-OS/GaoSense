@@ -15,6 +15,7 @@ defmodule GaoSenseWeb.NetworkPanel do
     PolicyDraft,
     PolicyFlow,
     PolicyOrder,
+    PolicyTrace,
     ServiceRecords,
     Source
   }
@@ -67,6 +68,7 @@ defmodule GaoSenseWeb.NetworkPanel do
        kind: "rules",
        trial: "firewall",
        plan: Plan.empty(),
+       trace: nil,
        undo: nil,
        coverage: %{},
        translations: PolicyOrder.translations(Plan.empty()),
@@ -124,6 +126,7 @@ defmodule GaoSenseWeb.NetworkPanel do
             else: socket.assigns.section
           ),
         candidate: if(assigns.active, do: socket.assigns.candidate),
+        trace: if(assigns.active and not changed, do: socket.assigns.trace),
         live: live,
         obsolete:
           gate.working in ~w(alias_read alias_save policy_current policy_history policy_version plan bundle_plan status drift drift_refresh repair_plan) and
@@ -197,6 +200,7 @@ defmodule GaoSenseWeb.NetworkPanel do
     assign(socket,
       gate: EditTrial.invalidate(a.gate),
       fields: fields,
+      trace: if(a.section == "policy", do: a.trace),
       drift_filter: "all",
       editing: nil,
       candidate: nil,
@@ -355,6 +359,38 @@ defmodule GaoSenseWeb.NetworkPanel do
       )
       when move in ~w(up down remove) and is_binary(i) and byte_size(i) == 1 do
     {:noreply, socket |> assign(:bundle, NetworkBundle.move(a.bundle, move, i)) |> reset()}
+  end
+
+  def handle_event(
+        "packet-toggle",
+        %{"nonce" => nonce},
+        %{
+          assigns:
+            %{
+              section: "policy",
+              candidate: nil,
+              gate: %{nonce: nonce},
+              plan: %{"rules" => [_ | _]}
+            } = a
+        } = socket
+      ) do
+    trace =
+      if is_nil(a.trace), do: PolicyTrace.new(a.plan, a.context.assignments, a.mode == :demo)
+
+    {:noreply, assign(socket, trace: trace)}
+  end
+
+  def handle_event(
+        event,
+        %{"packet" => fields, "nonce" => nonce},
+        %{
+          assigns:
+            %{section: "policy", candidate: nil, trace: %PolicyTrace{}, gate: %{nonce: nonce}} = a
+        } = socket
+      )
+      when event in ~w(packet-change packet-test) do
+    trace = PolicyTrace.input(a.trace, fields, event, a.plan, a.context.assignments)
+    {:noreply, assign(socket, trace: trace)}
   end
 
   def handle_event(
@@ -609,6 +645,7 @@ defmodule GaoSenseWeb.NetworkPanel do
     |> assign(
       plan: plan,
       undo: socket.assigns.plan,
+      trace: if(plan["rules"] != [], do: PolicyTrace.invalidate(socket.assigns.trace)),
       coverage: PolicyOrder.check(plan),
       translations: PolicyOrder.translations(plan)
     )
@@ -1237,6 +1274,13 @@ defmodule GaoSenseWeb.NetworkPanel do
               </div>
             </div>
             <PolicyFlow.summary plan={@plan} interfaces={@context.assignments} />
+            <PolicyFlow.packet
+              :if={@plan["rules"] != [] and is_nil(@candidate)}
+              trace={@trace}
+              interfaces={@context.assignments}
+              nonce={@gate.nonce}
+              target={@myself}
+            />
             <PolicyFlow.order plan={@plan} coverage={@coverage} />
             <PolicyFlow.translations plan={@plan} coverage={@translations} jump={true} />
             <button

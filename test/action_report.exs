@@ -21,7 +21,7 @@ rows = Actions.summary(definitions)
 366 = length(rows)
 true = Enum.all?(rows, &ActionRegistry.valid?/1)
 
-%{native: 166, partial: 3, local: 192, catalog: 5} =
+%{native: 166, partial: 3, local: 197} =
   Enum.frequencies_by(rows, &ActionRegistry.support/1)
 
 matched = for row <- rows, ActionRegistry.support(row) != :catalog, do: row.name
@@ -47,7 +47,7 @@ local = for row <- rows, ActionRegistry.support(row) == :local, do: row.name
 
 counts = Enum.frequencies_by(local, &ActionRegistry.local_scope/1)
 trial_gates = Enum.filter(local, &ActionRegistry.trial_gate?/1)
-9 = length(trial_gates)
+10 = length(trial_gates)
 true = Enum.all?(trial_gates, &(ActionRegistry.local_scope(&1) in [:network, :maintenance]))
 
 published = for name <- matched, ActionRegistry.lookup(name).handler == :published, do: name
@@ -95,7 +95,8 @@ summary = """
   CPU and traffic [streams](native-reads.md#bounded-streams) use a sequence of independent reads.
   [Template inventory](templates.md) counts the installed targets.
 - **Partial** supports a subset of the arguments, output or effects. Template reload and cleanup affect private previews.
-  Trust discovery covers managed domains and two approved local
+  Comma-separated namespace groups use the same preflight checks.
+  Trust discovery maps certificate fingerprints to their sources and covers managed domains and two approved local
   certificate patterns. Other configured paths and arbitrary regular expressions stay restricted.
 - **Local CLI** requires matching definitions and privileged execution. Includes firewall, interface and DNS reads,
   gateway trials and service operations. The dedicated edit socket can also request selected service operations.
@@ -107,6 +108,7 @@ summary = """
   Loopback supports [runtime repair](../opnsense/sysutils/gaosense#review-and-repair-a-missing-resource)
   of one missing unassigned device. Alias refresh and new IPv6 events also gate
   managed PF and WAN changes. DNS and DHCP configuration definitions gate the WAN service transaction.
+  `dns.reload` gates withdrawal of GaoSense-managed Unbound overrides. It does not regenerate host files.
   Each of these #{length(trial_gates)} definitions counts once.
   The [maintenance tools](../configd#maintenance-previews) add #{counts.maintenance} previews covering packages, storage, PF, ARP, VPN, SSH, accounts, data retention and DHCP.
   Local change previews also cover DNS, link events, pending assignments, diagnostic jobs, NetFlow,
@@ -172,14 +174,18 @@ socket reads. It does not erase the files.
 ## Coverage
 
 The [26.7 compatibility test](../test/release_actions.exs) checks the release inventory independently.
-Stock 26.7 includes 348 of these handlers across 359 definitions. Thirteen registered names are absent.
+Stock 26.7 includes 352 of these handlers across 359 definitions. Fourteen registered names are absent.
 For 59 older signatures that omit access groups, matching requires a byte-identical upstream file.
 WireGuard restart, IDS update, IDS reload and portal session restriction changes also require the stock file for their older signatures.
 The two-argument route deletion definition has its own strict match and the same watchdog constraints.
 
 Of #{length(rows)} baseline definitions, #{length(matched)} have a handler. The #{length(local)} local entries include #{counts.services} service operations,
-#{counts.reads} reads, #{counts.network + counts.maintenance} CLI previews, #{counts.gateway} gateway operations, #{counts.keygen} private key generators and #{counts.transform} portal conversion. #{length(trial_gates)} preview definitions also check live operations.
-These cover bridge, LAGG, VIP, router advertisements, loopback repair, WAN prefix changes, managed alias updates and WAN DNS and DHCP service changes.
+#{counts.reads} reads, #{counts.offline} offline reports, #{counts.network + counts.maintenance} CLI previews, #{counts.gateway} gateway operations, #{counts.keygen} private key generators and #{counts.transform} portal conversion. #{length(trial_gates)} preview definitions also check live operations.
+These cover managed Unbound override removal, bridge, LAGG, VIP, router advertisements, loopback repair, WAN prefix changes, managed alias updates and WAN DNS and DHCP service changes.
+The five [offline reports](native-reads.md#offline-action-reports) read a completed `firmware.audit`
+or summarize operator imports for `firmware.feed`, `system.ha.services_cached`,
+`interface.portprobe` and `interface.traceroute`. They do not initiate an audit, fetch a feed,
+contact an HA peer or send diagnostic packets. Handler counts include these and previews.
 Each name appears once. Separate GaoSense operations such as system overview, service discovery,
 configuration trials and offline XML edits contribute zero to these totals.
 """
@@ -193,7 +199,7 @@ sections =
         "- **#{name}** " <> Enum.map_join(group, ", ", &("`" <> &1.name <> "`"))
       end
 
-    "## #{title} (#{length(list)})\n\n#{Enum.join(lines, "\n")}\n"
+    "## #{title} (#{length(list)})\n\n#{if list == [], do: "None in the pinned baseline.", else: Enum.join(lines, "\n")}\n"
   end)
 
 report = """

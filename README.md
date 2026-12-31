@@ -55,16 +55,17 @@ All screenshots use sample data.
 
 ## OPNsense compatibility
 
-Version 0.22.0 adds [**Manage → Service trials**](docs/console.md#service-trials).
-A separately authorized operator can compare staged EEx service files,
-start a 60-second trial, confirm it or roll back. The gateway restores an
-unconfirmed trial automatically. The [local workflow](docs/templates.md#timed-service-deployment)
-and the separate rc preview remain available.
+Version 0.23.0 adds [monitored IPv4 policy routing](docs/uplink-routing.md).
+The watchdog can direct a narrowly scoped flow through one of two monitored
+gateways. The Duskmoon console displays health and selection independently
+of [DHCPv6-PD failover](docs/wan-prefix.md#primary-and-backup). OPNsense
+retains the default route and surrounding policy.
 
-The firewall editor supports port ranges in aliases, source ports, equal-width
-port forwarding and protocol-specific outbound NAT with optional static ports.
-[Dual WAN delegation](docs/wan-prefix.md#primary-and-backup) allows one
-backup DHCPv6-PD provider. Routing and gateway selection stay with OPNsense.
+Use [Test a packet](docs/console.md#testing-a-packet-against-a-draft) to
+follow a draft through port forwarding, inbound filtering and outbound NAT
+without sending traffic. [Manage → Service trials](docs/console.md#service-trials)
+supports separately authorized withdrawal of GaoSense Unbound overrides.
+The gateway automatically rolls back an unconfirmed trial after 60 seconds.
 After upgrading, rerun `gaosense-import` and republish the report groups in use.
 
 The gateway can assign a distinct /64 to each of up to four LANs
@@ -138,7 +139,7 @@ Enable optional [Web approvals](opnsense/sysutils/gaosense#web-approvals)
 to **Changes**. Review a static IPv4 or IPv6 address, VLAN, route, or managed firewall
 policy. Submit a trial and confirm or cancel from the same LiveView.
 The [persistent policy mode](opnsense/sysutils/gaosense#persistent-managed-policy)
-registers the three PF hooks with OPNsense and restores the last confirmed
+registers the four PF hooks with OPNsense and restores the last confirmed
 anchor across reboot. These features are disabled by default. The
 [local operator](opnsense/sysutils/gaosense#pf-preview) remains available.
 
@@ -154,18 +155,20 @@ See the [native read contracts](docs/native-reads.md) for the data sources and l
 | --- | ---: | --- |
 | Native | 166 | Includes system alerts, safe action environment values, bounded CPU and traffic streams, installed template inventory, 51 standard reports and one optional [operator-published traffic report](opnsense/sysutils/gaosense#operator-published-reports) and three firmware cache reads. Also covers lease, IDS, NetFlow and PF data, firmware metadata, NTP and RRD reads, IDS rulesets, SSH algorithm inventory, diagnostics, service status, DHCP option catalogs, MAC and divert lookup |
 | Partial | 3 | Trust sources, template reload and cleanup |
-| Local CLI | 192 | 43 service operations, 4 local reads, 134 previews, 7 gateway operations, 3 private key staging actions and 1 portal template conversion |
-| Catalog only | 5 | Browse definitions without execution |
+| Local CLI | 197 | 43 service operations, 4 local reads, 5 offline reports, 134 previews, 7 gateway operations, 3 private key staging actions and 1 portal template conversion |
+| Catalog only | 0 | Unrecognized or modified definitions still default to catalog only |
 
-361 of 366 baseline actions have handlers (98.6%). The 134 local previews
-show impact without applying changes. Nine also gate selected live operations
+All 366 baseline names now have a handler. This includes five
+[offline reports](docs/native-reads.md#offline-action-reports) that consume
+existing results. The 134 local previews show impact without applying
+changes. Ten also gate selected live operations
 through the watchdog. Coverage includes partial implementations and previews. Local CLI counts privileged
 operations, including the subset also available through Web approvals.
 CI checks all 366 definitions and the [migration report](docs/action-migration.md).
 A [separate check](test/release_actions.exs) compares the [26.7 core tag](https://github.com/opnsense/core/tree/821598263289e177b40971600f06f5a91d9faef3/src/opnsense/service/conf/actions.d).
 Its inventory includes 352 entries in `actions.d` and seven in the parent
-`actions_service.conf`. Of those 359 definitions, 348 match handlers
-(160 native, 3 partial, 185 local). Thirteen registered names are absent from that release.
+`actions_service.conf`. Of those 359 definitions, 352 match handlers
+(160 native, 3 partial, 189 local). Fourteen registered names are absent from that release.
 Installed plugins and updates can change the on-device totals. The boot lab
 prints aggregate counts from the installed files.
 The [local operator tools](opnsense/sysutils/gaosense#local-operator-commands)

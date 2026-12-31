@@ -26,17 +26,19 @@ defmodule GaoSense.Configd.TemplateTrial do
   }
 
   @invalid {:error, :invalid_parameters}
+  @withdraw "unbound-withdraw"
+  @empty digest("")
 
   def prepare(%{profiles: %{live: _}, audit: audit} = s, group)
       when not is_nil(audit) and byte_size(group) in 1..32 do
-    names = String.split(group, ",")
+    names = if group == @withdraw, do: ["unbound"], else: String.split(group, ",")
 
-    with true <- ProfileGroups.bundle?(names),
-         {:ok, catalog} <- catalog(s, names),
+    with true <- ProfileGroups.bundle?(names) and (group != @withdraw or s.origin == :web),
+         {:ok, catalog} <- catalog(s, names, group),
          {:ok, xml} <- NetworkConfig.snapshot(s.source),
-         {:ok, plans} <- ProfileDeploy.bundle_prepare(s.profiles, names, xml, xml),
+         {:ok, plans} <- plans(s.profiles, names, group, xml),
          {:ok, ^xml} <- NetworkConfig.snapshot(s.source),
-         {:ok, ^catalog} <- catalog(s, names) do
+         {:ok, ^catalog} <- catalog(s, names, group) do
       refs = for p <- plans, do: [p.sub.name, digest(p.old), digest(p.new)]
       revision = s.record.revision
 
@@ -46,6 +48,11 @@ defmodule GaoSense.Configd.TemplateTrial do
         "before" => digest(xml),
         "catalog" => catalog
       }
+
+      op =
+        if group == @withdraw,
+          do: Map.put(op, "retained_draft", digest(hd(plans).retained_draft)),
+          else: op
 
       sha = hash({:template_v1, revision, op, Enum.map(plans, & &1.review)})
       profiles = for p <- plans, do: %{service: p.sub.name, previous: p.old, content: p.new}
@@ -62,6 +69,9 @@ defmodule GaoSense.Configd.TemplateTrial do
 
   def prepare(_, _), do: {:error, :denied}
 
+  defp plans(store, ["unbound"], @withdraw, xml), do: ProfileDeploy.withdraw_unbound(store, xml)
+  defp plans(store, names, _, xml), do: ProfileDeploy.bundle_prepare(store, names, xml, xml)
+
   def reviewed(s, group, sha) do
     case prepare(s, group) do
       {:ok, %{"address" => ^sha} = op, plans, _} -> {:ok, op, plans}
@@ -73,9 +83,9 @@ defmodule GaoSense.Configd.TemplateTrial do
   # The preview digest is public to an operator. A separate proof is issued
   # only to this LiveView, expires in memory and never enters the journal.
   def review(s, group) do
-    with {:ok, marker} <- grant(s),
+    with {:ok, marker} <- grant(s, group),
          {:ok, _, _, preview} <- prepare(s, group),
-         {:ok, ^marker} <- grant(s) do
+         {:ok, ^marker} <- grant(s, group) do
       token = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
       proof = {group, preview.sha256, digest(token), preview.revision, marker, now() + 60_000}
       {:ok, Map.put(preview, :review, token), proof}
@@ -89,7 +99,7 @@ defmodule GaoSense.Configd.TemplateTrial do
     with {^group, ^sha, expected, rev, marker, deadline} <- proof,
          true <- rev == s.record.revision and now() < deadline,
          true <- is_binary(token) and :crypto.hash_equals(expected, digest(token)),
-         {:ok, ^marker} <- grant(s) do
+         {:ok, ^marker} <- grant(s, group) do
       {:ok, Integer.to_string(rev), marker}
     else
       _ -> {:error, :stale_preview}
@@ -98,14 +108,25 @@ defmodule GaoSense.Configd.TemplateTrial do
 
   defp now, do: System.monotonic_time(:millisecond)
 
-  defp grant(%{path: journal, profiles: %{uid: uid}}) do
+  # A normal template grant cannot withdraw DNS. Both boot-local grants
+  # must still identify the files observed at review time.
+  defp grant(s, @withdraw) do
+    with {:ok, template} <- grant(s, "unbound"),
+         {:ok, remove} <- marker(s, "enable-dns-withdraw", "dns-withdraw-v1\n") do
+      {:ok, {template, remove}}
+    end
+  end
+
+  defp grant(s, _), do: marker(s, "enable-template-web", "template-web-v1\n")
+
+  defp marker(%{path: journal, profiles: %{uid: uid}}, name, expected) do
     dir = Path.dirname(journal)
-    path = Path.join(dir, "enable-template-web")
+    path = Path.join(dir, name)
 
     with {:ok, %{type: :directory, uid: ^uid, mode: mode}} <- File.lstat(dir),
          0o700 <- Bitwise.band(mode, 0o7777),
          {:ok, %{inode: inode, ctime: ctime}} <- File.lstat(path),
-         {:ok, "template-web-v1\n"} <- PrivateFiles.read(path, uid, 32),
+         {:ok, ^expected} <- PrivateFiles.read(path, uid, 32),
          {:ok, %{inode: ^inode, ctime: ^ctime}} <- File.lstat(path) do
       {:ok, {inode, ctime}}
     else
@@ -113,16 +134,35 @@ defmodule GaoSense.Configd.TemplateTrial do
     end
   end
 
-  defp grant(_), do: {:error, :denied}
+  defp marker(_, _, _), do: {:error, :denied}
 
-  defp permitted?(%{template_grant: nil}), do: true
-  defp permitted?(s), do: grant(s) == {:ok, s.template_grant}
+  defp permitted?(%{template_grant: nil, record: %{pending: op}}),
+    do: not Map.has_key?(op, "retained_draft")
+
+  defp permitted?(s), do: grant(s, group(s.record.pending)) == {:ok, s.template_grant}
 
   defp hash(term), do: digest(:erlang.term_to_binary(term, [:deterministic]))
   defp sha?(value), do: is_binary(value) and Regex.match?(~r/\A[a-f0-9]{64}\z/, value)
 
   def validate(%{"publishing" => true} = op),
     do: validate(Map.delete(op, "publishing"))
+
+  def validate(
+        %{
+          "action" => "template",
+          "profiles" => [["unbound", old, @empty]],
+          "before" => before,
+          "catalog" => catalog,
+          "address" => address,
+          "retained_draft" => retained
+        } = op
+      )
+      when map_size(op) == 6 do
+    if old != @empty and retained != @empty and
+         Enum.all?([old, retained, before, catalog, address], &sha?/1),
+       do: :ok,
+       else: @invalid
+  end
 
   def validate(
         %{
@@ -137,7 +177,7 @@ defmodule GaoSense.Configd.TemplateTrial do
     with true <- Enum.all?([before, catalog, address], &sha?/1),
          true <-
            Enum.all?(refs, fn
-             [_, old, new] -> old != new and sha?(old) and sha?(new)
+             [_, old, new] -> old != new and new != @empty and sha?(old) and sha?(new)
              _ -> false
            end),
          true <- ProfileGroups.bundle?(names(op)) do
@@ -150,17 +190,22 @@ defmodule GaoSense.Configd.TemplateTrial do
   def validate(_), do: @invalid
 
   defp names(op), do: Enum.map(op["profiles"], &hd/1)
+  defp group(%{"retained_draft" => _}), do: @withdraw
+  defp group(op), do: Enum.join(names(op), ",")
+  def target(%{"retained_draft" => _}), do: "unbound.withdraw"
   def target(op), do: Enum.join(names(op), ".")
 
-  defp catalog(s, names) do
+  defp catalog(s, names, group) do
     required = names |> Enum.flat_map(&Map.fetch!(@contracts, &1)) |> Enum.uniq()
+
+    required = if group == @withdraw, do: ["dns.reload" | required], else: required
 
     with {:ok, defs} <- Import.inventory(s.directory),
          :partial <- Actions.mode("template.reload", defs["template.reload"]),
          true <-
            Enum.all?(required, fn
-             "radvd.configure" ->
-               Actions.mode("radvd.configure", defs["radvd.configure"]) == :local
+             action when action in ~w(radvd.configure dns.reload) ->
+               Actions.mode(action, defs[action]) == :local
 
              action ->
                LiveCommand.authorized?(action, defs)
@@ -176,8 +221,13 @@ defmodule GaoSense.Configd.TemplateTrial do
          {:ok, xml} <- NetworkConfig.snapshot(s.source),
          true <- digest(xml) == op["before"],
          {:ok, drafts} <- ProfileStore.candidates(s.profiles, names(op), xml) do
-      catalog(s, names(op)) == {:ok, op["catalog"]} and
-        Enum.map(drafts, &digest(&1.content)) == Enum.map(op["profiles"], &List.last/1)
+      expected =
+        if group(op) == @withdraw,
+          do: [op["retained_draft"]],
+          else: Enum.map(op["profiles"], &List.last/1)
+
+      catalog(s, names(op), group(op)) == {:ok, op["catalog"]} and
+        Enum.map(drafts, &digest(&1.content)) == expected
     else
       _ -> false
     end
@@ -206,7 +256,9 @@ defmodule GaoSense.Configd.TemplateTrial do
     with {:ok, xml} <- NetworkConfig.snapshot(s.source),
          true <- digest(xml) == op["before"],
          true <- current?(s, op) do
-      ProfileDeploy.bundle_check(s.profiles, op["profiles"], xml)
+      if group(op) == @withdraw,
+        do: ProfileDeploy.withdrawn?(s.profiles, op["profiles"], xml),
+        else: ProfileDeploy.bundle_check(s.profiles, op["profiles"], xml)
     else
       _ -> false
     end

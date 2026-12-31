@@ -58,6 +58,7 @@ defmodule GaoSense.Configd.ProfileBatchTest do
       end
     end
 
+    def withdrawn?(sub, _old, _xml), do: current(sub) == ""
     def observed(sub, bytes), do: if(current(sub) == bytes, do: :ok, else: :drift)
     defp file(sub), do: Path.join(sub.dir, "live")
     defp current(sub), do: if(File.exists?(file(sub)), do: File.read!(file(sub)), else: "")
@@ -356,6 +357,167 @@ defmodule GaoSense.Configd.ProfileBatchTest do
       assert Enum.map_join(rows, ",", & &1.service) == group
       assert sha != token
       ["template_apply", group, sha, token]
+    end
+
+    defp prepare_dns(ctx) do
+      assert {:ok, _} = apply_pair(ctx, "dnsmasq", review(ctx, "dnsmasq"))
+      # The retained draft need not be the currently deployed generation.
+      publish(ctx, "unbound", String.replace(@record, "192.168.1.10", "192.168.1.11"))
+
+      File.write!(Path.join(ctx.tmp_dir, "actions_dns.conf"), """
+      [reload]
+      command:/usr/local/sbin/pluginctl -c dns_reload
+      parameters:
+      type:script_output
+      """)
+
+      grant_web(ctx)
+      marker = Path.join(ctx.tmp_dir, "enable-dns-withdraw")
+      :ok = PrivateFiles.replace(marker, "dns-withdraw-v1\n")
+      marker
+    end
+
+    defp withdraw(pid) do
+      assert {:ok,
+              %{
+                sha256: sha,
+                review: token,
+                profiles: [%{service: "unbound", previous: old, content: ""}]
+              }} =
+               Gateway.request(pid, ~w(template_review unbound-withdraw), :web)
+
+      assert old =~ "192.168.1.10"
+      ["template_apply", "unbound-withdraw", sha, token]
+    end
+
+    test "withdrawal requires the separate DNS grant plus Web and service grants", ctx do
+      marker = prepare_dns(ctx)
+      pid = writer(ctx.opts)
+      command = ~w(template_review unbound-withdraw)
+
+      assert {:error, :invalid_parameters} =
+               Gateway.request(pid, ~w(template_plan 0 unbound-withdraw))
+
+      args = withdraw(pid)
+
+      assert {:error, :stale_preview} =
+               Gateway.request(pid, List.replace_at(args, 1, "unbound"), :web)
+
+      args = withdraw(pid)
+      File.chmod!(marker, 0o640)
+      assert {:error, :stale_preview} = Gateway.request(pid, args, :web)
+      assert {:error, :denied} = Gateway.request(pid, command, :web)
+      :ok = PrivateFiles.replace(marker, "template-web-v1\n")
+      assert {:error, :denied} = Gateway.request(pid, command, :web)
+      :ok = PrivateFiles.replace(marker, "dns-withdraw-v1\n")
+      File.rm!(Path.join(ctx.tmp_dir, "enable-template-web"))
+      assert {:error, :denied} = Gateway.request(pid, command, :web)
+      grant_web(ctx)
+      File.rm!(path(ctx, "unbound", "enable-live"))
+      assert {:error, :denied} = Gateway.request(pid, command, :web)
+      assert File.read!(path(ctx, "unbound")) =~ "192.168.1.10"
+    end
+
+    test "DNS withdrawal removes only the deployed overrides and the retained draft can be activated",
+         ctx do
+      prepare_dns(ctx)
+      pid = writer(ctx.opts)
+      dnsmasq = File.read!(path(ctx, "dnsmasq"))
+      apply = withdraw(pid)
+      assert {:ok, %{id: id}} = Gateway.request(pid, apply, :web)
+      assert File.read!(path(ctx, "unbound")) == ""
+
+      assert {:ok, %{pending: %{"target" => "unbound.withdraw"}}} =
+               Gateway.request(pid, ["status"])
+
+      assert {:ok, %{revision: 1}} = Gateway.request(pid, ["confirm", id], :web)
+      assert {:error, :stale_preview} = Gateway.request(pid, apply, :web)
+      assert {:error, :denied} = Gateway.request(pid, ~w(template_review unbound-withdraw), :web)
+      assert File.read!(path(ctx, "unbound", "current.conf")) =~ "192.168.1.11"
+      assert File.read!(path(ctx, "dnsmasq")) == dnsmasq
+      assert {:ok, %{id: next}} = Gateway.request(pid, web_apply(pid, "unbound"), :web)
+      assert {:ok, %{revision: 2}} = Gateway.request(pid, ["confirm", next], :web)
+      assert File.read!(path(ctx, "unbound")) =~ "192.168.1.11"
+      assert File.read!(ctx.xml) == @xml
+      assert {:ok, entries} = ChangeAudit.list(ctx.audit)
+
+      assert Enum.any?(
+               entries,
+               &match?(
+                 %{
+                   "target" => "unbound.withdraw",
+                   "action" => "template.confirm",
+                   "outcome" => "ok"
+                 },
+                 &1
+               )
+             )
+    end
+
+    test "cancellation, timeout and revocation restore the active DNS file independently of the draft",
+         ctx do
+      marker = prepare_dns(ctx)
+      pid = writer(ctx.opts)
+      old = File.read!(path(ctx, "unbound"))
+
+      for decision <- [:cancel, :expire, :revoke] do
+        assert {:ok, %{id: id}} = Gateway.request(pid, withdraw(pid), :web)
+
+        case decision do
+          :cancel ->
+            assert {:ok, :cancelled} = Gateway.request(pid, ["cancel", id], :web)
+
+          :expire ->
+            send(pid, {:timeout, :sys.get_state(pid).timer, :expired})
+
+          :revoke ->
+            File.rm!(marker)
+            assert {:error, :unconfirmed} = Gateway.request(pid, ["confirm", id], :web)
+        end
+
+        assert {:ok, %{pending: nil, revision: 0}} = Gateway.request(pid, ["status"])
+        assert File.read!(path(ctx, "unbound")) == old
+        assert File.read!(path(ctx, "unbound", "current.conf")) =~ "192.168.1.11"
+        refute ProfileDeploy.pending?(ctx.store)
+      end
+    end
+
+    test "missing DNS contract or a changed draft prevents publishing the withdrawal", ctx do
+      prepare_dns(ctx)
+      pid = writer(ctx.opts)
+      assert {:ok, %{id: id}} = Gateway.request(pid, withdraw(pid), :web)
+      publish(ctx, "unbound", String.replace(@record, "300", "600"))
+      assert {:error, :unconfirmed} = Gateway.request(pid, ["confirm", id], :web)
+      args = withdraw(pid)
+      File.rm!(Path.join(ctx.tmp_dir, "actions_dns.conf"))
+      assert {:error, :denied} = Gateway.request(pid, args, :web)
+      assert File.read!(path(ctx, "unbound")) =~ "192.168.1.10"
+    end
+
+    test "recovery requires an explicit deployment record for confirmed removal", ctx do
+      prepare_dns(ctx)
+      pid = writer(ctx.opts)
+      assert {:ok, %{id: id}} = Gateway.request(pid, withdraw(pid), :web)
+      refs = :sys.get_state(pid).record.pending["profiles"]
+      assert :unpublished = ProfileDeploy.template_outcome(ctx.store, refs)
+      assert {:ok, %{revision: 1}} = Gateway.request(pid, ["confirm", id], :web)
+      assert :published = ProfileDeploy.template_outcome(ctx.store, refs)
+      File.rm!(path(ctx, "unbound", "deployment.json"))
+      assert :uncertain = ProfileDeploy.template_outcome(ctx.store, refs)
+    end
+
+    test "writer restart restores withdrawn DNS even if the temporary grants are gone", ctx do
+      marker = prepare_dns(ctx)
+      pid = writer(put_in(ctx.opts, [:profiles, :failure], {:crash, "unbound"}))
+      apply = withdraw(pid)
+      catch_exit(Gateway.request(pid, apply, :web))
+      assert ProfileDeploy.pending?(ctx.store)
+      assert File.read!(path(ctx, "unbound")) == ""
+      File.rm!(marker)
+      recovered = writer(ctx.opts)
+      assert {:ok, %{pending: nil, revision: 0}} = Gateway.request(recovered, ["status"])
+      assert File.read!(path(ctx, "unbound")) =~ "192.168.1.10"
+      refute ProfileDeploy.pending?(ctx.store)
     end
 
     test "web template edits require the password, separate grant and exact ordered group", ctx do
